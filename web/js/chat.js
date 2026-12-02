@@ -5616,7 +5616,7 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
     }
 
     // If a terminal SSE done/error event already resolved this turn while fetch was in flight, do not re-enter working state.
-    if (!tabObj.inFlightPrompt || tabObj.inFlightPrompt.el !== optimisticMsgEl) {
+    if (!hadActiveTurnBeforeDispatch && (!tabObj.inFlightPrompt || tabObj.inFlightPrompt.el !== optimisticMsgEl)) {
       updateComposerButtonState(tabObj);
       return;
     }

@@ -246,7 +246,7 @@ func mimeToExt(mime string) string {
 		return ".json"
 	case "application/xml", "text/xml":
 		return ".xml"
-	case "text/yaml", "application/x-yaml":
+	case "text/yaml", "application/x-yaml", "application/yaml":
 		return ".yaml"
 	case "text/csv":
 		return ".csv"
