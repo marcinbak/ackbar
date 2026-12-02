@@ -96,7 +96,7 @@ func (s *Server) reportHeadlessTurnError(sess *Session, err error) {
 				cur = dbSess
 			}
 		}
-		if cur != nil && cur.State == StateWorking {
+		if cur != nil && (cur.State == StateWorking || cur.State == StateIdle) {
 			cur.State = StateIdle
 			cur.PID = 0
 			cur.Activity = fmt.Sprintf("Error: %v", err)

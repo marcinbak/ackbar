@@ -4987,9 +4987,11 @@ function updateComposerButtonState(tabObj) {
                        (tabObj.activeInStreamActivityEl !== null && tabObj.activeInStreamActivityEl !== undefined) ||
                        (tabObj.chatCancelBtn && tabObj.chatCancelBtn.style.display !== 'none');
   if (isTurnActive) {
+    if (!tabObj.dispatchingPrompt) {
+      tabObj.chatSendBtn.disabled = false;
+    }
     if (tabObj.chatSendBtn.dataset.mode !== 'queue') {
       tabObj.chatSendBtn.dataset.mode = 'queue';
-      tabObj.chatSendBtn.disabled = false;
       tabObj.chatSendBtn.classList.add('is-queue');
       tabObj.chatSendBtn.title = 'Queue prompt (Enter)';
       tabObj.chatSendBtn.innerHTML = `
@@ -5006,9 +5008,11 @@ function updateComposerButtonState(tabObj) {
       }
     }
   } else {
+    if (!tabObj.dispatchingPrompt) {
+      tabObj.chatSendBtn.disabled = false;
+    }
     if (tabObj.chatSendBtn.dataset.mode !== 'send') {
       tabObj.chatSendBtn.dataset.mode = 'send';
-      tabObj.chatSendBtn.disabled = false;
       tabObj.chatSendBtn.classList.remove('is-queue');
       tabObj.chatSendBtn.title = 'Send Prompt (Enter)';
       tabObj.chatSendBtn.innerHTML = SEND_BUTTON_ICON_SVG;
@@ -5607,6 +5611,12 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
       }
       tabObj.inFlightPrompt = null;
       loadChatQueue(tabObj);
+      updateComposerButtonState(tabObj);
+      return;
+    }
+
+    // If a terminal SSE done/error event already resolved this turn while fetch was in flight, do not re-enter working state.
+    if (!tabObj.inFlightPrompt || tabObj.inFlightPrompt.el !== optimisticMsgEl) {
       updateComposerButtonState(tabObj);
       return;
     }

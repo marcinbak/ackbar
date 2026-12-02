@@ -89,6 +89,7 @@ const {
   parseSafeHttpUrl,
   getFileExtension,
   isAllowedUploadFile,
+  extractPastedFiles,
   getAttachmentIcon,
   addPendingAttachment
 } = await import('./terminal.js');
@@ -296,10 +297,21 @@ test('isAllowedUploadFile, getFileExtension, and getAttachmentIcon accept html/h
     ['pom.xml', ''],
     ['data.bin', 'application/xml'],
     ['feed', 'text/xml'],
+    ['config', 'application/yaml'],
+    ['values', 'application/x-yaml'],
     ['spec.pdf', 'application/pdf']
   ]) {
     assert.equal(isAllowedUploadFile(name, mime), true, `expected ${name} (${mime}) to be allowed`);
   }
+
+  const pasted = extractPastedFiles({
+    items: [
+      { kind: 'file', type: 'application/yaml', getAsFile: () => ({ name: 'a.yaml', type: 'application/yaml' }) },
+      { kind: 'file', type: 'application/x-yaml', getAsFile: () => ({ name: 'b.yml', type: 'application/x-yaml' }) },
+      { kind: 'file', type: 'application/x-sh', getAsFile: () => ({ name: 'c.sh', type: 'application/x-sh' }) }
+    ]
+  });
+  assert.deepEqual(pasted.map((f) => f.name), ['a.yaml', 'b.yml']);
 
   for (const [name, mime] of [
     ['payload.exe', ''],

@@ -186,6 +186,8 @@ const ALLOWED_UPLOAD_MIMES = new Set([
   'application/pdf',
   'application/json',
   'application/xml',
+  'application/yaml',
+  'application/x-yaml',
   'text/xml',
   'text/html'
 ]);

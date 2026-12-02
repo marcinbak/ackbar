@@ -4312,6 +4312,88 @@ test('sendChatPrompt ignores re-entrant calls while dispatchingPrompt is true', 
   }
 });
 
+test('sendChatPrompt re-enables send button when dataset.mode is already send on fetch failure', async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('offline');
+  };
+
+  try {
+    const sendBtn = new MockElement('button');
+    sendBtn.dataset.mode = 'send';
+    sendBtn.disabled = false;
+
+    const tabObj = {
+      id: 'tab-sendbtn-recover',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: sendBtn,
+      pendingAttachments: [],
+      session: { id: 'claude-code:local:sendbtn-recover', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tabObj.chatInputEl.value = 'Retry me';
+
+    await sendChatPrompt(tabObj);
+
+    assert.equal(sendBtn.dataset.mode, 'send');
+    assert.equal(sendBtn.disabled, false);
+  } finally {
+    clearChatDraft('tab-sendbtn-recover');
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sendChatPrompt does not re-enter working state if terminal SSE done/error cleared inFlightPrompt mid-fetch', async () => {
+  const prevFetch = globalThis.fetch;
+  let resolveFetch;
+  globalThis.fetch = (url) => {
+    const u = String(url || '');
+    if (u.includes('/v1/sessions/prompt') && !u.includes('/queue')) {
+      return new Promise((resolve) => {
+        resolveFetch = resolve;
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ messages: [], items: [], paused: false }) });
+  };
+
+  try {
+    const sendBtn = new MockElement('button');
+    sendBtn.dataset.mode = 'send';
+    const tabObj = {
+      id: 'tab-fast-done',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: sendBtn,
+      chatCancelBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      pendingAttachments: [],
+      session: { id: 'claude-code:local:fast-done', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tabObj.chatInputEl.value = 'Quick turn';
+
+    const sendPromise = sendChatPrompt(tabObj);
+    assert.ok(tabObj.inFlightPrompt);
+
+    // Terminal SSE done arrives before POST /v1/sessions/prompt resolves
+    handleChatStreamEvent(tabObj, { type: 'done', text: 'Done immediately' });
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(tabObj.sending, false);
+
+    resolveFetch({ ok: true, status: 200, json: async () => ({ status: 'running' }) });
+    await sendPromise;
+
+    assert.equal(tabObj.sending, false);
+    assert.equal(tabObj._lastPromptDispatchedAt, 0);
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(sendBtn.disabled, false);
+    assert.equal(sendBtn.dataset.mode, 'send');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('onSessionUpdated preserves optimistic prompt and sending state during 3s dispatch grace window', async () => {
   const prevFetch = globalThis.fetch;
   const fetchedUrls = [];

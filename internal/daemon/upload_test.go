@@ -3,9 +3,11 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,6 +238,52 @@ func TestHandleUploadHTMLAndXMLFiles(t *testing.T) {
 			}
 			if !strings.HasSuffix(res.Path, tc.wantExt) {
 				t.Errorf("Expected suffix %q, got path %q", tc.wantExt, res.Path)
+			}
+		})
+	}
+}
+
+func TestHandleUploadMultipartExtensionlessPartContentType(t *testing.T) {
+	srv := createTestServer(t)
+
+	for _, tc := range []struct {
+		name     string
+		partMIME string
+		wantExt  string
+	}{
+		{name: "html part", partMIME: "text/html; charset=utf-8", wantExt: ".html"},
+		{name: "text/xml part", partMIME: "text/xml", wantExt: ".xml"},
+		{name: "application/xml part", partMIME: "application/xml; charset=utf-8", wantExt: ".xml"},
+		{name: "json part", partMIME: "application/json", wantExt: ".json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			w := multipart.NewWriter(&b)
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="blob"`))
+			h.Set("Content-Type", tc.partMIME)
+			fw, err := w.CreatePart(h)
+			if err != nil {
+				t.Fatalf("CreatePart error: %v", err)
+			}
+			_, _ = fw.Write([]byte("<data/>"))
+			w.Close()
+
+			req := httptest.NewRequest("POST", "/v1/uploads?host=local", &b)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			rec := httptest.NewRecorder()
+
+			srv.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var res UploadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+				t.Fatalf("Failed to parse JSON: %v", err)
+			}
+			defer os.Remove(res.Path)
+			if !strings.HasSuffix(res.Filename, tc.wantExt) {
+				t.Errorf("Expected extension %q, got filename %q", tc.wantExt, res.Filename)
 			}
 		})
 	}

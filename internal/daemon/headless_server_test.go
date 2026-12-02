@@ -1218,4 +1218,55 @@ func TestServer_HandlePrompt_ErrTurnInProgressAndErrorRecovery(t *testing.T) {
 			return err == nil && cur != nil && cur.State == StateIdle && cur.PID == 0
 		})
 	})
+
+	t.Run("updates activity and broadcasts session update on early error from StateIdle", func(t *testing.T) {
+		srv, db := setupTestServer(t)
+		sess := newTestHeadlessSession("unsupported:local:uuid-prompt-idle-err", "uuid-prompt-idle-err", t.TempDir(), StateIdle)
+		sess.Agent = "unsupported-agent"
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		subCh := make(chan *Session, 8)
+		srv.subMutex.Lock()
+		srv.subscribers[subCh] = true
+		srv.subMutex.Unlock()
+		defer func() {
+			srv.subMutex.Lock()
+			delete(srv.subscribers, subCh)
+			srv.subMutex.Unlock()
+		}()
+
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sess.ID,
+			"prompt":     "trigger idle error",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+
+		var bcast *Session
+		deadline := time.After(2 * time.Second)
+		for bcast == nil {
+			select {
+			case sEvt := <-subCh:
+				if sEvt != nil && sEvt.ID == sess.ID && strings.HasPrefix(sEvt.Activity, "Error: ") {
+					bcast = sEvt
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for error session broadcast on StateIdle")
+			}
+		}
+		if bcast.State != StateIdle || bcast.PID != 0 {
+			t.Errorf("expected StateIdle with PID 0, got state=%v pid=%d", bcast.State, bcast.PID)
+		}
+		cur, err := db.GetSession(sess.ID)
+		if err != nil || cur == nil || !strings.HasPrefix(cur.Activity, "Error: ") {
+			t.Errorf("expected error activity persisted in DB, got %+v (err=%v)", cur, err)
+		}
+	})
 }

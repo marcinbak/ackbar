@@ -102,6 +102,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		defer file.Close()
 		fileReader = file
 		originalName = header.Filename
+		if partType := header.Header.Get("Content-Type"); partType != "" {
+			contentType = partType
+		}
 	} else {
 		// Raw binary stream
 		fileReader = r.Body
