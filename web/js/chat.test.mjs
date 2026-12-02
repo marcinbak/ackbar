@@ -4360,13 +4360,15 @@ test('sendChatPrompt does not re-enter working state if terminal SSE done/error 
   try {
     const sendBtn = new MockElement('button');
     sendBtn.dataset.mode = 'send';
+    const cancelBtn = new MockElement('button');
+    cancelBtn.style.display = 'none';
     const tabObj = {
       id: 'tab-fast-done',
       viewMode: 'chat',
       chatMessagesEl: new MockElement('div'),
       chatInputEl: new MockElement('textarea'),
       chatSendBtn: sendBtn,
-      chatCancelBtn: new MockElement('button'),
+      chatCancelBtn: cancelBtn,
       chatStatusBadge: new MockElement('span'),
       pendingAttachments: [],
       session: { id: 'claude-code:local:fast-done', agent: 'claude-code', engine_type: 'headless', state: 0 }
