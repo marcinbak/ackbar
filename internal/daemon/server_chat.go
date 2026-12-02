@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -71,6 +73,71 @@ func promptsMatchActiveTurn(msgContent, activeContent string) bool {
 		shorter, longer = normActive, normMsg
 	}
 	return strings.HasPrefix(longer, shorter) && (strings.HasPrefix(shorter, "/") || len(shorter) >= 64)
+}
+
+func (s *Server) reportHeadlessTurnError(sess *Session, err error) {
+	if sess == nil || err == nil {
+		return
+	}
+	log.Printf("[Headless] RunTurn failed for session %s: %v", sess.ID, err)
+	if s.headless != nil {
+		s.headless.Emit(sess.ID, ChatStreamEvent{
+			SessionID: sess.ID,
+			Type:      "error",
+			Text:      err.Error(),
+			IsError:   true,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+	if s.headless == nil || !s.headless.IsRunning(sess.ID) {
+		cur := sess
+		if s.db != nil {
+			if dbSess, dbErr := s.db.GetSession(sess.ID); dbErr == nil && dbSess != nil {
+				cur = dbSess
+			}
+		}
+		if cur != nil && cur.State == StateWorking {
+			cur.State = StateIdle
+			cur.PID = 0
+			cur.Activity = fmt.Sprintf("Error: %v", err)
+			cur.LastEventAt = time.Now()
+			cur.LastStateChangeAt = time.Now()
+			if s.db != nil {
+				_ = s.db.SaveSession(cur)
+			}
+			s.broadcast(cur)
+		}
+	}
+}
+
+func (s *Server) dispatchHeadlessPrompt(sess *Session, promptText string) {
+	if s.headless == nil || sess == nil {
+		return
+	}
+	err := s.headless.RunTurn(context.Background(), sess, promptText)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, ErrTurnInProgress) {
+		s.headless.EnqueuePrompt(sess.ID, promptText)
+		s.headless.EmitQueueUpdate(sess.ID)
+		// Drain immediately if the competing turn finished before EnqueuePrompt ran.
+		if !s.headless.IsRunning(sess.ID) {
+			targetSess := sess
+			if s.db != nil {
+				if dbSess, dbErr := s.db.GetSession(sess.ID); dbErr == nil && dbSess != nil {
+					targetSess = dbSess
+				}
+			}
+			if targetSess != nil && !targetSess.Deleted && !targetSess.IsDone {
+				if _, dErr := s.headless.DispatchNextQueuedPrompt(context.Background(), targetSess); dErr != nil && !errors.Is(dErr, ErrTurnInProgress) {
+					s.reportHeadlessTurnError(targetSess, dErr)
+				}
+			}
+		}
+		return
+	}
+	s.reportHeadlessTurnError(sess, err)
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +273,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 				s.broadcast(sess)
 				s.headless.EmitQueueUpdate(sess.ID)
 			}
-			go func() {
-				_ = s.headless.RunTurn(context.Background(), sess, promptText)
-			}()
+			go s.dispatchHeadlessPrompt(sess, promptText)
 		}
 		if reservation != nil {
 			reservation.Commit("running")

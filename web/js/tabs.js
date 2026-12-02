@@ -17,7 +17,8 @@ import {
   markSessionAsRead,
   showUploadToast,
   uploadAndAttachFile,
-  createTerminalLinkHandler
+  createTerminalLinkHandler,
+  extractPastedFiles
 } from './terminal.js';
 import {
   setupChatInterface,
@@ -222,29 +223,18 @@ function mountTerminalInTab(tab) {
     }
   });
 
-  // Clipboard paste listener for images / PDFs
+  // Clipboard paste listener for supported attachment files
   termViewEl.addEventListener('paste', (e) => {
     if (!e.clipboardData) return;
-    const items = e.clipboardData.items || [];
-    let handled = false;
     const currentTab = getCurrentTab();
     if (!currentTab) return;
+    const files = extractPastedFiles(e.clipboardData);
+    if (files.length === 0) return;
 
-    for (const item of items) {
-      if (item.kind === 'file') {
-        const itemType = (item.type || '').toLowerCase();
-        if (itemType.startsWith('image/') || itemType === 'application/pdf' || itemType.includes('bmp')) {
-          const file = item.getAsFile();
-          if (file) {
-            handled = true;
-            uploadAndAttachFile(file, currentTab);
-          }
-        }
-      }
-    }
-    if (handled) {
-      e.preventDefault();
-      e.stopPropagation();
+    e.preventDefault();
+    e.stopPropagation();
+    for (const file of files) {
+      uploadAndAttachFile(file, currentTab);
     }
   });
 

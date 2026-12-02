@@ -6,6 +6,7 @@ import {
   renderMarkdown,
   hasMarkdownSyntax,
   formatRelativeTime,
+  formatBytes,
   getSessionBaseUrl,
   openInVSCode,
   formatAgentChatName
@@ -23,7 +24,9 @@ import { handleTakeWheel, isAuxiliaryInputFocused, openSessionInTab } from './ta
 import {
   addPendingAttachment,
   renderPendingAttachments,
-  showUploadToast
+  showUploadToast,
+  extractPastedFiles,
+  getAttachmentIcon
 } from './terminal.js';
 import { fetchSessions } from './api.js';
 import { renderMermaidDiagrams, isMermaidSource } from './mermaid.js';
@@ -47,20 +50,7 @@ import {
 
 
 function extractPastedAttachmentFiles(clipboardData) {
-  if (!clipboardData || !clipboardData.items) return [];
-  const files = [];
-  for (const item of clipboardData.items) {
-    if (item.kind === 'file') {
-      const itemType = (item.type || '').toLowerCase();
-      if (itemType.startsWith('image/') || itemType === 'application/pdf' || itemType.includes('bmp') || itemType.startsWith('text/') || itemType === 'application/json') {
-        const file = item.getAsFile();
-        if (file) {
-          files.push(file);
-        }
-      }
-    }
-  }
-  return files;
+  return extractPastedFiles(clipboardData);
 }
 
 const MAX_PROMPT_UNDO_HISTORY = 100;
@@ -2207,7 +2197,7 @@ function setupChatInterface(tabObj, chatViewEl, session) {
                 <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
               </svg>
             </button>
-            <input type="file" class="chat-file-input" multiple style="display: none;" accept="image/*,.pdf,.txt,.md,.log,.json,.yaml,.yml,.csv" />
+            <input type="file" class="chat-file-input" multiple style="display: none;" accept="image/*,.pdf,.txt,.md,.log,.html,.htm,.xml,.json,.yaml,.yml,.csv" />
             <div class="chat-composer-bar">
               <div class="chat-composer-pills-left">
                 <span class="chat-pill chat-pill-model" title="Change Model">Default Model</span>
@@ -5425,6 +5415,7 @@ function ensureActiveAssistantMessage(tabObj) {
 // Send Prompt to daemon (/v1/sessions/prompt) or queue if turn is in progress
 async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
   if (!tabObj || !tabObj.chatInputEl) return;
+  if (tabObj.dispatchingPrompt) return;
   stopActiveSpeech();
   if (tabObj.chatSuggestedChipsEl) {
     tabObj.chatSuggestedChipsEl.style.display = 'none';
@@ -5622,6 +5613,7 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
 
     // Prompt accepted for immediate execution (running/sent):
     // Only reset turn buffers if a previous turn was active when dispatch began and no new stream events arrived yet
+    tabObj._lastPromptDispatchedAt = Date.now();
     if (hadActiveTurnBeforeDispatch && !tabObj.activeTurnMsgEl && !tabObj.activeTurnBuffer) {
       tabObj.activeTurnMsgEl = null;
       tabObj.activeTurnBuffer = '';
@@ -5643,6 +5635,7 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
     }, 15000);
   } catch (err) {
     tabObj.dispatchingPrompt = false;
+    tabObj._lastPromptDispatchedAt = 0;
     console.error('Failed to dispatch prompt:', err);
     if (!tabObj.activeTurnMsgEl) {
       hideInStreamActivity(tabObj);
@@ -5662,11 +5655,27 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
     tabObj.chatMessagesEl.appendChild(errEl);
     scrollChatToBottom(tabObj);
     setChatSending(tabObj, false);
+    if (typeof forcedPromptText !== 'string' &&
+        tabObj.chatInputEl &&
+        !tabObj.chatInputEl.value.trim() &&
+        (!tabObj.pendingAttachments || tabObj.pendingAttachments.length === 0)) {
+      tabObj.chatInputEl.value = promptText;
+      resizePromptInput(tabObj.chatInputEl);
+      tabObj.pendingAttachments = [...sentAttachments];
+      renderPendingAttachments(tabObj);
+      saveChatDraft(
+        tabObj.id || (tabObj.session && tabObj.session.id),
+        tabObj.chatInputEl.value,
+        tabObj.pendingAttachments
+      );
+      updateComposerButtonState(tabObj);
+    }
   }
 }
 
 function disconnectChatStream(tabObj) {
   if (!tabObj) return;
+  tabObj._lastPromptDispatchedAt = 0;
   if (tabObj.chatReconnectTimer) {
     clearTimeout(tabObj.chatReconnectTimer);
     tabObj.chatReconnectTimer = null;
@@ -5905,6 +5914,11 @@ function handleChatStreamEvent(tabObj, evt) {
       break;
 
     case 'turn_start':
+      tabObj._lastPromptDispatchedAt = 0;
+      if (tabObj._idleReconcileTimer) {
+        clearTimeout(tabObj._idleReconcileTimer);
+        tabObj._idleReconcileTimer = null;
+      }
       tabObj.lastCompletedTurn = null;
       if (evt.text) {
         const evtNorm = normalizePromptText(evt.text);
@@ -6294,6 +6308,7 @@ function handleChatStreamEvent(tabObj, evt) {
 
     case 'done':
     case 'turn_complete': {
+      tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
@@ -6406,6 +6421,11 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'turn_cancelled': {
+      tabObj._lastPromptDispatchedAt = 0;
+      if (tabObj._idleReconcileTimer) {
+        clearTimeout(tabObj._idleReconcileTimer);
+        tabObj._idleReconcileTimer = null;
+      }
       flushActiveTurnStreamRender(tabObj);
       stopActiveSpeech();
       tabObj.runningSubagents = [];
@@ -6440,6 +6460,11 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'error': {
+      tabObj._lastPromptDispatchedAt = 0;
+      if (tabObj._idleReconcileTimer) {
+        clearTimeout(tabObj._idleReconcileTimer);
+        tabObj._idleReconcileTimer = null;
+      }
       flushActiveTurnStreamRender(tabObj);
       stopActiveSpeech();
       tabObj.runningSubagents = [];
@@ -6527,6 +6552,7 @@ function resetChatComposer(tabObj) {
   }
   tabObj.sending = false;
   tabObj.dispatchingPrompt = false;
+  tabObj._lastPromptDispatchedAt = 0;
   if (tabObj.session && isSessionWorking(tabObj.session)) {
     tabObj.session.state = 3;
     if (Array.isArray(state.sessions)) {
@@ -6546,6 +6572,27 @@ function resetChatComposer(tabObj) {
   if (tabObj.chatInputEl && state.activeTabId === tabObj.id && tabObj.viewMode === 'chat' && !isAuxiliaryInputFocused(tabObj.chatInputEl)) {
     tabObj.chatInputEl.focus();
   }
+}
+
+function isInPromptDispatchGrace(tabObj) {
+  return Boolean(
+    tabObj &&
+    tabObj._lastPromptDispatchedAt &&
+    (Date.now() - tabObj._lastPromptDispatchedAt) < 3000 &&
+    tabObj.inFlightPrompt
+  );
+}
+
+function scheduleIdleReconcile(tabObj, delayMs) {
+  if (!tabObj || tabObj._idleReconcileTimer) return;
+  tabObj._idleReconcileTimer = setTimeout(() => {
+    tabObj._idleReconcileTimer = null;
+    if (!isSessionWorking(tabObj.session) && hasActiveTurnUI(tabObj) && !tabObj.dispatchingPrompt && !isInPromptDispatchGrace(tabObj)) {
+      setChatSending(tabObj, false);
+      loadChatTranscript(tabObj);
+      loadChatQueue(tabObj);
+    }
+  }, delayMs);
 }
 
 // Reconcile open chat tabs when a session update arrives via main SSE (/v1/events) or poll
@@ -6597,25 +6644,23 @@ function onSessionUpdated(updatedSess) {
     const activeTurnUI = hasActiveTurnUI(tabObj);
 
     if (!working && activeTurnUI && !tabObj.dispatchingPrompt) {
-      const hasOpenStream = tabObj.session.engine_type === 'headless' &&
-        tabObj.chatEventSource && tabObj.chatEventSource.readyState !== 2;
-      if (hasOpenStream) {
-        if (!tabObj._idleReconcileTimer) {
-          tabObj._idleReconcileTimer = setTimeout(() => {
-            tabObj._idleReconcileTimer = null;
-            if (!isSessionWorking(tabObj.session) && hasActiveTurnUI(tabObj) && !tabObj.dispatchingPrompt) {
-              setChatSending(tabObj, false);
-              loadChatTranscript(tabObj);
-              loadChatQueue(tabObj);
-            }
-          }, 350);
-        }
+      if (isInPromptDispatchGrace(tabObj)) {
+        // Defer idle reconciliation so a poll before StateWorking/turn_start does not wipe the optimistic prompt.
+        const remainingMs = Math.max(50, 3010 - (Date.now() - tabObj._lastPromptDispatchedAt));
+        scheduleIdleReconcile(tabObj, remainingMs);
       } else {
-        setChatSending(tabObj, false);
-        loadChatTranscript(tabObj);
-        loadChatQueue(tabObj);
+        const hasOpenStream = tabObj.session.engine_type === 'headless' &&
+          tabObj.chatEventSource && tabObj.chatEventSource.readyState !== 2;
+        if (hasOpenStream) {
+          scheduleIdleReconcile(tabObj, 350);
+        } else {
+          setChatSending(tabObj, false);
+          loadChatTranscript(tabObj);
+          loadChatQueue(tabObj);
+        }
       }
     } else if (working) {
+      tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
@@ -6711,6 +6756,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function cancelChatTurn(tabObj) {
   if (!tabObj || !tabObj.session) return;
+  tabObj._lastPromptDispatchedAt = 0;
   const baseUrl = getSessionBaseUrl(tabObj.session.id, tabObj.session);
   try {
     await fetch(`${baseUrl}/v1/sessions/cancel`, {

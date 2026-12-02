@@ -40,7 +40,17 @@ function createMockElement(tagName = 'div') {
       }
       return false;
     },
-    addEventListener() {}
+    addEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    remove() {
+      if (node.parentNode) {
+        const idx = node.parentNode.children.indexOf(node);
+        if (idx >= 0) node.parentNode.children.splice(idx, 1);
+        node.parentNode = null;
+      }
+      node.isConnected = false;
+    }
   };
   return node;
 }
@@ -74,7 +84,14 @@ globalThis.WebSocket = class {
   close() {}
 };
 
-const { createTerminalLinkHandler, parseSafeHttpUrl } = await import('./terminal.js');
+const {
+  createTerminalLinkHandler,
+  parseSafeHttpUrl,
+  getFileExtension,
+  isAllowedUploadFile,
+  getAttachmentIcon,
+  addPendingAttachment
+} = await import('./terminal.js');
 const { mountTerminalInTab } = await import('./tabs.js');
 
 test('parseSafeHttpUrl allows http/https and rejects unsafe or invalid URLs', () => {
@@ -263,5 +280,97 @@ test('mountTerminalInTab passes linkHandler to Terminal and keeps WebLinksAddon 
     globalThis.FitAddon = prevFitAddon;
     globalThis.WebLinksAddon = prevWebLinksAddon;
     globalThis.window.open = prevOpen;
+  }
+});
+
+test('isAllowedUploadFile, getFileExtension, and getAttachmentIcon accept html/htm/json/xml/pdf and reject unsupported or extensionless files', () => {
+  assert.equal(getFileExtension('report.HTML'), 'html');
+  assert.equal(getFileExtension('dir.v1/noext'), '');
+  assert.equal(getFileExtension('xml'), '');
+  assert.equal(getFileExtension('.hidden'), '');
+
+  for (const [name, mime] of [
+    ['page.html', ''],
+    ['index.htm', 'text/html'],
+    ['config.json', 'application/json'],
+    ['pom.xml', ''],
+    ['data.bin', 'application/xml'],
+    ['feed', 'text/xml'],
+    ['spec.pdf', 'application/pdf']
+  ]) {
+    assert.equal(isAllowedUploadFile(name, mime), true, `expected ${name} (${mime}) to be allowed`);
+  }
+
+  for (const [name, mime] of [
+    ['payload.exe', ''],
+    ['run.sh', 'application/x-sh'],
+    ['xml', ''],
+    ['json', 'application/octet-stream'],
+    ['Dockerfile', '']
+  ]) {
+    assert.equal(isAllowedUploadFile(name, mime), false, `expected ${name} (${mime}) to be rejected`);
+  }
+
+  assert.equal(getAttachmentIcon('pom.xml', 'application/xml'), '📊');
+  assert.equal(getAttachmentIcon('index.html', 'text/html'), '🌐');
+  assert.equal(getAttachmentIcon('index.htm', 'text/html'), '🌐');
+  assert.equal(getAttachmentIcon('spec.pdf', 'application/pdf'), '📑');
+});
+
+test('addPendingAttachment uploads html/htm/json/xml/pdf and rejects .exe/.sh/extensionless files', async () => {
+  const prevFetch = globalThis.fetch;
+  const uploadCalls = [];
+  globalThis.fetch = async (url, opts) => {
+    uploadCalls.push({ url: String(url), body: opts?.body });
+    const fileEntry = opts?.body?.get ? opts.body.get('file') : null;
+    const fname = (fileEntry && fileEntry.name) || 'uploaded.txt';
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', path: `/tmp/ackbar-uploads/${fname}`, filename: fname })
+    };
+  };
+
+  try {
+    const tabObj = {
+      id: 'tab-upload-test',
+      session: { id: 'claude-code:local:upload-1', host: 'local' },
+      pendingAttachments: [],
+      chatComposerAttachments: createMockElement('div')
+    };
+
+    for (const [name, mime] of [
+      ['page.html', 'text/html'],
+      ['snippet.htm', ''],
+      ['data.json', 'application/json'],
+      ['manifest.xml', 'application/xml'],
+      ['spec.pdf', 'application/pdf']
+    ]) {
+      const file = new Blob(['content'], { type: mime });
+      file.name = name;
+      await addPendingAttachment(tabObj, file);
+    }
+
+    assert.equal(uploadCalls.length, 5);
+    assert.equal(tabObj.pendingAttachments.length, 5);
+    assert.ok(tabObj.pendingAttachments.every((a) => a.status === 'ready'));
+
+    globalThis.document.body.children.length = 0;
+    for (const [name, mime] of [
+      ['malware.exe', 'application/x-msdownload'],
+      ['script.sh', 'application/x-sh'],
+      ['xml', '']
+    ]) {
+      const badFile = new Blob(['bad'], { type: mime });
+      badFile.name = name;
+      await addPendingAttachment(tabObj, badFile);
+    }
+
+    assert.equal(uploadCalls.length, 5, 'unsupported files must not trigger upload fetch');
+    assert.equal(tabObj.pendingAttachments.length, 5, 'unsupported files must not be added');
+    assert.equal(globalThis.document.body.children.length, 3);
+    assert.ok(globalThis.document.body.children.every((toast) => toast.innerHTML.includes('HTML, XML')));
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });
