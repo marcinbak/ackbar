@@ -185,13 +185,13 @@ function openSessionDetailsTab(session) {
 
     ${session.first_prompt ? `
     <div class="details-section-title">First User Prompt (Initiating Task)</div>
-    <div class="details-code-box" style="white-space: pre-wrap; font-family: var(--font-mono); color: #93c5fd;">
+    <div class="details-code-box details-code-box--first-prompt">
 ${escapeHtml(session.first_prompt)}
     </div>` : ''}
 
     ${session.last_prompt && session.last_prompt !== session.first_prompt ? `
     <div class="details-section-title">Latest User Prompt</div>
-    <div class="details-code-box" style="white-space: pre-wrap; font-family: var(--font-mono); color: #86efac;">
+    <div class="details-code-box details-code-box--latest-prompt">
 ${escapeHtml(session.last_prompt)}
     </div>` : ''}
 

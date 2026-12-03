@@ -32,6 +32,7 @@ import { rotateSessionTabInPlace } from './chat-commands.js';
 import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
+import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
 
 
 function showSettingsModal() {
@@ -42,8 +43,13 @@ function showSettingsModal() {
     auto_archive_days: '7',
     done_collapsed_by_default: 'true',
     later_collapsed_by_default: 'false',
-    hide_session_tabs: 'false'
+    hide_session_tabs: 'false',
+    web_theme: getActiveThemeId()
   };
+
+  const initialTheme = resolveThemeId(s.web_theme || getActiveThemeId());
+  let selectedTheme = initialTheme;
+  let saved = false;
 
   const autoDoneEnabled = s.auto_done_enabled !== 'false';
   const autoDoneHours = s.auto_done_hours || '24';
@@ -57,8 +63,39 @@ function showSettingsModal() {
   const ntfyTopic = s.ntfy_topic || '';
   const ntfyServer = s.ntfy_server || 'https://ntfy.sh';
 
+  const themeCardsHtml = THEMES.map(theme => {
+    const isActive = theme.id === selectedTheme;
+    return `
+      <button
+        type="button"
+        class="theme-preset-card${isActive ? ' active' : ''}"
+        data-theme-id="${escapeHtml(theme.id)}"
+        aria-pressed="${isActive ? 'true' : 'false'}"
+      >
+        <div class="theme-preset-swatches" aria-hidden="true">
+          <span class="theme-swatch theme-swatch-bg" style="background: ${escapeHtml(theme.swatches.bg)};"></span>
+          <span class="theme-swatch theme-swatch-surface" style="background: ${escapeHtml(theme.swatches.surface)};"></span>
+          <span class="theme-swatch theme-swatch-text" style="background: ${escapeHtml(theme.swatches.text)};"></span>
+          <span class="theme-swatch theme-swatch-accent" style="background: ${escapeHtml(theme.swatches.accent)};"></span>
+        </div>
+        <div class="theme-preset-meta">
+          <div class="theme-preset-name">${escapeHtml(theme.label)}</div>
+          <div class="theme-preset-subtitle">${escapeHtml(theme.subtitle)}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
   const bodyHtml = `
     <div class="settings-modal-content">
+      <div class="settings-section">
+        <div class="settings-section-title"><span>🎨</span> Appearance &amp; Reading Theme</div>
+        <div class="settings-section-desc">Choose a color palette and reading typography optimized for long sessions. Click a preset to preview live; save to persist across reloads.</div>
+        <div class="theme-preset-grid" id="themePresetGrid" role="group" aria-label="Appearance & Reading Theme">
+          ${themeCardsHtml}
+        </div>
+      </div>
+
       <div class="settings-section">
         <div class="settings-section-title"><span>🖥️</span> Host Identity & Display Name</div>
         <div class="settings-section-desc">Configure the canonical machine identifier and human-friendly display name for this machine across the Ackbar control plane.</div>
@@ -194,7 +231,7 @@ function showSettingsModal() {
           <em style="color: var(--text-muted);">Loading accounts...</em>
         </div>
         
-        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed rgba(255,255,255,0.1);">
+        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
           <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--text-dim);">Add New Account Profile</div>
           <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
             <select id="newAccAgent" class="form-input" style="flex: 1; min-width: 120px;">
@@ -236,11 +273,32 @@ function showSettingsModal() {
   `;
 
   const footerHtml = `
-    <button class="btn btn-secondary" onclick="document.getElementById('modalOverlay').style.display='none'">Cancel</button>
+    <button class="btn btn-secondary" id="btnCancelSettings">Cancel</button>
     <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
   `;
 
-  showModal('⚙️ Workspace & Lifecycle Settings', bodyHtml, footerHtml);
+  showModal('⚙️ Workspace & Lifecycle Settings', bodyHtml, footerHtml, {
+    onClose: () => {
+      if (!saved) {
+        applyTheme(initialTheme, { persist: false });
+      }
+    }
+  });
+
+  document.getElementById('btnCancelSettings')?.addEventListener('click', hideModal);
+
+  const themeCards = Array.from(document.querySelectorAll('#themePresetGrid .theme-preset-card'));
+  themeCards.forEach(card => {
+    card.addEventListener('click', () => {
+      selectedTheme = resolveThemeId(card.getAttribute('data-theme-id'));
+      themeCards.forEach(btn => {
+        const active = btn.getAttribute('data-theme-id') === selectedTheme;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      applyTheme(selectedTheme, { persist: false });
+    });
+  });
 
   document.getElementById('btnOpenAgentSetupFromSettings')?.addEventListener('click', () => {
     hideModal();
@@ -267,7 +325,7 @@ function showSettingsModal() {
         const logStatus = a.is_logged_in ? '<span style="color: var(--accent-green); font-size: 11px;">🟢 Logged In</span>' : '<span style="color: var(--text-muted); font-size: 11px;">⚪ Not Logged In</span>';
         const defBadge = isDef ? '<span style="background: rgba(34,197,94,0.15); color: var(--accent-green); font-size: 10px; padding: 1px 5px; border-radius: 3px; margin-left: 4px;">DEFAULT</span>' : '';
         html += `
-          <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 4px;">
             <div>
               <span style="font-weight: 600; color: var(--text-bright);">${a.display_name || a.name}</span>
               <span style="color: var(--text-muted); font-size: 11px; margin-left: 6px;">(${a.agent}:${a.name})</span>
@@ -424,6 +482,7 @@ function showSettingsModal() {
       btnSave.disabled = true;
       btnSave.textContent = 'Saving...';
       const newSettings = {
+        web_theme: selectedTheme,
         host_name: document.getElementById('settingHostName')?.value?.trim() || getSelfHostName(),
         display_name: document.getElementById('settingDisplayName')?.value?.trim() || '',
         auto_done_enabled: document.getElementById('settingAutoDoneEnabled')?.checked ? 'true' : 'false',
@@ -443,6 +502,7 @@ function showSettingsModal() {
 
       const ok = await updateSettings(newSettings);
       if (ok) {
+        saved = true;
         await fetchSessions();
         hideModal();
       } else {
@@ -1099,13 +1159,21 @@ async function handleSpawnNewSession() {
 
 // Modals
 
+let activeModalOnClose = null;
+
 function showModal(title, bodyHtml, footerHtml, options = {}) {
   if (!el.modalOverlay) return;
+  const prevOnClose = activeModalOnClose;
+  activeModalOnClose = null;
+  if (typeof prevOnClose === 'function') {
+    prevOnClose();
+  }
   notifyUpdateModalClosed();
   el.modalTitle.textContent = title;
   el.modalBody.innerHTML = bodyHtml;
   el.modalFooter.innerHTML = footerHtml;
   el.modalCard?.classList.toggle('modal-card-wide', Boolean(options?.wide));
+  activeModalOnClose = typeof options?.onClose === 'function' ? options.onClose : null;
   el.modalOverlay.style.display = 'flex';
 }
 
@@ -1114,6 +1182,11 @@ function hideModal() {
     el.modalCard.classList.remove('modal-card-wide');
   }
   if (el.modalOverlay) el.modalOverlay.style.display = 'none';
+  const onClose = activeModalOnClose;
+  activeModalOnClose = null;
+  if (typeof onClose === 'function') {
+    onClose();
+  }
   notifyUpdateModalClosed();
 }
 
@@ -1339,7 +1412,7 @@ function showAddHostModal() {
       <label>Local Forwarded URL (default http://127.0.0.1:7778)</label>
       <input type="text" id="hHostUrl" placeholder="http://127.0.0.1:7778" value="http://127.0.0.1:7778" />
     </div>
-    <div style="background: #090a0f; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); margin-top: 6px;">
+    <div style="background: var(--bg-code); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); margin-top: 6px;">
       💡 Tunnel Command:<br>
       <span style="color: var(--accent-cyan);">ssh -f -N -o ExitOnForwardFailure=yes -L 7778:127.0.0.1:7777 dev4u@legion</span>
     </div>
@@ -1537,9 +1610,9 @@ async function showHostSummaryModal(h) {
 
     const capPillsHtml = detectedCaps.length > 0 ? detectedCaps.map(cap => {
       const isHighlight = cap === 'ios' || cap === 'android' || cap.startsWith('mcp:');
-      const border = isHighlight ? 'rgba(6, 182, 212, 0.45)' : 'rgba(255,255,255,0.12)';
+      const border = isHighlight ? 'rgba(6, 182, 212, 0.45)' : 'var(--border-color)';
       const color = isHighlight ? 'var(--accent-cyan)' : 'var(--text-main)';
-      return `<span style="background: rgba(255,255,255,0.04); color: ${color}; border: 1px solid ${border}; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono);">${escapeHtml(cap)}</span>`;
+      return `<span style="background: var(--bg-tab-inactive); color: ${color}; border: 1px solid ${border}; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono);">${escapeHtml(cap)}</span>`;
     }).join(' ') : `<span style="color: var(--text-muted); font-size: 11px;">None reported</span>`;
 
     const overloadBadge = loadSnap.overloaded ? `<span style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.5); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;">⚠️ High Load</span>` : '';
@@ -1558,13 +1631,13 @@ async function showHostSummaryModal(h) {
         });
         const cells = hrs.map((val, hr) => {
           const intensity = Math.min(1, val / 3.0);
-          const bg = val <= 0.05 ? 'rgba(255,255,255,0.04)' : `rgba(6, 182, 212, ${(0.2 + intensity * 0.75).toFixed(2)})`;
+          const bg = val <= 0.05 ? 'var(--bg-heatmap-idle)' : `rgba(6, 182, 212, ${(0.2 + intensity * 0.75).toFixed(2)})`;
           return `<div title="${escapeHtml(hostName)} @ ${hr}:00 UTC — avg ${val.toFixed(1)} working sessions" style="flex: 1; height: 14px; background: ${bg}; border-radius: 2px;"></div>`;
         }).join('');
         const headroomPct = Math.max(0, 100 - (uh.avg_cpu_pct || 0));
         return `
           <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px;">
-            <div style="width: 90px; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <div style="width: 90px; font-weight: 600; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
               ${escapeHtml(hostName)} <span style="color: var(--text-muted); font-weight: 400;">(${uh.routing_weight || 0}%)</span>
             </div>
             <div style="flex: 1; display: flex; gap: 2px;">${cells}</div>
@@ -1637,7 +1710,7 @@ async function showHostSummaryModal(h) {
 
     const isOutdated = !isLocal && isOnline && daemonVersion !== '...' && daemonVersion !== state.version;
     const updateBanner = isOutdated ? `
-      <div style="margin-top: 10px; padding: 10px 12px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; color: #fbbf24;">
+      <div style="margin-top: 10px; padding: 10px 12px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; color: var(--accent-yellow);">
         <div>⚠️ <strong>Update Available:</strong> Remote host is running <code>v${daemonVersion}</code>, control plane is <code>v${state.version}</code>.</div>
       </div>
     ` : '';
@@ -1647,7 +1720,7 @@ async function showHostSummaryModal(h) {
         <div style="font-size: 24px;">🖥️</div>
         <div style="flex: 1;">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-weight: 600; font-size: 14px; color: #fff;">${escapeHtml(h.name)}</span>
+            <span style="font-weight: 600; font-size: 14px; color: var(--text-bright);">${escapeHtml(h.name)}</span>
             ${isOnline ? '<span style="color: var(--accent-green); font-size: 12px;">🟢 Online</span>' : '<span style="color: var(--accent-red); font-size: 12px;">🔴 Offline</span>'}
             ${policyPillsHtml}
             <span style="background: rgba(6, 182, 212, 0.12); color: var(--accent-cyan); border: 1px solid rgba(6, 182, 212, 0.35); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;">Target Share: ${routingWeight}%</span>
@@ -1657,10 +1730,10 @@ async function showHostSummaryModal(h) {
             Endpoint: ${h.url || 'http://127.0.0.1:7777'} &nbsp;|&nbsp; ackbard v${daemonVersion} ${h.ssh_target ? `&nbsp;|&nbsp; SSH: ${h.ssh_target}` : ''}
           </div>
           <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); margin-top: 4px;">
-            Active Working: <strong style="color: #fff;">${loadSnap.working_sessions || 0}</strong> &nbsp;|&nbsp;
-            Queued: <strong style="color: #fff;">${loadSnap.queued_workstreams || 0}</strong> &nbsp;|&nbsp;
-            CPU: <strong style="color: #fff;">${(loadSnap.cpu_load_pct || 0).toFixed(0)}%</strong> &nbsp;|&nbsp;
-            Free RAM: <strong style="color: #fff;">${(loadSnap.ram_free_gb || 0).toFixed(1)} GB</strong>
+            Active Working: <strong style="color: var(--text-bright);">${loadSnap.working_sessions || 0}</strong> &nbsp;|&nbsp;
+            Queued: <strong style="color: var(--text-bright);">${loadSnap.queued_workstreams || 0}</strong> &nbsp;|&nbsp;
+            CPU: <strong style="color: var(--text-bright);">${(loadSnap.cpu_load_pct || 0).toFixed(0)}%</strong> &nbsp;|&nbsp;
+            Free RAM: <strong style="color: var(--text-bright);">${(loadSnap.ram_free_gb || 0).toFixed(1)} GB</strong>
           </div>
         </div>
       </div>
@@ -1677,9 +1750,9 @@ async function showHostSummaryModal(h) {
       ${installedSectionHtml}
       ${uninstalledSectionHtml}
 
-      <div style="background: #090a0f; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; margin-top: 14px; font-size: 11px; font-family: var(--font-mono);">
+      <div style="background: var(--bg-code); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; margin-top: 14px; font-size: 11px; font-family: var(--font-mono);">
         <span style="color: var(--accent-cyan); font-weight: 600;">⚡ 1-Click CLI Setup Command:</span><br>
-        <span style="color: #fff;">${setupCmd}</span>
+        <span style="color: var(--text-bright);">${setupCmd}</span>
       </div>
     `;
 

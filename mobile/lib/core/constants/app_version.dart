@@ -3,6 +3,6 @@
 class AppVersion {
   AppVersion._();
 
-  static const String version = '20261202.01';
+  static const String version = '20261203.01';
   static const String displayVersion = 'v$version';
 }
