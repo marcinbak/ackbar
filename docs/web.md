@@ -131,7 +131,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 
 ### 🎛️ 10. Headless UX Controls, Interactive Tool Cards & Autocomplete (`chat.js`)
 * **Reading Column, Flat Responses & Hover Actions ([`chat.js`](../web/js/chat.js), [`style.css`](../web/style.css)):**
-  * Centers `.chat-messages-container` and `.chat-composer-container` (`padding-inline: max(20px, calc((100% - 54rem) / 2))`) while keeping full-width scroll targets.
+  * Centers `.chat-messages-container` and `.chat-composer-container` (`padding-inline: max(20px, calc((100% - var(--chat-max-width)) / 2))`) while keeping full-width scroll targets.
   * Renders `.chat-msg.assistant-msg` flat (`width: 100%`) and `.chat-msg.user-msg` as right-aligned bubbles (`max-width: min(80%, 40rem)`).
   * Omits `.chat-msg-header` / role labels; reveals `.chat-msg-actions` (`.chat-msg-time` tooltip, copy, TTS controls) on hover or focus.
 * **Smart Auto-Scroll Lock ([`chat.js`](../web/js/chat.js), [`chat-activity.js`](../web/js/chat-activity.js)):**
@@ -200,6 +200,16 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **Background Execution & Badge Sync:** Dismissing the modal keeps updates running while `#updateBadge` mirrors `⏳ Updating k/N · <host> (m:ss)` and re-attaches on click.
 * **Deferred UI Reload:** Prompts `✅ Updated to v<ver> — Click to Reload` on `#updateBadge` after background restarts; open modals reload automatically.
 
+### 🎨 13. Appearance & Reading Themes ([`theme.js`](../web/js/theme.js), [`style.css`](../web/style.css))
+| Preset ID | Label | Reading Width / Prose | Role |
+| :--- | :--- | :--- | :--- |
+| `warm-dark` | Warm Dark | `46rem` / `15px` | Default charcoal dark palette |
+| `paper-light` | Warm Light (Paper) | `46rem` / `15px` | Daylight paper light palette |
+| `high-contrast-dark` | High-Contrast Dark | `54rem` / `13.5px` | Compact classic Ackbar palette |
+
+* **No-Flash Boot:** Inline [`index.html`](../web/index.html) script applies `ackbar.web_theme` from `localStorage` before CSS paint.
+* **Settings Live Preview:** [`modals.js`](../web/js/modals.js) previews selected cards immediately, reverts on cancel/close, and saves `web_theme` to `/v1/settings` and `localStorage`.
+
 
 ---
 
@@ -245,7 +255,8 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **`details.js`**: Right Inspector Pane (`#inspectorPanel`) controller (`openInspectorPane`, `closeInspectorPane`, `refitActiveTerminal`), session details view (`openSessionDetailsTab`), markdown plan/doc viewer (`openDocViewerTab`), and rich transcript viewer (`openTranscriptViewerTab`).
 * **`palette.js`**: Command palette fuzzy search (`Cmd+K` / `Ctrl+K`) and dispatcher launcher.
 * **`context-menu.js`**: Context menus for sessions, groups, tabs, and chat files.
-* **`modals.js`**: Modal dialogs for new sessions, groups, hosts, settings (including Push Notifications `ntfy.sh` topic configuration, test notifications, and fleet-wide propagation), and context handover.
+* **[`theme.js`](../web/js/theme.js):** Theme preset registry (`THEMES`), `applyTheme`, `resolveThemeId`, `getActiveThemeId`, and `localStorage` / `<meta name="theme-color">` sync.
+* **`modals.js`:** Modal dialogs for sessions, groups, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
 * **[`fleet-update.js`](../web/js/fleet-update.js)**: Leaf singleton controller for fleet and single-host update SSE streams, `100ms` timer, `1/N` progress, and `#updateBadge` background sync.
 * **`statusbar.js`**: Status bar indicators.
 * **`app.js`**: Main module entrypoint, event listeners, and lifecycle boot.
