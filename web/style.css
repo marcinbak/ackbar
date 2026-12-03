@@ -8200,7 +8200,7 @@ button.task-project-tag:hover,
   color: #047857;
 }
 
-:root[data-theme="paper-light"] .update-badge {
+:root[data-theme="paper-light"] .update-badge:not(.is-updating):not(.is-ready):not(.is-error) {
   background: rgba(180, 83, 9, 0.12) !important;
   color: #b45309 !important;
   border-color: rgba(180, 83, 9, 0.35) !important;
