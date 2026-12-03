@@ -44,6 +44,7 @@ func TestGetFS(t *testing.T) {
 		"js/tasks.js",
 		"js/tasks-dnd.js",
 		"js/terminal.js",
+		"js/theme.js",
 		"js/tree.js",
 		"js/utils.js",
 		"icons/favicon-32.png",
@@ -867,7 +868,11 @@ func TestHeadlessChatNativeUX_Web(t *testing.T) {
 
 	styleCSS := readEmbedded("style.css")
 	for _, expected := range []string{
-		"padding-inline: max(20px, calc((100% - 54rem) / 2))",
+		"padding-inline: max(20px, calc((100% - var(--chat-max-width)) / 2))",
+		"--chat-max-width: 46rem;",
+		"--chat-max-width: 54rem;",
+		".theme-preset-grid",
+		".theme-preset-card",
 		".markdown-table-wrap",
 		".chat-code-header",
 		".btn-chat-scroll-bottom",

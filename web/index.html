@@ -5,7 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ackbar — Agent Control Plane</title>
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#121316">
+  <meta name="theme-color" content="#17191e">
+  <script>
+    (function () {
+      var valid = ['warm-dark', 'paper-light', 'high-contrast-dark'];
+      var metaColors = {
+        'warm-dark': '#17191e',
+        'paper-light': '#ece9e1',
+        'high-contrast-dark': '#121316'
+      };
+      var id = 'warm-dark';
+      try {
+        var stored = localStorage.getItem('ackbar.web_theme');
+        if (valid.indexOf(stored) !== -1) id = stored;
+      } catch (e) {}
+      var root = document.documentElement;
+      root.dataset.theme = id;
+      root.style.colorScheme = id === 'paper-light' ? 'light' : 'dark';
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', metaColors[id]);
+    })();
+  </script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" />
   <link rel="stylesheet" href="/style.css">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">

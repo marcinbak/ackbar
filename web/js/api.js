@@ -14,6 +14,7 @@ import { renderTree, getSessionTimestamp, sortSessionsByInteraction } from './tr
 import { updateOpenTabsState, applyTabStripVisibility } from './tabs.js';
 import { showModal, hideModal, showHostSummaryModal, showUpdateModal } from './modals.js';
 import { isFleetUpdateBadgeActive, syncNavbarUpdateBadge, configureFleetUpdateUI, runSingleHostUpdate } from './fleet-update.js';
+import { applyTheme, getStoredThemeId } from './theme.js';
 
 // Fetch Providers
 async function fetchProviders() {
@@ -344,9 +345,11 @@ async function fetchSettings() {
       auto_archive_days: '7',
       done_collapsed_by_default: 'true',
       later_collapsed_by_default: 'false',
-      hide_session_tabs: 'false'
+      hide_session_tabs: 'false',
+      web_theme: getStoredThemeId()
     };
   }
+  applyTheme(state.settings?.web_theme || getStoredThemeId(), { persist: true });
   applyTabStripVisibility();
 }
 
@@ -361,6 +364,7 @@ async function updateSettings(newSettings) {
       state.settings = await res.json();
       if (state.settings.host_name) state.selfHost.name = state.settings.host_name;
       if (state.settings.display_name !== undefined) state.selfHost.displayName = state.settings.display_name;
+      applyTheme(state.settings.web_theme, { persist: true });
       applyTabStripVisibility();
       renderHosts();
       renderTree();

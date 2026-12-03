@@ -32,6 +32,7 @@ import { rotateSessionTabInPlace } from './chat-commands.js';
 import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
+import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
 
 
 function showSettingsModal() {
@@ -42,8 +43,13 @@ function showSettingsModal() {
     auto_archive_days: '7',
     done_collapsed_by_default: 'true',
     later_collapsed_by_default: 'false',
-    hide_session_tabs: 'false'
+    hide_session_tabs: 'false',
+    web_theme: getActiveThemeId()
   };
+
+  const initialTheme = resolveThemeId(s.web_theme);
+  let selectedTheme = initialTheme;
+  let saved = false;
 
   const autoDoneEnabled = s.auto_done_enabled !== 'false';
   const autoDoneHours = s.auto_done_hours || '24';
@@ -57,8 +63,39 @@ function showSettingsModal() {
   const ntfyTopic = s.ntfy_topic || '';
   const ntfyServer = s.ntfy_server || 'https://ntfy.sh';
 
+  const themeCardsHtml = THEMES.map(theme => {
+    const isActive = theme.id === selectedTheme;
+    return `
+      <button
+        type="button"
+        class="theme-preset-card${isActive ? ' active' : ''}"
+        data-theme-id="${escapeHtml(theme.id)}"
+        aria-pressed="${isActive ? 'true' : 'false'}"
+      >
+        <div class="theme-preset-swatches" aria-hidden="true">
+          <span class="theme-swatch theme-swatch-bg" style="background: ${escapeHtml(theme.swatches.bg)};"></span>
+          <span class="theme-swatch theme-swatch-surface" style="background: ${escapeHtml(theme.swatches.surface)};"></span>
+          <span class="theme-swatch theme-swatch-text" style="background: ${escapeHtml(theme.swatches.text)};"></span>
+          <span class="theme-swatch theme-swatch-accent" style="background: ${escapeHtml(theme.swatches.accent)};"></span>
+        </div>
+        <div class="theme-preset-meta">
+          <div class="theme-preset-name">${escapeHtml(theme.label)}</div>
+          <div class="theme-preset-subtitle">${escapeHtml(theme.subtitle)}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
   const bodyHtml = `
     <div class="settings-modal-content">
+      <div class="settings-section">
+        <div class="settings-section-title"><span>🎨</span> Appearance &amp; Reading Theme</div>
+        <div class="settings-section-desc">Choose a color palette and reading typography optimized for long sessions. Click a preset to preview live; save to persist across reloads.</div>
+        <div class="theme-preset-grid" id="themePresetGrid" role="group" aria-label="Appearance & Reading Theme">
+          ${themeCardsHtml}
+        </div>
+      </div>
+
       <div class="settings-section">
         <div class="settings-section-title"><span>🖥️</span> Host Identity & Display Name</div>
         <div class="settings-section-desc">Configure the canonical machine identifier and human-friendly display name for this machine across the Ackbar control plane.</div>
@@ -194,7 +231,7 @@ function showSettingsModal() {
           <em style="color: var(--text-muted);">Loading accounts...</em>
         </div>
         
-        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed rgba(255,255,255,0.1);">
+        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
           <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--text-dim);">Add New Account Profile</div>
           <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
             <select id="newAccAgent" class="form-input" style="flex: 1; min-width: 120px;">
@@ -236,11 +273,32 @@ function showSettingsModal() {
   `;
 
   const footerHtml = `
-    <button class="btn btn-secondary" onclick="document.getElementById('modalOverlay').style.display='none'">Cancel</button>
+    <button class="btn btn-secondary" id="btnCancelSettings">Cancel</button>
     <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
   `;
 
-  showModal('⚙️ Workspace & Lifecycle Settings', bodyHtml, footerHtml);
+  showModal('⚙️ Workspace & Lifecycle Settings', bodyHtml, footerHtml, {
+    onClose: () => {
+      if (!saved) {
+        applyTheme(initialTheme, { persist: false });
+      }
+    }
+  });
+
+  document.getElementById('btnCancelSettings')?.addEventListener('click', hideModal);
+
+  const themeCards = Array.from(document.querySelectorAll('#themePresetGrid .theme-preset-card'));
+  themeCards.forEach(card => {
+    card.addEventListener('click', () => {
+      selectedTheme = resolveThemeId(card.getAttribute('data-theme-id'));
+      themeCards.forEach(btn => {
+        const active = btn.getAttribute('data-theme-id') === selectedTheme;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      applyTheme(selectedTheme, { persist: false });
+    });
+  });
 
   document.getElementById('btnOpenAgentSetupFromSettings')?.addEventListener('click', () => {
     hideModal();
@@ -267,7 +325,7 @@ function showSettingsModal() {
         const logStatus = a.is_logged_in ? '<span style="color: var(--accent-green); font-size: 11px;">🟢 Logged In</span>' : '<span style="color: var(--text-muted); font-size: 11px;">⚪ Not Logged In</span>';
         const defBadge = isDef ? '<span style="background: rgba(34,197,94,0.15); color: var(--accent-green); font-size: 10px; padding: 1px 5px; border-radius: 3px; margin-left: 4px;">DEFAULT</span>' : '';
         html += `
-          <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 4px;">
             <div>
               <span style="font-weight: 600; color: var(--text-bright);">${a.display_name || a.name}</span>
               <span style="color: var(--text-muted); font-size: 11px; margin-left: 6px;">(${a.agent}:${a.name})</span>
@@ -424,6 +482,7 @@ function showSettingsModal() {
       btnSave.disabled = true;
       btnSave.textContent = 'Saving...';
       const newSettings = {
+        web_theme: selectedTheme,
         host_name: document.getElementById('settingHostName')?.value?.trim() || getSelfHostName(),
         display_name: document.getElementById('settingDisplayName')?.value?.trim() || '',
         auto_done_enabled: document.getElementById('settingAutoDoneEnabled')?.checked ? 'true' : 'false',
@@ -443,6 +502,7 @@ function showSettingsModal() {
 
       const ok = await updateSettings(newSettings);
       if (ok) {
+        saved = true;
         await fetchSessions();
         hideModal();
       } else {
@@ -1099,13 +1159,21 @@ async function handleSpawnNewSession() {
 
 // Modals
 
+let activeModalOnClose = null;
+
 function showModal(title, bodyHtml, footerHtml, options = {}) {
   if (!el.modalOverlay) return;
+  const prevOnClose = activeModalOnClose;
+  activeModalOnClose = null;
+  if (typeof prevOnClose === 'function') {
+    prevOnClose();
+  }
   notifyUpdateModalClosed();
   el.modalTitle.textContent = title;
   el.modalBody.innerHTML = bodyHtml;
   el.modalFooter.innerHTML = footerHtml;
   el.modalCard?.classList.toggle('modal-card-wide', Boolean(options?.wide));
+  activeModalOnClose = typeof options?.onClose === 'function' ? options.onClose : null;
   el.modalOverlay.style.display = 'flex';
 }
 
@@ -1114,6 +1182,11 @@ function hideModal() {
     el.modalCard.classList.remove('modal-card-wide');
   }
   if (el.modalOverlay) el.modalOverlay.style.display = 'none';
+  const onClose = activeModalOnClose;
+  activeModalOnClose = null;
+  if (typeof onClose === 'function') {
+    onClose();
+  }
   notifyUpdateModalClosed();
 }
 

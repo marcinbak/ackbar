@@ -3449,8 +3449,10 @@ test('headerless messages omit .chat-msg-header/.chat-msg-role, render bottom .c
   const css = await fs.readFile(new URL('../style.css', import.meta.url), 'utf8');
   assert.match(css, /\.chat-msg\.assistant-msg\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;[^}]*width:\s*100%;[^}]*max-width:\s*100%;/s);
   assert.match(css, /\.chat-msg\.user-msg\s*\{[^}]*max-width:\s*min\(80%,\s*40rem\);/s);
-  assert.match(css, /\.chat-messages-container\s*\{[^}]*padding-inline:\s*max\(20px,\s*calc\(\(100%\s*-\s*54rem\)\s*\/\s*2\)\);/s);
-  assert.match(css, /\.chat-composer-container\s*\{[^}]*padding-inline:\s*max\(20px,\s*calc\(\(100%\s*-\s*54rem\)\s*\/\s*2\)\);/s);
+  assert.match(css, /\.chat-messages-container\s*\{[^}]*padding-inline:\s*max\(20px,\s*calc\(\(100%\s*-\s*var\(--chat-max-width\)\)\s*\/\s*2\)\);/s);
+  assert.match(css, /\.chat-composer-container\s*\{[^}]*padding-inline:\s*max\(20px,\s*calc\(\(100%\s*-\s*var\(--chat-max-width\)\)\s*\/\s*2\)\);/s);
+  assert.ok(css.includes('--chat-max-width: 54rem;'));
+  assert.ok(css.includes('--chat-max-width: 46rem;'));
   assert.ok(css.includes('.transcript-msg:hover .btn-copy-chat-msg'));
   assert.ok(!css.includes('max-width: 850px'));
 });

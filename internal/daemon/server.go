@@ -888,6 +888,15 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func normalizeWebTheme(theme string) string {
+	switch strings.TrimSpace(theme) {
+	case "warm-dark", "paper-light", "high-contrast-dark":
+		return strings.TrimSpace(theme)
+	default:
+		return "warm-dark"
+	}
+}
+
 func (s *Server) populateDefaultSettings(settings map[string]string) map[string]string {
 	if settings == nil {
 		settings = make(map[string]string)
@@ -904,12 +913,14 @@ func (s *Server) populateDefaultSettings(settings map[string]string) map[string]
 		"hide_session_tabs":           "false",
 		"ntfy_server":                 "https://ntfy.sh",
 		"ntfy_topic":                  "",
+		"web_theme":                   "warm-dark",
 	}
 	for k, v := range defaults {
 		if _, exists := settings[k]; !exists {
 			settings[k] = v
 		}
 	}
+	settings["web_theme"] = normalizeWebTheme(settings["web_theme"])
 	settings["host_name"] = s.HostName()
 	if disp := s.DisplayName(); !strings.EqualFold(disp, "local") {
 		settings["display_name"] = disp
@@ -945,6 +956,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.EqualFold(strings.TrimSpace(req["display_name"]), "local") {
 			req["display_name"] = ""
+		}
+		if theme, ok := req["web_theme"]; ok {
+			req["web_theme"] = normalizeWebTheme(theme)
 		}
 
 		if err := s.db.SetSettings(req); err != nil {
