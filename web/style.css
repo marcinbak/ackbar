@@ -34,6 +34,7 @@
   --text-inline-code: #7dd3fc;
   --bg-user-msg: rgba(59, 130, 246, 0.14);
   --border-user-msg: rgba(96, 165, 250, 0.30);
+  --bg-heatmap-idle: rgba(255, 255, 255, 0.04);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-reading: "IBM Plex Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -87,6 +88,7 @@
   --text-inline-code: #0369a1;
   --bg-user-msg: rgba(37, 99, 235, 0.09);
   --border-user-msg: rgba(37, 99, 235, 0.28);
+  --bg-heatmap-idle: rgba(0, 0, 0, 0.06);
 
   --font-reading: "IBM Plex Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -135,6 +137,7 @@
   --text-inline-code: var(--accent-cyan);
   --bg-user-msg: rgba(37, 99, 235, 0.14);
   --border-user-msg: rgba(59, 130, 246, 0.32);
+  --bg-heatmap-idle: rgba(255, 255, 255, 0.04);
 
   --font-reading: var(--font-sans);
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -1869,6 +1872,16 @@ body, html {
   color: var(--text-muted);
   max-height: 250px;
   overflow-y: auto;
+}
+
+.details-code-box--first-prompt {
+  white-space: pre-wrap;
+  color: #93c5fd;
+}
+
+.details-code-box--latest-prompt {
+  white-space: pre-wrap;
+  color: #86efac;
 }
 
 /* Command Palette */
@@ -6473,10 +6486,30 @@ button.task-project-tag:hover,
   gap: 6px;
 }
 
+.task-blocker-callout--stalled,
+.task-blocker-callout--question {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.task-blocker-callout--plan-review {
+  background: rgba(14, 165, 233, 0.1);
+  border-color: rgba(14, 165, 233, 0.3);
+}
+
 .task-blocker-q {
   font-size: 11px;
   color: #fca5a5;
   line-height: 1.3;
+}
+
+.task-blocker-q--stalled,
+.task-blocker-q--question {
+  color: #fcd34d;
+}
+
+.task-blocker-q--plan-review {
+  color: #7dd3fc;
 }
 
 .task-pr-bar {
@@ -7686,6 +7719,8 @@ button.task-project-tag:hover,
 }
 
 :root[data-theme="paper-light"] .btn-queue-item-send-now:hover {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
   color: #ffffff;
 }
 
@@ -8135,6 +8170,49 @@ button.task-project-tag:hover,
 
 :root[data-theme="paper-light"] .task-blocker-q {
   color: #b91c1c;
+}
+
+:root[data-theme="paper-light"] .task-blocker-callout--stalled,
+:root[data-theme="paper-light"] .task-blocker-callout--question {
+  background: rgba(180, 83, 9, 0.08);
+  border-color: rgba(180, 83, 9, 0.3);
+}
+
+:root[data-theme="paper-light"] .task-blocker-callout--plan-review {
+  background: rgba(3, 105, 161, 0.08);
+  border-color: rgba(3, 105, 161, 0.3);
+}
+
+:root[data-theme="paper-light"] .task-blocker-q--stalled,
+:root[data-theme="paper-light"] .task-blocker-q--question {
+  color: #92400e;
+}
+
+:root[data-theme="paper-light"] .task-blocker-q--plan-review {
+  color: #0369a1;
+}
+
+:root[data-theme="paper-light"] .details-code-box--first-prompt {
+  color: #1d4ed8;
+}
+
+:root[data-theme="paper-light"] .details-code-box--latest-prompt {
+  color: #047857;
+}
+
+:root[data-theme="paper-light"] .update-badge {
+  background: rgba(180, 83, 9, 0.12) !important;
+  color: #b45309 !important;
+  border-color: rgba(180, 83, 9, 0.35) !important;
+  box-shadow: 0 0 8px rgba(180, 83, 9, 0.18);
+}
+
+:root[data-theme="paper-light"] .chat-engine-badge {
+  color: #1d4ed8;
+}
+
+:root[data-theme="paper-light"] .chat-engine-badge.badge-tmux {
+  color: #047857;
 }
 
 :root[data-theme="paper-light"] .task-pr-link {

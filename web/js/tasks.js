@@ -430,8 +430,8 @@ function renderTaskCards(tasks) {
         <button class="btn btn-primary btn-xs btn-start-task" data-task-id="${escapeHtml(task.id)}">▶ Start</button>
       </div>`;
     } else if (isStalled) {
-      actionButtons += `<div class="task-blocker-callout" style="background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3);">
-        <div class="task-blocker-q" style="color: #fcd34d;">⏳ <strong>Stalled:</strong> No active worker session</div>
+      actionButtons += `<div class="task-blocker-callout task-blocker-callout--stalled">
+        <div class="task-blocker-q task-blocker-q--stalled">⏳ <strong>Stalled:</strong> No active worker session</div>
         <div style="display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
           <button class="btn btn-primary btn-xs btn-start-task" data-task-id="${escapeHtml(task.id)}">▶ Resume / Start</button>
           <button class="btn btn-secondary btn-xs btn-mark-done-quick" data-task-id="${escapeHtml(task.id)}">✓ Mark Done</button>
@@ -439,8 +439,8 @@ function renderTaskCards(tasks) {
         </div>
       </div>`;
     } else if (task.substatus === 'plan_review') {
-      actionButtons += `<div class="task-blocker-callout" style="background: rgba(14, 165, 233, 0.1); border-color: rgba(14, 165, 233, 0.3);">
-        <div class="task-blocker-q" style="color: #7dd3fc;">📋 <strong>Plan Ready:</strong> Implementation plan ready for review</div>
+      actionButtons += `<div class="task-blocker-callout task-blocker-callout--plan-review">
+        <div class="task-blocker-q task-blocker-q--plan-review">📋 <strong>Plan Ready:</strong> Implementation plan ready for review</div>
         <button class="btn btn-primary btn-xs btn-approve-plan" data-task-id="${escapeHtml(task.id)}">✅ Approve Plan</button>
       </div>`;
     } else if (task.substatus === 'blocked' && task.blocker_question) {
@@ -449,8 +449,8 @@ function renderTaskCards(tasks) {
         <button class="btn btn-warning btn-xs btn-unblock-task" data-task-id="${escapeHtml(task.id)}">💬 Answer / Unblock</button>
       </div>`;
     } else if (task.substatus === 'question') {
-      actionButtons += `<div class="task-blocker-callout" style="background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3);">
-        <div class="task-blocker-q" style="color: #fcd34d;">❓ <strong>Question:</strong> Agent requires decision or clarification</div>
+      actionButtons += `<div class="task-blocker-callout task-blocker-callout--question">
+        <div class="task-blocker-q task-blocker-q--question">❓ <strong>Question:</strong> Agent requires decision or clarification</div>
         <button class="btn btn-warning btn-xs btn-unblock-task" data-task-id="${escapeHtml(task.id)}">💬 Answer / Unblock</button>
       </div>`;
     }

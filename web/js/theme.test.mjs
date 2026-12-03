@@ -439,6 +439,20 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
     await fetchSettings();
     assert.equal(state.settings.web_theme, 'paper-light');
     assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+
+    // 6. When state.settings omits web_theme, showSettingsModal preserves active DOM theme on preview+cancel
+    delete state.settings.web_theme;
+    showSettingsModal();
+    const activePaper = presetCards.find(c => c.getAttribute('data-theme-id') === 'paper-light');
+    const previewHc = presetCards.find(c => c.getAttribute('data-theme-id') === 'high-contrast-dark');
+    assert.equal(activePaper.classList.contains('active'), true);
+    assert.equal(activePaper.getAttribute('aria-pressed'), 'true');
+    await previewHc.dispatchClick();
+    assert.equal(globalThis.document.documentElement.dataset.theme, 'high-contrast-dark');
+    const cancelBtn2 = dynamicIds.get('btnCancelSettings');
+    await cancelBtn2.dispatchClick();
+    assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+    assert.equal(globalThis.document.documentElement.style.colorScheme, 'light');
   } finally {
     globalThis.window = prevWindow;
     globalThis.localStorage = prevStorage;

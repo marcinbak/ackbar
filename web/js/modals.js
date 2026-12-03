@@ -47,7 +47,7 @@ function showSettingsModal() {
     web_theme: getActiveThemeId()
   };
 
-  const initialTheme = resolveThemeId(s.web_theme);
+  const initialTheme = resolveThemeId(s.web_theme || getActiveThemeId());
   let selectedTheme = initialTheme;
   let saved = false;
 
@@ -1412,7 +1412,7 @@ function showAddHostModal() {
       <label>Local Forwarded URL (default http://127.0.0.1:7778)</label>
       <input type="text" id="hHostUrl" placeholder="http://127.0.0.1:7778" value="http://127.0.0.1:7778" />
     </div>
-    <div style="background: #090a0f; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); margin-top: 6px;">
+    <div style="background: var(--bg-code); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); margin-top: 6px;">
       💡 Tunnel Command:<br>
       <span style="color: var(--accent-cyan);">ssh -f -N -o ExitOnForwardFailure=yes -L 7778:127.0.0.1:7777 dev4u@legion</span>
     </div>
@@ -1610,9 +1610,9 @@ async function showHostSummaryModal(h) {
 
     const capPillsHtml = detectedCaps.length > 0 ? detectedCaps.map(cap => {
       const isHighlight = cap === 'ios' || cap === 'android' || cap.startsWith('mcp:');
-      const border = isHighlight ? 'rgba(6, 182, 212, 0.45)' : 'rgba(255,255,255,0.12)';
+      const border = isHighlight ? 'rgba(6, 182, 212, 0.45)' : 'var(--border-color)';
       const color = isHighlight ? 'var(--accent-cyan)' : 'var(--text-main)';
-      return `<span style="background: rgba(255,255,255,0.04); color: ${color}; border: 1px solid ${border}; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono);">${escapeHtml(cap)}</span>`;
+      return `<span style="background: var(--bg-tab-inactive); color: ${color}; border: 1px solid ${border}; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono);">${escapeHtml(cap)}</span>`;
     }).join(' ') : `<span style="color: var(--text-muted); font-size: 11px;">None reported</span>`;
 
     const overloadBadge = loadSnap.overloaded ? `<span style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.5); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;">⚠️ High Load</span>` : '';
@@ -1631,13 +1631,13 @@ async function showHostSummaryModal(h) {
         });
         const cells = hrs.map((val, hr) => {
           const intensity = Math.min(1, val / 3.0);
-          const bg = val <= 0.05 ? 'rgba(255,255,255,0.04)' : `rgba(6, 182, 212, ${(0.2 + intensity * 0.75).toFixed(2)})`;
+          const bg = val <= 0.05 ? 'var(--bg-heatmap-idle)' : `rgba(6, 182, 212, ${(0.2 + intensity * 0.75).toFixed(2)})`;
           return `<div title="${escapeHtml(hostName)} @ ${hr}:00 UTC — avg ${val.toFixed(1)} working sessions" style="flex: 1; height: 14px; background: ${bg}; border-radius: 2px;"></div>`;
         }).join('');
         const headroomPct = Math.max(0, 100 - (uh.avg_cpu_pct || 0));
         return `
           <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px;">
-            <div style="width: 90px; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <div style="width: 90px; font-weight: 600; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
               ${escapeHtml(hostName)} <span style="color: var(--text-muted); font-weight: 400;">(${uh.routing_weight || 0}%)</span>
             </div>
             <div style="flex: 1; display: flex; gap: 2px;">${cells}</div>
@@ -1710,7 +1710,7 @@ async function showHostSummaryModal(h) {
 
     const isOutdated = !isLocal && isOnline && daemonVersion !== '...' && daemonVersion !== state.version;
     const updateBanner = isOutdated ? `
-      <div style="margin-top: 10px; padding: 10px 12px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; color: #fbbf24;">
+      <div style="margin-top: 10px; padding: 10px 12px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 6px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; color: var(--accent-yellow);">
         <div>⚠️ <strong>Update Available:</strong> Remote host is running <code>v${daemonVersion}</code>, control plane is <code>v${state.version}</code>.</div>
       </div>
     ` : '';
@@ -1720,7 +1720,7 @@ async function showHostSummaryModal(h) {
         <div style="font-size: 24px;">🖥️</div>
         <div style="flex: 1;">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-weight: 600; font-size: 14px; color: #fff;">${escapeHtml(h.name)}</span>
+            <span style="font-weight: 600; font-size: 14px; color: var(--text-bright);">${escapeHtml(h.name)}</span>
             ${isOnline ? '<span style="color: var(--accent-green); font-size: 12px;">🟢 Online</span>' : '<span style="color: var(--accent-red); font-size: 12px;">🔴 Offline</span>'}
             ${policyPillsHtml}
             <span style="background: rgba(6, 182, 212, 0.12); color: var(--accent-cyan); border: 1px solid rgba(6, 182, 212, 0.35); padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;">Target Share: ${routingWeight}%</span>
@@ -1730,10 +1730,10 @@ async function showHostSummaryModal(h) {
             Endpoint: ${h.url || 'http://127.0.0.1:7777'} &nbsp;|&nbsp; ackbard v${daemonVersion} ${h.ssh_target ? `&nbsp;|&nbsp; SSH: ${h.ssh_target}` : ''}
           </div>
           <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); margin-top: 4px;">
-            Active Working: <strong style="color: #fff;">${loadSnap.working_sessions || 0}</strong> &nbsp;|&nbsp;
-            Queued: <strong style="color: #fff;">${loadSnap.queued_workstreams || 0}</strong> &nbsp;|&nbsp;
-            CPU: <strong style="color: #fff;">${(loadSnap.cpu_load_pct || 0).toFixed(0)}%</strong> &nbsp;|&nbsp;
-            Free RAM: <strong style="color: #fff;">${(loadSnap.ram_free_gb || 0).toFixed(1)} GB</strong>
+            Active Working: <strong style="color: var(--text-bright);">${loadSnap.working_sessions || 0}</strong> &nbsp;|&nbsp;
+            Queued: <strong style="color: var(--text-bright);">${loadSnap.queued_workstreams || 0}</strong> &nbsp;|&nbsp;
+            CPU: <strong style="color: var(--text-bright);">${(loadSnap.cpu_load_pct || 0).toFixed(0)}%</strong> &nbsp;|&nbsp;
+            Free RAM: <strong style="color: var(--text-bright);">${(loadSnap.ram_free_gb || 0).toFixed(1)} GB</strong>
           </div>
         </div>
       </div>
@@ -1750,9 +1750,9 @@ async function showHostSummaryModal(h) {
       ${installedSectionHtml}
       ${uninstalledSectionHtml}
 
-      <div style="background: #090a0f; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; margin-top: 14px; font-size: 11px; font-family: var(--font-mono);">
+      <div style="background: var(--bg-code); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; margin-top: 14px; font-size: 11px; font-family: var(--font-mono);">
         <span style="color: var(--accent-cyan); font-weight: 600;">⚡ 1-Click CLI Setup Command:</span><br>
-        <span style="color: #fff;">${setupCmd}</span>
+        <span style="color: var(--text-bright);">${setupCmd}</span>
       </div>
     `;
 

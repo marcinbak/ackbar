@@ -531,7 +531,7 @@ async function handleReconnectHost(h) {
   showModal(`Reconnecting ${h.name}`, `
     <div style="padding: 32px 20px; text-align: center;">
       <div class="modal-loading-spinner"></div>
-      <div style="font-size: 15px; font-weight: 600; color: #fff; margin-bottom: 6px;">Reconnecting SSH tunnel to ${h.name}...</div>
+      <div style="font-size: 15px; font-weight: 600; color: var(--text-bright); margin-bottom: 6px;">Reconnecting SSH tunnel to ${h.name}...</div>
       <div style="font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);">${h.url || 'remote host'}</div>
     </div>
   `, '');
