@@ -456,6 +456,9 @@ func TestServer_PromptQueueEndpoints(t *testing.T) {
 	}
 	_ = db.SaveSession(sess)
 
+	ch, cleanup := srv.headless.Subscribe(sess.ID)
+	defer cleanup()
+
 	// 1. First prompt while idle -> status: "running"
 	body1, _ := json.Marshal(map[string]string{
 		"session_id": sess.ID,
@@ -472,6 +475,13 @@ func TestServer_PromptQueueEndpoints(t *testing.T) {
 	_ = json.Unmarshal(w1.Body.Bytes(), &resp1)
 	if resp1["status"] != "running" {
 		t.Errorf("Expected status running, got %+v", resp1)
+	}
+
+	// Wait for the async dispatch goroutine to settle before marking a dummy running process.
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Timed out waiting for initial prompt dispatch goroutine")
 	}
 
 	// 2. Mark session as running by registering a dummy process
@@ -1057,4 +1067,206 @@ func TestHeadlessInFlightTurn_ActivityStartedAtAndKind(t *testing.T) {
 	if !ok || !startedAt.Equal(t5) {
 		t.Fatalf("expected in_flight_turn.activity_started_at %v, got %v", t5, inFlightMap["activity_started_at"])
 	}
+}
+
+func TestServer_HandlePrompt_ErrTurnInProgressAndErrorRecovery(t *testing.T) {
+	t.Run("enqueues prompt when RunTurn returns ErrTurnInProgress while turn stays running", func(t *testing.T) {
+		srv, db := setupTestServer(t)
+		sess := newTestHeadlessSession("claude-code:local:22222222-2222-4222-8222-222222222222", "22222222-2222-4222-8222-222222222222", t.TempDir(), StateIdle)
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		ch, cleanup := srv.headless.Subscribe(sess.ID)
+		defer cleanup()
+
+		// Hold per-session turn lock across handlePrompt so IsRunning() is false at pre-check, then flip activeTurns before RunTurn checks it.
+		turnMu := srv.headless.getSessionTurnMu(sess.ID)
+		turnMu.Lock()
+
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sess.ID,
+			"prompt":     "queued via busy race",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			turnMu.Unlock()
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+
+		srv.headless.mu.Lock()
+		srv.headless.activeTurns[sess.ID] = true
+		srv.headless.mu.Unlock()
+		defer func() {
+			srv.headless.mu.Lock()
+			delete(srv.headless.activeTurns, sess.ID)
+			srv.headless.mu.Unlock()
+		}()
+		turnMu.Unlock()
+
+		var queueEvt ChatStreamEvent
+		deadline := time.After(2 * time.Second)
+		for queueEvt.Type != "queue_update" {
+			select {
+			case evt := <-ch:
+				if evt.Type == "queue_update" {
+					queueEvt = evt
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for queue_update SSE event")
+			}
+		}
+
+		q, _ := srv.headless.GetPromptQueue(sess.ID)
+		if len(q) != 1 || q[0].Text != "queued via busy race" {
+			t.Fatalf("expected prompt enqueued after ErrTurnInProgress, got %+v", q)
+		}
+	})
+
+	t.Run("drains immediately when competing turn finishes right before EnqueuePrompt", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		installMockClaude(t, `echo '{"type":"result","result":"drained","is_error":false}'`)
+
+		srv, db := setupTestServer(t)
+		sess := newTestHeadlessSession("claude-code:local:11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111", tmpHome, StateIdle)
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		deadCmd := exec.Command("true")
+		if err := deadCmd.Run(); err != nil {
+			t.Fatalf("deadCmd.Run: %v", err)
+		}
+
+		turnMu := srv.headless.getSessionTurnMu(sess.ID)
+		turnMu.Lock()
+
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sess.ID,
+			"prompt":     "drain after busy",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			turnMu.Unlock()
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+
+		// Populate a dead process entry so RunTurn observes ErrTurnInProgress, then IsRunning() clears it and triggers immediate drain.
+		srv.headless.mu.Lock()
+		srv.headless.processes[sess.ID] = deadCmd
+		srv.headless.mu.Unlock()
+		turnMu.Unlock()
+
+		waitForWorkerCond(t, 4*time.Second, "drained turn started and completed", func() bool {
+			if srv.headless.IsRunning(sess.ID) {
+				return false
+			}
+			q, _ := srv.headless.GetPromptQueue(sess.ID)
+			cur, _ := db.GetSession(sess.ID)
+			return len(q) == 0 && cur != nil && cur.LastPrompt == "drain after busy"
+		})
+	})
+
+	t.Run("emits error event and clears working state on non-busy RunTurn error", func(t *testing.T) {
+		srv, db := setupTestServer(t)
+		sess := newTestHeadlessSession("unsupported:local:uuid-prompt-err", "uuid-prompt-err", t.TempDir(), StateWorking)
+		sess.Agent = "unsupported-agent"
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		ch, cleanup := srv.headless.Subscribe(sess.ID)
+		defer cleanup()
+
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sess.ID,
+			"prompt":     "trigger error",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+
+		var errEvt ChatStreamEvent
+		deadline := time.After(2 * time.Second)
+		for errEvt.Type != "error" {
+			select {
+			case evt := <-ch:
+				if evt.Type == "error" {
+					errEvt = evt
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for error ChatStreamEvent")
+			}
+		}
+		if !errEvt.IsError || !strings.Contains(errEvt.Text, ErrAgentUnsupported.Error()) {
+			t.Errorf("unexpected error event: %+v", errEvt)
+		}
+
+		waitForWorkerCond(t, 2*time.Second, "session cleared from StateWorking", func() bool {
+			cur, err := db.GetSession(sess.ID)
+			return err == nil && cur != nil && cur.State == StateIdle && cur.PID == 0
+		})
+	})
+
+	t.Run("updates activity and broadcasts session update on early error from StateIdle", func(t *testing.T) {
+		srv, db := setupTestServer(t)
+		sess := newTestHeadlessSession("unsupported:local:uuid-prompt-idle-err", "uuid-prompt-idle-err", t.TempDir(), StateIdle)
+		sess.Agent = "unsupported-agent"
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		subCh := make(chan *Session, 8)
+		srv.subMutex.Lock()
+		srv.subscribers[subCh] = true
+		srv.subMutex.Unlock()
+		defer func() {
+			srv.subMutex.Lock()
+			delete(srv.subscribers, subCh)
+			srv.subMutex.Unlock()
+		}()
+
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sess.ID,
+			"prompt":     "trigger idle error",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+
+		var bcast *Session
+		deadline := time.After(2 * time.Second)
+		for bcast == nil {
+			select {
+			case sEvt := <-subCh:
+				if sEvt != nil && sEvt.ID == sess.ID && strings.HasPrefix(sEvt.Activity, "Error: ") {
+					bcast = sEvt
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for error session broadcast on StateIdle")
+			}
+		}
+		if bcast.State != StateIdle || bcast.PID != 0 {
+			t.Errorf("expected StateIdle with PID 0, got state=%v pid=%d", bcast.State, bcast.PID)
+		}
+		cur, err := db.GetSession(sess.ID)
+		if err != nil || cur == nil || !strings.HasPrefix(cur.Activity, "Error: ") {
+			t.Errorf("expected error activity persisted in DB, got %+v (err=%v)", cur, err)
+		}
+	})
 }

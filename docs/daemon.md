@@ -85,7 +85,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/handover`| Initiates automated session handover, briefing extraction, and context rotation. |
 | `POST` | `/v1/sessions/mark-read` | Marks a session as read (`is_unread = false`), clearing visual unread cues. |
 | `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (supports pagination `max_chars`, `offset`, `char_offset`, `role`, `format=ndjson`, gzip, and tmux fallback). |
-| `POST` | `/v1/sessions/upload` | Uploads clipboard images or drag-and-dropped PDFs to `/tmp/ackbar-uploads/`. |
+| `POST` | `/v1/sessions/upload` | Uploads allowed images, `PDF`, text/HTML, and XML/JSON/YAML/CSV attachments to `/tmp/ackbar-uploads/` ([`upload.go`](../internal/daemon/upload.go)). |
 | `GET` | `/v1/settings` | Returns daemon settings including `host_name`, `display_name`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, handover suggestions, and `ntfy_topic` / `ntfy_server`. |
 | `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite (supports `propagate_ntfy: "true"` to push `ntfy_topic` and `ntfy_server` to all connected fleet hosts). |
 | `POST` | `/v1/notifications/test` | Dispatches an immediate test push notification to `ntfy.sh` (or custom server) to verify mobile/desktop configuration. |
@@ -124,7 +124,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/summarize-speech` | On-demand speech summarizer with 2-level caching (in-memory + SQLite `speech_summaries`), headless Haiku synthesis ($0 flat OAuth), optional cloud API, and pure-Go structural AST fallback. |
 | `POST` | `/v1/update` | Upgrades local and remote hosts (deduplicated per `(goos, goarch)`), defers local restart during active turns, and streams SSE (`?stream=true` / `Accept: text/event-stream`). |
 | `POST` | `/v1/shutdown` | Gracefully shuts down daemon (supports `?drain=true` to defer restart until active headless turns complete). |
-| `GET` | `/v1/files/content` | Streams workspace or artifact file content (supports `path`, `session_id`, `cwd`, `download`, SVG sandbox CSP). |
+| `GET` | `/v1/files/content` | Streams file content (`path`, `session_id`, `cwd`, `download`); applies sandbox CSP to `SVG`/`HTML`/`HTM`/`XML` and attachment disposition to uploaded `HTML`/`HTM`/`XML` ([`files.go`](../internal/daemon/files.go)). |
 | `POST` | `/v1/files/open` | Launches local or staged remote file in default application or VS Code (supports `path`, `session_id`, `cwd`, `app`). |
 
 ### PTY Terminal Sizing (`/v1/sessions/pty`)

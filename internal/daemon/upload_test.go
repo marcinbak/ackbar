@@ -3,9 +3,11 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,6 +161,134 @@ func TestHandleUploadTextAndDataFiles(t *testing.T) {
 	defer os.Remove(resJSON.Path)
 }
 
+func TestHandleUploadHTMLAndXMLFiles(t *testing.T) {
+	srv := createTestServer(t)
+
+	cases := []struct {
+		name        string
+		filename    string
+		contentType string
+		body        []byte
+		wantExt     string
+	}{
+		{
+			name:        "html by filename",
+			filename:    "report.html",
+			contentType: "application/octet-stream",
+			body:        []byte("<html><body>hello</body></html>"),
+			wantExt:     ".html",
+		},
+		{
+			name:        "htm by filename",
+			filename:    "index.htm",
+			contentType: "text/html; charset=utf-8",
+			body:        []byte("<h1>hi</h1>"),
+			wantExt:     ".htm",
+		},
+		{
+			name:        "html by content-type without filename",
+			filename:    "",
+			contentType: "text/html; charset=utf-8",
+			body:        []byte("<p>pasted</p>"),
+			wantExt:     ".html",
+		},
+		{
+			name:        "xml by filename",
+			filename:    "pom.xml",
+			contentType: "application/octet-stream",
+			body:        []byte("<project><name>ackbar</name></project>"),
+			wantExt:     ".xml",
+		},
+		{
+			name:        "xml by application/xml content-type without filename",
+			filename:    "",
+			contentType: "application/xml; charset=utf-8",
+			body:        []byte("<root/>"),
+			wantExt:     ".xml",
+		},
+		{
+			name:        "xml by text/xml content-type without filename",
+			filename:    "",
+			contentType: "text/xml",
+			body:        []byte("<root/>"),
+			wantExt:     ".xml",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := "/v1/uploads?host=local"
+			if tc.filename != "" {
+				target += "&filename=" + tc.filename
+			}
+			req := httptest.NewRequest("POST", target, bytes.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+			srv.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var res UploadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+				t.Fatalf("Failed to parse upload JSON: %v", err)
+			}
+			defer os.Remove(res.Path)
+			if !strings.HasSuffix(res.Filename, tc.wantExt) {
+				t.Errorf("Expected suffix %q, got filename %q", tc.wantExt, res.Filename)
+			}
+			if !strings.HasSuffix(res.Path, tc.wantExt) {
+				t.Errorf("Expected suffix %q, got path %q", tc.wantExt, res.Path)
+			}
+		})
+	}
+}
+
+func TestHandleUploadMultipartExtensionlessPartContentType(t *testing.T) {
+	srv := createTestServer(t)
+
+	for _, tc := range []struct {
+		name     string
+		partMIME string
+		wantExt  string
+	}{
+		{name: "html part", partMIME: "text/html; charset=utf-8", wantExt: ".html"},
+		{name: "text/xml part", partMIME: "text/xml", wantExt: ".xml"},
+		{name: "application/xml part", partMIME: "application/xml; charset=utf-8", wantExt: ".xml"},
+		{name: "json part", partMIME: "application/json", wantExt: ".json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			w := multipart.NewWriter(&b)
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="blob"`))
+			h.Set("Content-Type", tc.partMIME)
+			fw, err := w.CreatePart(h)
+			if err != nil {
+				t.Fatalf("CreatePart error: %v", err)
+			}
+			_, _ = fw.Write([]byte("<data/>"))
+			w.Close()
+
+			req := httptest.NewRequest("POST", "/v1/uploads?host=local", &b)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			rec := httptest.NewRecorder()
+
+			srv.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var res UploadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+				t.Fatalf("Failed to parse JSON: %v", err)
+			}
+			defer os.Remove(res.Path)
+			if !strings.HasSuffix(res.Filename, tc.wantExt) {
+				t.Errorf("Expected extension %q, got filename %q", tc.wantExt, res.Filename)
+			}
+		})
+	}
+}
+
 func TestHandleUploadDisallowedExtension(t *testing.T) {
 	srv := createTestServer(t)
 
@@ -171,6 +301,12 @@ func TestHandleUploadDisallowedExtension(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("Expected 400 Bad Request for .sh upload, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"html", "htm", "json", "pdf", "xml"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Expected 400 error body %q to mention %q", body, want)
+		}
 	}
 }
 

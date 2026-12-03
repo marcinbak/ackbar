@@ -176,13 +176,75 @@ function insertPathIntoPromptInput(inputEl, filePath) {
   }
 }
 
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg',
+  'pdf', 'txt', 'md', 'log', 'html', 'htm',
+  'json', 'yaml', 'yml', 'csv', 'xml'
+]);
+
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'application/pdf',
+  'application/json',
+  'application/xml',
+  'application/yaml',
+  'application/x-yaml',
+  'text/xml',
+  'text/html'
+]);
+
+const UNSUPPORTED_UPLOAD_HINT = 'allowed: images, PDF, TXT, MD, LOG, HTML, XML, JSON, YAML, CSV';
+
+function getFileExtension(filename) {
+  if (typeof filename !== 'string') return '';
+  const base = filename.split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return '';
+  return base.slice(dotIdx + 1).toLowerCase();
+}
+
+function isAllowedUploadMime(mimeType) {
+  const type = (typeof mimeType === 'string' ? mimeType : '').split(';')[0].trim().toLowerCase();
+  if (!type) return false;
+  return (
+    type.startsWith('image/') ||
+    type.startsWith('text/') ||
+    type.includes('bmp') ||
+    ALLOWED_UPLOAD_MIMES.has(type)
+  );
+}
+
+function isAllowedUploadFile(filename, mimeType) {
+  const ext = getFileExtension(filename);
+  return isAllowedUploadMime(mimeType) || ALLOWED_UPLOAD_EXTENSIONS.has(ext);
+}
+
+function extractPastedFiles(clipboardData) {
+  if (!clipboardData || !clipboardData.items) return [];
+  const files = [];
+  for (const item of clipboardData.items) {
+    if (!item || item.kind !== 'file') continue;
+    const itemType = (item.type || '').toLowerCase();
+    if (isAllowedUploadMime(itemType)) {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    } else if (!itemType || itemType === 'application/octet-stream') {
+      const file = item.getAsFile();
+      if (file && isAllowedUploadFile(file.name, file.type || itemType)) {
+        files.push(file);
+      }
+    }
+  }
+  return files;
+}
+
 function getAttachmentIcon(filename, type) {
-  const ext = (filename || '').split('.').pop().toLowerCase();
+  const ext = getFileExtension(filename);
   if ((type && type.startsWith('image/')) || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) {
     return '🖼️';
   }
   if (ext === 'pdf') return '📑';
-  if (['json', 'yaml', 'yml', 'csv'].includes(ext)) return '📊';
+  if (['json', 'yaml', 'yml', 'csv', 'xml'].includes(ext)) return '📊';
+  if (['html', 'htm'].includes(ext)) return '🌐';
   if (['txt', 'log'].includes(ext)) return '📝';
   if (ext === 'md') return '📋';
   return '📄';
@@ -262,14 +324,11 @@ async function addPendingAttachment(tabObj, file) {
   tabObj.pendingAttachments = tabObj.pendingAttachments || [];
 
   const filename = file.name || (file.type && file.type.startsWith('image/') ? 'pasted_image.png' : 'attachment');
-  const ext = filename.split('.').pop().toLowerCase();
-  const allowed = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'pdf', 'txt', 'md', 'log', 'json', 'yaml', 'yml', 'csv'];
+  const ext = getFileExtension(filename);
   const type = (file.type || '').toLowerCase();
-  const isAllowedMime = type.startsWith('image/') || type === 'application/pdf' || type.includes('bmp') || type.startsWith('text/') || type === 'application/json';
-  const isAllowedExt = allowed.includes(ext);
 
-  if (!isAllowedMime && !isAllowedExt) {
-    showUploadToast(`Unsupported file type: ${filename} (allowed: images, PDF, TXT, MD, LOG, JSON, YAML, CSV)`, 'error', 4000);
+  if (!isAllowedUploadFile(filename, type)) {
+    showUploadToast(`Unsupported file type: ${filename} (${UNSUPPORTED_UPLOAD_HINT})`, 'error', 4000);
     return;
   }
 
@@ -351,15 +410,11 @@ async function uploadAndAttachFile(file, tabObj, target = 'auto') {
     return addPendingAttachment(tabObj, file);
   }
 
-  const filename = file.name || 'clipboard_image.png';
-  const ext = filename.split('.').pop().toLowerCase();
-  const allowed = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'pdf', 'txt', 'md', 'log', 'json', 'yaml', 'yml', 'csv'];
+  const filename = file.name || (file.type && file.type.startsWith('image/') ? 'clipboard_image.png' : 'attachment');
   const type = (file.type || '').toLowerCase();
-  const isAllowedMime = type.startsWith('image/') || type === 'application/pdf' || type.includes('bmp') || type.startsWith('text/') || type === 'application/json';
-  const isAllowedExt = allowed.includes(ext);
 
-  if (!isAllowedMime && !isAllowedExt) {
-    showUploadToast(`Unsupported file type: ${filename} (allowed: images, PDF, TXT, MD, LOG, JSON, YAML, CSV)`, 'error', 4000);
+  if (!isAllowedUploadFile(filename, type)) {
+    showUploadToast(`Unsupported file type: ${filename} (${UNSUPPORTED_UPLOAD_HINT})`, 'error', 4000);
     return;
   }
 
@@ -496,6 +551,10 @@ function createTerminalLinkHandler(termViewEl) {
 // Activate Tab
 
 export {
+  getFileExtension,
+  isAllowedUploadMime,
+  isAllowedUploadFile,
+  extractPastedFiles,
   connectTerminalWebSocket,
   showUploadToast,
   insertPathIntoPromptInput,

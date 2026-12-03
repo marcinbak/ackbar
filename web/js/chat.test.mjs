@@ -472,6 +472,7 @@ function parseHtmlFragment(html, parent) {
       else if (attrName === 'type' && attrVal !== undefined) el.type = attrVal;
       else if (attrName === 'name' && attrVal !== undefined) el.name = attrVal;
       else if (attrName === 'value' && attrVal !== undefined) el.value = attrVal;
+      else if (attrName === 'accept' && attrVal !== undefined) el.accept = attrVal;
       else if (attrName === 'placeholder' && attrVal !== undefined) el.placeholder = attrVal;
       else if (attrName === 'checked') el.checked = attrVal !== 'false';
       else if (attrName === 'disabled') el.disabled = attrVal !== 'false';
@@ -624,6 +625,7 @@ const {
   sanitizeRenderedMarkdownHtml,
   renderMarkdown
 } = await import('./utils.js');
+const { state, getChatDraft, clearChatDraft } = await import('./state.js');
 
 test('isPromptInTranscriptTail validates tail message matching and timestamp sanity', () => {
   assert.equal(isPromptInTranscriptTail([], 'fix login', Date.now()), false);
@@ -4185,6 +4187,331 @@ test('renderInteractiveBlockCard scopes radio names per card instance and preser
     secondDelta.click();
     assert.equal(secondDelta.checked, true);
     assert.equal(firstBeta.checked, true, 'Interacting with second card must not uncheck first answered card radio');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sendChatPrompt restores unsent text and attachments on fetch failure unless user typed new input', async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('network down');
+  };
+
+  try {
+    // 1. Empty composer after failure restores text + ready attachments + draft
+    const tab1 = {
+      id: 'tab-restore-1',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatComposerAttachments: new MockElement('div'),
+      chatSendBtn: new MockElement('button'),
+      pendingAttachments: [
+        { id: 'att-1', filename: 'notes.xml', size: 128, type: 'application/xml', status: 'ready', path: '/tmp/notes.xml' }
+      ],
+      session: { id: 'claude-code:local:restore-1', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tab1.chatInputEl.value = 'Inspect this XML';
+
+    await sendChatPrompt(tab1);
+
+    assert.equal(tab1.chatInputEl.value, 'Inspect this XML');
+    assert.equal(tab1.pendingAttachments.length, 1);
+    assert.equal(tab1.pendingAttachments[0].path, '/tmp/notes.xml');
+    assert.equal(tab1._lastPromptDispatchedAt, 0);
+    const restoredDraft = getChatDraft(tab1.id);
+    assert.equal(restoredDraft?.text, 'Inspect this XML');
+    assert.equal(restoredDraft?.attachments?.length, 1);
+
+    // 2. Attachment-only prompt also restores attachments on failure
+    const tab2 = {
+      id: 'tab-restore-2',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatComposerAttachments: new MockElement('div'),
+      pendingAttachments: [
+        { id: 'att-2', filename: 'page.html', size: 64, type: 'text/html', status: 'ready', path: '/tmp/page.html' }
+      ],
+      session: { id: 'claude-code:local:restore-2', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tab2.chatInputEl.value = '';
+    await sendChatPrompt(tab2);
+    assert.equal(tab2.pendingAttachments.length, 1);
+    assert.equal(tab2.pendingAttachments[0].path, '/tmp/page.html');
+
+    // 3. Does not overwrite if user typed new text while fetch was in flight
+    let rejectPending;
+    globalThis.fetch = () => new Promise((_, reject) => {
+      rejectPending = reject;
+    });
+    const tab3 = {
+      id: 'tab-restore-3',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatComposerAttachments: new MockElement('div'),
+      pendingAttachments: [
+        { id: 'att-3', filename: 'old.json', size: 32, type: 'application/json', status: 'ready', path: '/tmp/old.json' }
+      ],
+      session: { id: 'claude-code:local:restore-3', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tab3.chatInputEl.value = 'First draft';
+    const sendPromise = sendChatPrompt(tab3);
+    tab3.chatInputEl.value = 'User started typing something else';
+    rejectPending(new Error('timeout'));
+    await sendPromise;
+
+    assert.equal(tab3.chatInputEl.value, 'User started typing something else');
+    assert.equal(tab3.pendingAttachments.length, 0);
+  } finally {
+    clearChatDraft('tab-restore-1');
+    clearChatDraft('tab-restore-2');
+    clearChatDraft('tab-restore-3');
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sendChatPrompt ignores re-entrant calls while dispatchingPrompt is true', async () => {
+  const prevFetch = globalThis.fetch;
+  let fetchCount = 0;
+  let resolveFetch;
+  globalThis.fetch = () => {
+    fetchCount++;
+    return new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  };
+
+  try {
+    const tabObj = {
+      id: 'tab-reentrant-1',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: new MockElement('button'),
+      pendingAttachments: [],
+      session: { id: 'claude-code:local:reentrant-1', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tabObj.chatInputEl.value = 'Send once';
+
+    const firstCall = sendChatPrompt(tabObj);
+    assert.equal(tabObj.dispatchingPrompt, true);
+
+    tabObj.chatInputEl.value = 'Accidental double submit';
+    await sendChatPrompt(tabObj);
+    assert.equal(fetchCount, 1);
+
+    resolveFetch({ ok: true, status: 200, json: async () => ({ status: 'running' }) });
+    await firstCall;
+    assert.equal(tabObj.dispatchingPrompt, false);
+    assert.equal(fetchCount, 1);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sendChatPrompt re-enables send button when dataset.mode is already send on fetch failure', async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('offline');
+  };
+
+  try {
+    const sendBtn = new MockElement('button');
+    sendBtn.dataset.mode = 'send';
+    sendBtn.disabled = false;
+
+    const tabObj = {
+      id: 'tab-sendbtn-recover',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: sendBtn,
+      pendingAttachments: [],
+      session: { id: 'claude-code:local:sendbtn-recover', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tabObj.chatInputEl.value = 'Retry me';
+
+    await sendChatPrompt(tabObj);
+
+    assert.equal(sendBtn.dataset.mode, 'send');
+    assert.equal(sendBtn.disabled, false);
+  } finally {
+    clearChatDraft('tab-sendbtn-recover');
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sendChatPrompt does not re-enter working state if terminal SSE done/error cleared inFlightPrompt mid-fetch', async () => {
+  const prevFetch = globalThis.fetch;
+  let resolveFetch;
+  globalThis.fetch = (url) => {
+    const u = String(url || '');
+    if (u.includes('/v1/sessions/prompt') && !u.includes('/queue')) {
+      return new Promise((resolve) => {
+        resolveFetch = resolve;
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ messages: [], items: [], paused: false }) });
+  };
+
+  try {
+    const sendBtn = new MockElement('button');
+    sendBtn.dataset.mode = 'send';
+    const cancelBtn = new MockElement('button');
+    cancelBtn.style.display = 'none';
+    const tabObj = {
+      id: 'tab-fast-done',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: sendBtn,
+      chatCancelBtn: cancelBtn,
+      chatStatusBadge: new MockElement('span'),
+      pendingAttachments: [],
+      session: { id: 'claude-code:local:fast-done', agent: 'claude-code', engine_type: 'headless', state: 0 }
+    };
+    tabObj.chatInputEl.value = 'Quick turn';
+
+    const sendPromise = sendChatPrompt(tabObj);
+    assert.ok(tabObj.inFlightPrompt);
+
+    // Terminal SSE done arrives before POST /v1/sessions/prompt resolves
+    handleChatStreamEvent(tabObj, { type: 'done', text: 'Done immediately' });
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(tabObj.sending, false);
+
+    resolveFetch({ ok: true, status: 200, json: async () => ({ status: 'running' }) });
+    await sendPromise;
+
+    assert.equal(tabObj.sending, false);
+    assert.equal(tabObj._lastPromptDispatchedAt, 0);
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(sendBtn.disabled, false);
+    assert.equal(sendBtn.dataset.mode, 'send');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('onSessionUpdated preserves optimistic prompt and sending state during 3s dispatch grace window', async () => {
+  const prevFetch = globalThis.fetch;
+  const fetchedUrls = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    fetchedUrls.push(u);
+    if (u.includes('/v1/sessions/prompt')) {
+      return { ok: true, status: 200, json: async () => ({ status: 'running' }) };
+    }
+    if (u.includes('/v1/sessions/transcript')) {
+      return { ok: true, status: 200, json: async () => ({ messages: [] }) };
+    }
+    if (u.includes('/v1/sessions/prompt/queue')) {
+      return { ok: true, status: 200, json: async () => ({ items: [], paused: false }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const tabObj = {
+    id: 'tab-grace-1',
+    viewMode: 'chat',
+    chatMessagesEl: new MockElement('div'),
+    chatInputEl: new MockElement('textarea'),
+    chatSendBtn: new MockElement('button'),
+    chatCancelBtn: new MockElement('button'),
+    chatStatusBadge: new MockElement('span'),
+    pendingAttachments: [],
+    session: { id: 'claude-code:local:grace-1', agent: 'claude-code', engine_type: 'headless', state: 3 }
+  };
+  state.openTabs.set(tabObj.id, tabObj);
+
+  try {
+    tabObj.chatInputEl.value = 'Run diagnostics';
+    await sendChatPrompt(tabObj);
+
+    assert.equal(tabObj.sending, true);
+    assert.ok(tabObj.inFlightPrompt);
+    assert.ok(tabObj._lastPromptDispatchedAt > 0);
+    fetchedUrls.length = 0;
+
+    // Premature idle poll arrives right after POST returns while daemon worker is still starting
+    chat.onSessionUpdated({ id: tabObj.session.id, engine_type: 'headless', state: 3 });
+
+    assert.equal(tabObj.sending, true, 'sending must stay true during 3s grace window');
+    assert.ok(tabObj.inFlightPrompt, 'inFlightPrompt must not be wiped during 3s grace window');
+    assert.equal(tabObj.chatMessagesEl.querySelectorAll('.chat-msg.user-msg').length, 1);
+    assert.equal(fetchedUrls.some((u) => u.includes('/transcript')), false);
+
+    // StateWorking clears the startup grace window; subsequent StateIdle reconciles normally
+    chat.onSessionUpdated({ id: tabObj.session.id, engine_type: 'headless', state: 1 });
+    assert.equal(tabObj._lastPromptDispatchedAt, 0);
+
+    chat.onSessionUpdated({ id: tabObj.session.id, engine_type: 'headless', state: 3 });
+    assert.equal(tabObj.sending, false);
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(fetchedUrls.some((u) => u.includes('/transcript')), true);
+
+    // Expired grace window (>3000ms) also reconciles when StateWorking never arrived
+    fetchedUrls.length = 0;
+    tabObj.chatInputEl.value = 'Second prompt';
+    await sendChatPrompt(tabObj);
+    tabObj._lastPromptDispatchedAt = Date.now() - 3500;
+    chat.onSessionUpdated({ id: tabObj.session.id, engine_type: 'headless', state: 3 });
+    assert.equal(tabObj.sending, false);
+    assert.equal(fetchedUrls.some((u) => u.includes('/transcript')), true);
+  } finally {
+    disconnectChatStream(tabObj);
+    state.openTabs.delete(tabObj.id);
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('extractPastedAttachmentFiles accepts xml/html/json/pdf and setupChatInterface includes .html,.htm,.xml accept', () => {
+  const makeItem = (kind, type, name) => ({
+    kind,
+    type,
+    getAsFile: () => ({ name, type })
+  });
+
+  const files = chat.extractPastedAttachmentFiles({
+    items: [
+      makeItem('file', 'application/xml', 'feed.xml'),
+      makeItem('file', 'text/xml', 'schema.xml'),
+      makeItem('file', 'text/html', 'report.html'),
+      makeItem('file', 'application/json', 'data.json'),
+      makeItem('file', 'application/pdf', 'spec.pdf'),
+      makeItem('file', '', 'fallback.xml'),
+      makeItem('file', '', 'fallback.html'),
+      makeItem('file', 'application/octet-stream', 'octet.htm'),
+      makeItem('file', '', 'malware.exe'),
+      makeItem('file', 'application/x-sh', 'run.sh'),
+      makeItem('file', '', 'xml'),
+      makeItem('string', 'text/html', 'copied-rich-text.html')
+    ]
+  });
+
+  assert.deepEqual(
+    files.map((f) => f.name),
+    ['feed.xml', 'schema.xml', 'report.html', 'data.json', 'spec.pdf', 'fallback.xml', 'fallback.html', 'octet.htm']
+  );
+
+  const chatView = new MockElement('div');
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ messages: [], items: [] }) });
+  try {
+    const tabObj = {
+      id: 'tab-accept-test',
+      viewMode: 'chat',
+      session: { id: 'claude-code:local:accept-1', agent: 'claude-code', engine_type: 'tmux', state: 0 }
+    };
+    chat.setupChatInterface(tabObj, chatView, tabObj.session);
+    assert.ok(tabObj.chatFileInput);
+    const acceptAttr = tabObj.chatFileInput.getAttribute('accept') || '';
+    for (const ext of ['.html', '.htm', '.xml', '.json', '.pdf']) {
+      assert.ok(acceptAttr.includes(ext), `expected chat-file-input accept to include ${ext}, got ${acceptAttr}`);
+    }
   } finally {
     globalThis.fetch = prevFetch;
   }

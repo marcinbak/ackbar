@@ -15,6 +15,8 @@ import (
 	"unicode"
 )
 
+const sandboxedDocumentCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+
 var mimeTypes = map[string]string{
 	".png": "image/png", ".avif": "image/avif", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 	".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
@@ -22,7 +24,8 @@ var mimeTypes = map[string]string{
 	".pdf": "application/pdf", ".json": "application/json", ".txt": "text/plain; charset=utf-8",
 	".log": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
 	".markdown": "text/markdown; charset=utf-8", ".csv": "text/csv; charset=utf-8",
-	".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
+	".xml": "application/xml; charset=utf-8",
+	".js":  "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
 	".css": "text/css; charset=utf-8", ".mp4": "video/mp4", ".webm": "video/webm",
 	".mp3": "audio/mpeg", ".wav": "audio/wav", ".zip": "application/zip",
 	".tar": "application/x-tar", ".gz": "application/gzip",
@@ -36,6 +39,58 @@ func detectMIMEType(ext string) string {
 		return t
 	}
 	return "application/octet-stream"
+}
+
+func isSandboxedDocumentExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".svg", ".html", ".htm", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSandboxedDocumentMIMEType(ctype string) bool {
+	mimeType := strings.ToLower(strings.TrimSpace(ctype))
+	if idx := strings.Index(mimeType, ";"); idx != -1 {
+		mimeType = strings.TrimSpace(mimeType[:idx])
+	}
+	if strings.Contains(mimeType, "svg") {
+		return true
+	}
+	switch mimeType {
+	case "text/html", "application/xhtml+xml", "application/xml", "text/xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUploadAttachmentActiveExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".html", ".htm", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnderDefaultUploadDir(p string) bool {
+	if isPathWithinOrEqual(p, defaultUploadDir) {
+		return true
+	}
+	if evalUploadDir, err := filepath.EvalSymlinks(defaultUploadDir); err == nil && evalUploadDir != "" {
+		if isPathWithinOrEqual(p, evalUploadDir) {
+			return true
+		}
+		if evalP, pErr := filepath.EvalSymlinks(p); pErr == nil && isPathWithinOrEqual(evalP, evalUploadDir) {
+			return true
+		}
+	}
+	if evalP, pErr := filepath.EvalSymlinks(p); pErr == nil && isPathWithinOrEqual(evalP, defaultUploadDir) {
+		return true
+	}
+	return false
 }
 
 // sanitizeHostCacheSubdir converts a host name to a safe directory name
@@ -150,9 +205,14 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 					w.Header().Add(k, v)
 				}
 			}
-			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "svg") {
-				w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+			cleanReqPath, _, _ := splitFilePathAndLine(stripFileScheme(reqPath))
+			reqExt := strings.ToLower(filepath.Ext(cleanReqPath))
+			if isSandboxedDocumentExt(reqExt) || isSandboxedDocumentMIMEType(resp.Header.Get("Content-Type")) {
+				w.Header().Set("Content-Security-Policy", sandboxedDocumentCSP)
 				w.Header().Set("X-Content-Type-Options", "nosniff")
+			}
+			if isUploadAttachmentActiveExt(reqExt) && isUnderDefaultUploadDir(cleanReqPath) {
+				w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(cleanReqPath)))
 			}
 			w.WriteHeader(resp.StatusCode)
 			_, _ = io.Copy(w, resp.Body)
@@ -191,15 +251,17 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ext := strings.ToLower(filepath.Ext(filePath))
-	if ctype := detectMIMEType(ext); ctype != "" {
+	ctype := detectMIMEType(ext)
+	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
-		if strings.Contains(strings.ToLower(ctype), "svg") {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-		}
+	}
+	if isSandboxedDocumentExt(ext) || isSandboxedDocumentMIMEType(ctype) {
+		w.Header().Set("Content-Security-Policy", sandboxedDocumentCSP)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
 
-	if r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true" {
+	if r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true" ||
+		(isUploadAttachmentActiveExt(ext) && isUnderDefaultUploadDir(filePath)) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(filePath)))
 	}
 	w.Header().Set("Accept-Ranges", "bytes")

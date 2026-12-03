@@ -34,6 +34,7 @@ func TestDetectMIMEType(t *testing.T) {
 		{".txt", "text/plain; charset=utf-8"},
 		{".md", "text/markdown; charset=utf-8"},
 		{".csv", "text/csv; charset=utf-8"},
+		{".xml", "application/xml; charset=utf-8"},
 	}
 
 	for _, tt := range tests {
@@ -1396,5 +1397,145 @@ func TestHandleFileContent_ProxiedSVG_SecurityHeaders(t *testing.T) {
 	}
 	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
 		t.Errorf("Expected X-Content-Type-Options: nosniff, got %q", nosniff)
+	}
+}
+
+func TestHandleFileContent_HTML_XML_SecurityHeaders(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := InitDB(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("Failed to init DB: %v", err)
+	}
+	defer db.Close()
+
+	for _, name := range []string{"doc.html", "doc.htm", "doc.xml", "note.txt"} {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("<script>alert(1)</script>"), 0644); err != nil {
+			t.Fatalf("WriteFile %s: %v", name, err)
+		}
+	}
+
+	if err := os.MkdirAll(defaultUploadDir, 0755); err != nil {
+		t.Fatalf("MkdirAll %s: %v", defaultUploadDir, err)
+	}
+	nonce := time.Now().UnixNano()
+	uploadHTML := filepath.Join(defaultUploadDir, fmt.Sprintf("sec_test_%d.html", nonce))
+	uploadHTM := filepath.Join(defaultUploadDir, fmt.Sprintf("sec_test_%d.htm", nonce))
+	uploadXML := filepath.Join(defaultUploadDir, fmt.Sprintf("sec_test_%d.xml", nonce))
+	uploadPNG := filepath.Join(defaultUploadDir, fmt.Sprintf("sec_test_%d.png", nonce))
+	for _, p := range []string{uploadHTML, uploadHTM, uploadXML, uploadPNG} {
+		if err := os.WriteFile(p, []byte("payload"), 0644); err != nil {
+			t.Fatalf("WriteFile %s: %v", p, err)
+		}
+		pCopy := p
+		t.Cleanup(func() { _ = os.Remove(pCopy) })
+	}
+
+	remoteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("path")
+		switch {
+		case strings.HasSuffix(p, ".html"), strings.HasSuffix(p, ".htm"):
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		case strings.HasSuffix(p, ".xml"):
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		default:
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<script>alert(1)</script>"))
+	}))
+	defer remoteServer.Close()
+
+	_ = db.SaveHost(&HostRecord{Name: "remote-docs", URL: remoteServer.URL})
+	server := NewServer(db)
+
+	assertSandboxed := func(t *testing.T, rec *httptest.ResponseRecorder, wantAttachment bool) {
+		t.Helper()
+		csp := rec.Header().Get("Content-Security-Policy")
+		if csp != sandboxedDocumentCSP {
+			t.Errorf("expected CSP %q, got %q", sandboxedDocumentCSP, csp)
+		}
+		if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+			t.Errorf("CSP must not allow scripts or same-origin: %q", csp)
+		}
+		if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Errorf("expected X-Content-Type-Options: nosniff, got %q", nosniff)
+		}
+		disp := rec.Header().Get("Content-Disposition")
+		if wantAttachment && !strings.HasPrefix(disp, "attachment;") {
+			t.Errorf("expected Content-Disposition attachment, got %q", disp)
+		}
+		if !wantAttachment && disp != "" {
+			t.Errorf("expected empty Content-Disposition outside upload dir, got %q", disp)
+		}
+	}
+
+	for _, name := range []string{"doc.html", "doc.htm", "doc.xml"} {
+		t.Run("local_cwd_"+name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", fmt.Sprintf("/v1/files/content?path=%s&cwd=%s", url.QueryEscape(name), url.QueryEscape(tmpDir)), nil)
+			rec := httptest.NewRecorder()
+			server.handleFileContent(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			assertSandboxed(t, rec, false)
+		})
+	}
+
+	t.Run("local_txt_not_sandboxed", func(t *testing.T) {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/v1/files/content?path=note.txt&cwd=%s", url.QueryEscape(tmpDir)), nil)
+		rec := httptest.NewRecorder()
+		server.handleFileContent(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		if rec.Header().Get("Content-Security-Policy") != "" {
+			t.Errorf("unexpected CSP on txt: %q", rec.Header().Get("Content-Security-Policy"))
+		}
+	})
+
+	for _, upPath := range []string{uploadHTML, uploadHTM, uploadXML} {
+		t.Run("local_upload_"+filepath.Ext(upPath), func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/v1/files/content?path="+url.QueryEscape(upPath), nil)
+			rec := httptest.NewRecorder()
+			server.handleFileContent(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			assertSandboxed(t, rec, true)
+		})
+	}
+
+	t.Run("local_upload_png_no_attachment", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/v1/files/content?path="+url.QueryEscape(uploadPNG), nil)
+		rec := httptest.NewRecorder()
+		server.handleFileContent(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		if disp := rec.Header().Get("Content-Disposition"); disp != "" {
+			t.Errorf("unexpected Content-Disposition for PNG upload: %q", disp)
+		}
+	})
+
+	for _, tc := range []struct {
+		name           string
+		path           string
+		wantAttachment bool
+	}{
+		{name: "proxy_html", path: "page.html", wantAttachment: false},
+		{name: "proxy_htm", path: "page.htm", wantAttachment: false},
+		{name: "proxy_xml", path: "feed.xml", wantAttachment: false},
+		{name: "proxy_upload_html", path: filepath.Join(defaultUploadDir, "up.html"), wantAttachment: true},
+		{name: "proxy_upload_xml", path: filepath.Join(defaultUploadDir, "up.xml"), wantAttachment: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", fmt.Sprintf("/v1/files/content?path=%s&host=remote-docs", url.QueryEscape(tc.path)), nil)
+			rec := httptest.NewRecorder()
+			server.handleFileContent(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			assertSandboxed(t, rec, tc.wantAttachment)
+		})
 	}
 }

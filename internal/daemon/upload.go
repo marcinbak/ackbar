@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,16 +32,28 @@ var allowedExtensions = map[string]bool{
 	".bmp":  true,
 	".svg":  true,
 	// Documents & Text
-	".pdf": true,
-	".txt": true,
-	".md":  true,
-	".log": true,
+	".pdf":  true,
+	".txt":  true,
+	".md":   true,
+	".log":  true,
+	".html": true,
+	".htm":  true,
 	// Data & Config
 	".json": true,
 	".yaml": true,
 	".yml":  true,
 	".csv":  true,
+	".xml":  true,
 }
+
+var allowedExtensionsList = func() string {
+	exts := make([]string, 0, len(allowedExtensions))
+	for ext := range allowedExtensions {
+		exts = append(exts, strings.TrimPrefix(ext, "."))
+	}
+	slices.Sort(exts)
+	return strings.Join(exts, ", ")
+}()
 
 var safeFilenameRegex = regexp.MustCompile(`[^a-zA-Z0-9_\.\-]`)
 
@@ -89,6 +102,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		defer file.Close()
 		fileReader = file
 		originalName = header.Filename
+		if partType := header.Header.Get("Content-Type"); partType != "" {
+			contentType = partType
+		}
 	} else {
 		// Raw binary stream
 		fileReader = r.Body
@@ -106,7 +122,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !allowedExtensions[ext] {
-		http.Error(w, fmt.Sprintf("Invalid file extension '%s'. Allowed: png, jpg, jpeg, webp, gif, bmp, svg, pdf", ext), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid file extension '%s'. Allowed: %s", ext, allowedExtensionsList), http.StatusBadRequest)
 		return
 	}
 
@@ -222,11 +238,15 @@ func mimeToExt(mime string) string {
 		return ".pdf"
 	case "text/plain":
 		return ".txt"
+	case "text/html":
+		return ".html"
 	case "text/markdown":
 		return ".md"
 	case "application/json", "text/json":
 		return ".json"
-	case "text/yaml", "application/x-yaml":
+	case "application/xml", "text/xml":
+		return ".xml"
+	case "text/yaml", "application/x-yaml", "application/yaml":
 		return ".yaml"
 	case "text/csv":
 		return ".csv"
