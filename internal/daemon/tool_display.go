@@ -41,6 +41,9 @@ func FormatSpoolToolSummary(toolName string, toolInput any) string {
 		}
 		return mcpName
 	}
+	if qDetail := agentutil.ExtractQuestionToolSummaryDetail(name, toolInput); qDetail != "" {
+		return name + ": " + qDetail
+	}
 	detail := extractFilePathFromToolInput(toolInput)
 	if detail == "" {
 		detail = extractCommandFromToolInput(toolInput)

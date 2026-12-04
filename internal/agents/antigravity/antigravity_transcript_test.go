@@ -130,3 +130,26 @@ func TestTranscriptSubagentFallbackAndHydration(t *testing.T) {
 		t.Fatalf("unexpected ListActiveSubagents: %+v err=%v", active, err)
 	}
 }
+
+func TestExtractTranscript_QuestionToolSummary(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	convID := "44444444-2222-3333-4444-555555555555"
+	logDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	_ = os.MkdirAll(logDir, 0o755)
+	compact := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Pick auth mode"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","truncated_fields":["tool_calls"]}`,
+	}, "\n") + "\n"
+	full := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{"question":"Enable\nOAuth2 PKCE flow?","options":["Yes","No"]}}]}` + "\n"
+	_ = os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(compact), 0o644)
+	_ = os.WriteFile(filepath.Join(logDir, "transcript_full.jsonl"), []byte(full), 0o644)
+
+	tr, err := p.ExtractTranscript(home, "", convID)
+	if err != nil || len(tr.Messages) != 2 || len(tr.Messages[1].ToolCalls) != 1 {
+		t.Fatalf("unexpected transcript: %+v err=%v", tr, err)
+	}
+	if tr.Messages[1].ToolCalls[0] != "ask_question: Enable OAuth2 PKCE flow?" {
+		t.Fatalf("expected ask_question summary, got %q", tr.Messages[1].ToolCalls[0])
+	}
+}

@@ -30,6 +30,7 @@ import {
   resetChatComposer,
   setChatSending,
   isSessionWorking,
+  isSessionBlocked,
   onSessionUpdated
 } from './chat.js';
 import { openSessionDetailsTab, closeInspectorPane } from './details.js';
@@ -923,8 +924,10 @@ function activateTab(tabId) {
         if (currentSess) {
           onSessionUpdated(currentSess);
         }
-        if (isSessionWorking(currentSess) || (tab.sending && !currentSess)) {
-          setChatSending(tab, true);
+        if (!isSessionBlocked(currentSess)) {
+          if (isSessionWorking(currentSess) || (tab.sending && !currentSess)) {
+            setChatSending(tab, true);
+          }
         }
         if (tab.activeInStreamActivityEl && tab.activeInStreamActivityEl.isConnected) {
           resumeInStreamActivity(tab);

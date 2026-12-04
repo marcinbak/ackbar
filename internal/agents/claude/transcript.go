@@ -197,6 +197,9 @@ func formatTranscriptToolUse(cMap map[string]interface{}) string {
 		}
 		return mcpName
 	}
+	if qDetail := agentutil.ExtractQuestionToolSummaryDetail(tName, cMap["input"]); qDetail != "" {
+		return tName + ": " + qDetail
+	}
 	var detail string
 	if inputMap, ok := cMap["input"].(map[string]interface{}); ok {
 		for _, k := range []string{"command", "description", "file_path", "path", "pattern", "query"} {

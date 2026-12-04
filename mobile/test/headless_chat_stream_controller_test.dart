@@ -404,4 +404,160 @@ void main() {
     expect(assistantMsg.content,
         'Point 3 controls **what shopping, pricing, and technical build data**');
   });
+
+  test(
+      'formatToolCallSummary extracts compacted question text and InFlightTurnMeta parses blocked',
+      () {
+    final evt = ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'type': 'tool_start',
+      'tool_name': 'AskUserQuestion',
+      'tool_input': {
+        'questions': [
+          {
+            'question': 'Which\n  database engine should we\tuse?',
+            'options': ['SQLite', 'Postgres'],
+          }
+        ]
+      },
+    });
+    expect(
+      evt.formatToolCallSummary(),
+      'AskUserQuestion: Which database engine should we use?',
+    );
+
+    final meta = InFlightTurnMeta.fromJson({
+      'turn_id': 'turn-blk-1',
+      'last_seq': 5,
+      'active': false,
+      'blocked': {
+        'kind': 'question',
+        'reason': 'Waiting for input',
+        'question': 'Pick one?',
+        'questions': [
+          {
+            'question': 'Pick one?',
+            'header': 'Choice',
+            'options': ['A', 'B'],
+            'multi_select': true,
+          }
+        ],
+      },
+    });
+    expect(meta.active, isFalse);
+    expect(meta.lastSeq, 5);
+    expect(meta.blocked, isNotNull);
+    expect(meta.blocked!.kind, BlockKind.question);
+    expect(meta.blocked!.questions, hasLength(1));
+    expect(meta.blocked!.questions.first.multiSelect, isTrue);
+  });
+
+  test(
+      'preserves empty-messages transcript when inFlightTurn is present and hydrates blocked state',
+      () async {
+    final fakeApi = _FakeApiClient();
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: const [],
+      rawMarkdown: '',
+      inFlightTurn: InFlightTurnMeta(
+        turnId: 'turn-blk-empty',
+        lastSeq: 3,
+        active: false,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          reason: 'Need answer',
+          since: DateTime.utc(2026, 12, 4),
+          question: 'Continue?',
+          options: const ['Yes', 'No'],
+        ),
+      ),
+    );
+    final fakeStream = _FakeChatStreamClient();
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(controller.transcriptData?.inFlightTurn?.turnId, 'turn-blk-empty');
+    expect(controller.session.state, SessionState.blocked);
+    expect(controller.session.blocked?.question, 'Continue?');
+    expect(controller.awaitingTurnCompletion, isFalse);
+  });
+
+  test('handles interactive_block and control_resolved stream events cleanly',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 1,
+      'turn_id': 'turn-blk-stream',
+      'type': 'turn_start',
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 2,
+      'turn_id': 'turn-blk-stream',
+      'type': 'text_delta',
+      'text': 'Let me ask first.',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.awaitingTurnCompletion, isTrue);
+    expect(controller.transcriptData!.messages.first.inFlight, isTrue);
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 3,
+      'turn_id': 'turn-blk-stream',
+      'type': 'interactive_block',
+      'blocked': {
+        'kind': 'question',
+        'reason': 'Waiting',
+        'question': 'Choose env?',
+        'options': ['Dev', 'Prod'],
+      },
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(controller.awaitingTurnCompletion, isFalse);
+    expect(controller.session.state, SessionState.blocked);
+    expect(controller.session.blocked?.question, 'Choose env?');
+    expect(controller.transcriptData!.messages.first.inFlight, isFalse);
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 4,
+      'turn_id': 'turn-blk-stream',
+      'type': 'control_resolved',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(controller.awaitingTurnCompletion, isTrue);
+    expect(controller.session.state, SessionState.working);
+    expect(controller.session.blocked, isNull);
+  });
 }
