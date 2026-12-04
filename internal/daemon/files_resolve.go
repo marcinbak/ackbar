@@ -154,21 +154,7 @@ func extractUUIDCandidate(sessionID string) string {
 }
 
 func antigravityBrainDirs(home string) []string {
-	if home == "" {
-		return nil
-	}
-	dirs := []string{
-		filepath.Join(home, ".gemini", "antigravity", "brain"),
-		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
-		filepath.Join(home, ".antigravity", "brain"),
-	}
-	if m1, err := filepath.Glob(filepath.Join(home, ".gemini-profiles", "*", "brain")); err == nil {
-		dirs = append(dirs, m1...)
-	}
-	if m2, err := filepath.Glob(filepath.Join(home, ".gemini-profiles", "*", "antigravity", "brain")); err == nil {
-		dirs = append(dirs, m2...)
-	}
-	return dirs
+	return antigravityBrainDirsWithConfig(home, "")
 }
 
 func (s *Server) resolveSessionForFile(sessionID string) *Session {
@@ -234,15 +220,28 @@ func (s *Server) applyEffectiveCwd(sess *Session, cwdParam, targetHost string) (
 	return effective, origCwd, nil
 }
 
-func tryWorktreeRootFallback(p string) string {
+func tryWorktreeRootFallbacks(p string) []string {
+	var out []string
 	for _, marker := range []string{"/.worktrees/", "/.claude/worktrees/"} {
 		if idx := strings.Index(p, marker); idx != -1 {
 			repoRoot := p[:idx]
 			rest := p[idx+len(marker):]
-			if slashIdx := strings.Index(rest, "/"); slashIdx != -1 {
-				return filepath.Join(repoRoot, rest[slashIdx+1:])
+			for depth := 0; depth < 3; depth++ {
+				slashIdx := strings.Index(rest, "/")
+				if slashIdx == -1 || slashIdx == len(rest)-1 {
+					break
+				}
+				rest = rest[slashIdx+1:]
+				out = append(out, filepath.Join(repoRoot, rest))
 			}
 		}
+	}
+	return out
+}
+
+func tryWorktreeRootFallback(p string) string {
+	if cands := tryWorktreeRootFallbacks(p); len(cands) > 0 {
+		return cands[0]
 	}
 	return ""
 }
@@ -386,13 +385,9 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 	}
 
 	// c) Deleted worktree -> repo root
-	if wtCand := tryWorktreeRootFallback(cleanPath); wtCand != "" {
-		candidatePaths = append(candidatePaths, wtCand)
-	}
-	for _, cand := range candidatePaths {
-		if wtCand := tryWorktreeRootFallback(cand); wtCand != "" {
-			candidatePaths = append(candidatePaths, wtCand)
-		}
+	candidatePaths = append(candidatePaths, tryWorktreeRootFallbacks(cleanPath)...)
+	for _, cand := range append([]string(nil), candidatePaths...) {
+		candidatePaths = append(candidatePaths, tryWorktreeRootFallbacks(cand)...)
 	}
 
 	// d) Relative / CWD-scoped fallbacks
@@ -414,9 +409,7 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		rel = filepath.Clean(rel)
 	}
 
-	isSafeRel := rel != "" && rel != "." && rel != ".." && !filepath.IsAbs(rel) &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
-		!strings.ContainsAny(rel, "*?[")
+	isSafeRel := isSafeRelPath(rel)
 
 	if isSafeRel && origCwd != "" && (sess == nil || origCwd != sess.Cwd) {
 		candidatePaths = append(candidatePaths, filepath.Join(origCwd, rel))
@@ -432,7 +425,12 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		}
 	}
 
-	// Worktree discovery in repo roots
+	var accCfgDir string
+	if s != nil && s.db != nil && sess != nil {
+		accCfgDir = resolveSessionAccountConfigDir(sess, homeDir, s.db)
+	}
+
+	// Worktree discovery in repo roots (up to depth 2 to support branch names with '/')
 	if isSafeRel {
 		var roots []string
 		if sess != nil && sess.Cwd != "" {
@@ -443,6 +441,17 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		}
 		var bestMatch string
 		var bestModTime time.Time
+		probeWorktreeDir := func(wtDir string) {
+			cand := filepath.Join(wtDir, rel)
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+				if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
+					if bestMatch == "" || fi.ModTime().After(bestModTime) {
+						bestMatch = cand
+						bestModTime = fi.ModTime()
+					}
+				}
+			}
+		}
 		for _, root := range roots {
 			subdirs := []string{
 				filepath.Join(root, ".worktrees"),
@@ -457,13 +466,14 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 					if !entry.IsDir() {
 						continue
 					}
-					cand := filepath.Join(wtBase, entry.Name(), rel)
-					if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
-						if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
-							if bestMatch == "" || fi.ModTime().After(bestModTime) {
-								bestMatch = cand
-								bestModTime = fi.ModTime()
+					lvl1 := filepath.Join(wtBase, entry.Name())
+					probeWorktreeDir(lvl1)
+					if subEntries, serr := os.ReadDir(lvl1); serr == nil {
+						for _, sub := range subEntries {
+							if !sub.IsDir() || strings.HasPrefix(sub.Name(), ".") {
+								continue
 							}
+							probeWorktreeDir(filepath.Join(lvl1, sub.Name()))
 						}
 					}
 				}
@@ -473,40 +483,26 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 			return bestMatch, nil
 		}
 
-		// Antigravity brain directories
-		var nativeID string
-		if sess != nil {
-			nativeID = sess.NativeID
-			if nativeID == "" {
-				nativeID = extractUUIDCandidate(sess.ID)
-			}
+		// Claude plans & dev-workflow-runs artifacts
+		if claudeCand := findClaudeArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); claudeCand != "" {
+			return claudeCand, nil
 		}
-		if nativeID != "" && homeDir != "" {
-			for _, bDir := range antigravityBrainDirs(homeDir) {
-				cand := filepath.Join(bDir, nativeID, rel)
-				if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
-					if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
-						return cand, nil
-					}
-				}
-				subagentsDir := filepath.Join(bDir, nativeID, ".system_generated", "subagents")
-				if entries, err := os.ReadDir(subagentsDir); err == nil {
-					for _, entry := range entries {
-						if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-							continue
-						}
-						subUUID := strings.TrimSuffix(entry.Name(), ".json")
-						if subUUID != "" {
-							subCand := filepath.Join(bDir, subUUID, rel)
-							if fi, err := os.Stat(subCand); err == nil && !fi.IsDir() {
-								if validatePermittedFilePath(subCand, sess, origCwd, homeDir) == nil {
-									return subCand, nil
-								}
-							}
-						}
-					}
-				}
-			}
+
+		// Antigravity brain, scratch, and subagent directories
+		if agyCand := findAntigravityArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
+			return agyCand, nil
+		}
+
+		// Session transcript path lookup (last-resort fallback for files written outside CWD, e.g. /tmp or run dirs)
+		if txCand := findPathInSessionTranscript(rel, homeDir, accCfgDir, sess, origCwd); txCand != "" {
+			return txCand, nil
+		}
+	}
+
+	// Non-existent absolute Antigravity brain path -> probe alternate brain/subagent/scratch dirs
+	if brainRel := extractBrainRelPath(cleanPath); brainRel != "" {
+		if agyCand := findAntigravityArtifactPath(brainRel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
+			return agyCand, nil
 		}
 	}
 

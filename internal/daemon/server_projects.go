@@ -198,7 +198,7 @@ func (s *Server) handleDocumentContent(w http.ResponseWriter, r *http.Request) {
 	// Resolve session if ID provided
 	var sess *Session
 	if sessionID != "" {
-		sess = s.resolveSession(sessionID)
+		sess = s.resolveSessionForFile(sessionID)
 	}
 
 	targetHost := hostParam
@@ -252,23 +252,13 @@ func (s *Server) handleDocumentContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate and resolve cwdParam if provided
-	if cwdParam != "" {
-		resolvedCwd, err := s.resolveFilePath(sess, cwdParam)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-		if sess == nil {
-			sess = &Session{Cwd: resolvedCwd, Host: targetHost}
-		} else {
-			sessCopy := *sess
-			sessCopy.Cwd = resolvedCwd
-			sess = &sessCopy
-		}
+	effectiveSess, origCwd, err := s.applyEffectiveCwd(sess, cwdParam, targetHost)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
 	}
 
-	resolvedPath, err := s.resolveFilePath(sess, docPath)
+	resolvedPath, err := s.resolveFilePathWithOrigCwd(effectiveSess, docPath, origCwd)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return

@@ -1539,3 +1539,232 @@ func TestHandleFileContent_HTML_XML_SecurityHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveFilePath_HeadlessSessionGeneratedFiles(t *testing.T) {
+	origOpen := OpenFileLocallyFunc
+	var openedPath string
+	OpenFileLocallyFunc = func(filePath, app string) error {
+		openedPath = filePath
+		return nil
+	}
+	t.Cleanup(func() { OpenFileLocallyFunc = origOpen })
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	db, err := InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	server := NewServer(db)
+
+	repoDir := filepath.Join(fakeHome, "Work", "ngl-android")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	claudeSessID := "claude-code:local:e6844911-b869-46ce-8a44-2f8f8d6099dd"
+	claudeNative := "e6844911-b869-46ce-8a44-2f8f8d6099dd"
+	claudeSess := &Session{
+		ID:         claudeSessID,
+		Agent:      "claude-code",
+		Host:       "local",
+		NativeID:   claudeNative,
+		Cwd:        repoDir,
+		EngineType: EngineHeadless,
+		Managed:    true,
+	}
+	if err := db.SaveSession(claudeSess); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("claude_dev_workflow_runs_prefers_repo_prefix", func(t *testing.T) {
+		otherRun := filepath.Join(fakeHome, ".claude", "dev-workflow-runs", "other-repo-99-n9")
+		repoRun := filepath.Join(fakeHome, ".claude", "dev-workflow-runs", "ngl-android-NGL-1283-n9")
+		if err := os.MkdirAll(otherRun, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(repoRun, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		otherPNG := filepath.Join(otherRun, "02_night_owl_question.png")
+		repoPNG := filepath.Join(repoRun, "02_night_owl_question.png")
+		if err := os.WriteFile(repoPNG, []byte("repo-png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(otherPNG, []byte("other-png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		newer := time.Now().Add(time.Minute)
+		_ = os.Chtimes(otherPNG, newer, newer)
+
+		body := fmt.Sprintf(`{"path":"02_night_owl_question.png","session_id":%q,"app":"preview","cwd":%q}`, claudeSessID, repoDir)
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/open", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		server.handleFileOpen(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if openedPath != repoPNG {
+			t.Fatalf("expected repo-scoped run PNG %q, got %q", repoPNG, openedPath)
+		}
+	})
+
+	t.Run("claude_plans_dir_fallback", func(t *testing.T) {
+		plansDir := filepath.Join(fakeHome, ".claude", "plans")
+		if err := os.MkdirAll(plansDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		planFile := filepath.Join(plansDir, "graceful-plan.md")
+		if err := os.WriteFile(planFile, []byte("# Plan"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := server.resolveFilePath(claudeSess, "graceful-plan.md")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != planFile {
+			t.Fatalf("expected %q, got %q", planFile, got)
+		}
+	})
+
+	t.Run("claude_transcript_path_lookup_and_sensitive_guard", func(t *testing.T) {
+		tmpOutDir := filepath.Join(t.TempDir(), "capt-out")
+		if err := os.MkdirAll(tmpOutDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tmpPNG := filepath.Join(tmpOutDir, "capt-link.png")
+		if err := os.WriteFile(tmpPNG, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sshDir := filepath.Join(fakeHome, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sshKey := filepath.Join(sshDir, "leaked.png")
+		if err := os.WriteFile(sshKey, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		projDir := filepath.Join(fakeHome, ".claude", "projects", encodeClaudeProjectDir(repoDir))
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		txPath := filepath.Join(projDir, claudeNative+".jsonl")
+		txLines := strings.Join([]string{
+			fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":%q}}]}}`, tmpPNG),
+			fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":%q}}]}}`, sshKey),
+		}, "\n") + "\n"
+		if err := os.WriteFile(txPath, []byte(txLines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := server.resolveFilePath(claudeSess, "capt-link.png")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != tmpPNG {
+			t.Fatalf("expected transcript-resolved %q, got %q", tmpPNG, got)
+		}
+
+		// Sensitive path in transcript must never be resolved.
+		gotSensitive, err := server.resolveFilePath(claudeSess, "leaked.png")
+		if err == nil && gotSensitive == sshKey {
+			t.Fatalf("sensitive path %q must not be resolved via transcript fallback", sshKey)
+		}
+	})
+
+	t.Run("nested_worktree_discovery_and_deleted_fallback", func(t *testing.T) {
+		nestedWT := filepath.Join(repoDir, ".worktrees", "feat", "nested-branch", "docs")
+		if err := os.MkdirAll(nestedWT, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		nestedDoc := filepath.Join(nestedWT, "spec.md")
+		if err := os.WriteFile(nestedDoc, []byte("# Spec"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := server.resolveFilePath(claudeSess, "docs/spec.md")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != nestedDoc {
+			t.Fatalf("expected nested worktree file %q, got %q", nestedDoc, got)
+		}
+
+		rootDocDir := filepath.Join(repoDir, "docs")
+		if err := os.MkdirAll(rootDocDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rootDoc := filepath.Join(rootDocDir, "merged.md")
+		if err := os.WriteFile(rootDoc, []byte("# Merged"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		deletedNestedPath := filepath.Join(repoDir, ".worktrees", "feat", "old-branch", "docs", "merged.md")
+		gotDeleted, err := server.resolveFilePath(claudeSess, deletedNestedPath)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if gotDeleted != rootDoc {
+			t.Fatalf("expected repo root fallback %q, got %q", rootDoc, gotDeleted)
+		}
+	})
+
+	t.Run("antigravity_brain_subdir_scratch_and_abs_rewrite", func(t *testing.T) {
+		agyNative := "7044b545-1cb1-4d3c-bcc1-2ca62079035b"
+		agySess := &Session{
+			ID:         "antigravity:local:" + agyNative,
+			Agent:      "antigravity",
+			Host:       "local",
+			NativeID:   agyNative,
+			Cwd:        repoDir,
+			EngineType: EngineHeadless,
+		}
+		if err := db.SaveSession(agySess); err != nil {
+			t.Fatal(err)
+		}
+
+		subDir := filepath.Join(fakeHome, ".gemini-profiles", "work", "antigravity-cli", "brain", agyNative, "n9-live-preview")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		shot := filepath.Join(subDir, "c1-live-preview.png")
+		if err := os.WriteFile(shot, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := server.resolveFilePath(agySess, "c1-live-preview.png")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != shot {
+			t.Fatalf("expected brain subdir shot %q, got %q", shot, got)
+		}
+
+		wrongAbs := filepath.Join(fakeHome, ".gemini", "antigravity", "brain", agyNative, "c1-live-preview.png")
+		gotAbs, err := server.resolveFilePath(agySess, wrongAbs)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if gotAbs != shot {
+			t.Fatalf("expected rewritten brain shot %q, got %q", shot, gotAbs)
+		}
+	})
+
+	t.Run("documents_content_preserves_orig_cwd", func(t *testing.T) {
+		subDir := filepath.Join(repoDir, "docs", "nested")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rootNote := filepath.Join(repoDir, "README.md")
+		if err := os.WriteFile(rootNote, []byte("# Root"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/documents/content?path=README.md&session_id=%s&cwd=%s", url.QueryEscape(claudeSessID), url.QueryEscape(subDir)), nil)
+		rec := httptest.NewRecorder()
+		server.handleDocumentContent(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}

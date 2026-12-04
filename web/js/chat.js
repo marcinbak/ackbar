@@ -3924,18 +3924,13 @@ async function openChatFileInApp(filePath, session, app = 'default') {
   const sessionId = session ? session.id : null;
   const cwd = session && session.cwd ? session.cwd : '';
   const { baseFilePath, vscodePath } = parseLineRange(filePath);
-  if (app === 'vscode') {
-    const targetPath = (!vscodePath.startsWith('/') && cwd)
-      ? `${cwd.replace(/\/$/, '')}/${vscodePath}`
-      : vscodePath;
-    return openInVSCode(targetPath, host);
-  }
+  const reqPath = app === 'vscode' ? vscodePath : baseFilePath;
   try {
     const res = await fetch('/v1/files/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        path: baseFilePath,
+        path: reqPath,
         session_id: sessionId,
         host: host,
         app: app,
@@ -3948,7 +3943,7 @@ async function openChatFileInApp(filePath, session, app = 'default') {
       showUploadToast(`Failed to open ${filename}: ${errText}`, 'error');
     } else {
       const data = await res.json().catch(() => ({}));
-      const appLabel = app === 'preview' ? 'Preview' : (data.remote ? 'macOS App (staged from remote)' : 'App');
+      const appLabel = app === 'vscode' ? 'VS Code' : (app === 'preview' ? 'Preview' : (data.remote ? 'macOS App (staged from remote)' : 'App'));
       showUploadToast(`Opened ${filename} in ${appLabel}`, 'success');
     }
   } catch (err) {
@@ -4198,10 +4193,7 @@ function createChatMediaPreviewCard(filePath, session, caption = '') {
 
 // Build an inline image preview card
 function createChatImagePreviewCard(filePath, session, caption = '') {
-  let cleanPath = filePath.trim();
-  if (cleanPath.startsWith('file://')) {
-    cleanPath = cleanPath.replace(/^file:\/\//, '');
-  }
+  const { baseFilePath: cleanPath } = parseLineRange(filePath);
   const filename = cleanPath.split('/').pop();
   const contentUrl = getChatFileContentUrl(cleanPath, session);
 
@@ -4380,13 +4372,7 @@ function linkifyChatFiles(containerEl, session) {
     if (!rawSrc || rawSrc.startsWith('http://') || rawSrc.startsWith('https://') || rawSrc.startsWith('data:') || rawSrc.startsWith('blob:') || rawSrc.startsWith('/v1/files/content')) {
       return;
     }
-    let cleanPath = rawSrc;
-    if (cleanPath.startsWith('file://')) {
-      cleanPath = cleanPath.replace(/^file:\/\//, '');
-    }
-    try {
-      cleanPath = decodeURIComponent(cleanPath);
-    } catch (_) {}
+    const { baseFilePath: cleanPath } = parseLineRange(rawSrc);
 
     if (isChatFilePath(cleanPath)) {
       img.dataset.fileLinkified = 'true';
