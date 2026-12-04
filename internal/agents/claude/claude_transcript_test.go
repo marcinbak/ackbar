@@ -127,3 +127,35 @@ func TestFilterSyntheticEntries(t *testing.T) {
 		t.Fatalf("explicit human entry should survive, got (%q, %v)", clean, keep)
 	}
 }
+
+func TestFormatTranscriptToolUse_QuestionSummary(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	cwd := filepath.Join(home, "repo")
+	_ = os.MkdirAll(cwd, 0o755)
+	nativeID := "12345678-1111-4222-8333-444444444444"
+	projDir := filepath.Join(home, ".claude", "projects", encodeProjectDir(cwd))
+	_ = os.MkdirAll(projDir, 0o755)
+	now := time.Now().UTC().Format(time.RFC3339)
+	longQ := "Which\n  database engine should we\tconfigure for " + strings.Repeat("persistence ", 10)
+	jsonl := strings.Join([]string{
+		`{"type":"user","sessionId":"` + nativeID + `","timestamp":"` + now + `","message":{"role":"user","content":"Pick a DB"}}`,
+		`{"type":"assistant","sessionId":"` + nativeID + `","timestamp":"` + now + `","message":{"content":[{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":` + `"` + strings.ReplaceAll(strings.ReplaceAll(longQ, "\n", `\n`), "\t", `\t`) + `"` + `,"options":["SQLite","Postgres"]}]}}]}}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(projDir, nativeID+".jsonl"), []byte(jsonl), 0o644)
+
+	tr, err := p.ExtractTranscript(home, cwd, nativeID)
+	if err != nil {
+		t.Fatalf("ExtractTranscript: %v", err)
+	}
+	if len(tr.Messages) != 2 || len(tr.Messages[1].ToolCalls) != 1 {
+		t.Fatalf("unexpected messages: %+v", tr.Messages)
+	}
+	got := tr.Messages[1].ToolCalls[0]
+	if !strings.HasPrefix(got, "AskUserQuestion: Which database engine should we configure") || !strings.HasSuffix(got, "...") {
+		t.Fatalf("unexpected AskUserQuestion summary: %q", got)
+	}
+	if strings.Contains(got, "\n") || strings.Contains(got, "\t") {
+		t.Fatalf("expected compacted single-line question summary, got %q", got)
+	}
+}

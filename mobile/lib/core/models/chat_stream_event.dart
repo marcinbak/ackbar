@@ -17,6 +17,7 @@ enum ChatStreamEventType {
   queueUpdate,
   subagentsUpdate,
   interactiveBlock,
+  controlResolved,
   authComplete,
   unknown,
 }
@@ -51,6 +52,8 @@ ChatStreamEventType parseChatStreamEventType(String? type) {
       return ChatStreamEventType.subagentsUpdate;
     case 'interactive_block':
       return ChatStreamEventType.interactiveBlock;
+    case 'control_resolved':
+      return ChatStreamEventType.controlResolved;
     case 'auth_complete':
       return ChatStreamEventType.authComplete;
     default:
@@ -187,9 +190,62 @@ class ChatStreamEvent {
     );
   }
 
+  static const _questionToolNames = <String>{
+    'askuserquestion',
+    'ask_question',
+    'askfollowupquestion',
+  };
+
+  static String _compactSummary(String raw, {int maxChars = 80}) {
+    final compact = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (compact.length <= maxChars) return compact;
+    return '${compact.substring(0, maxChars - 3)}...';
+  }
+
+  static String? _extractQuestionSummary(dynamic input) {
+    Map? map;
+    if (input is Map) {
+      map = input;
+    } else if (input is String) {
+      final trimmed = input.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map) map = decoded;
+        } catch (_) {}
+      }
+    }
+    if (map == null) return null;
+    if (map['questions'] is List) {
+      for (final item in (map['questions'] as List)) {
+        if (item is Map) {
+          for (final k in const ['question', 'prompt', 'text']) {
+            final v = item[k]?.toString() ?? '';
+            if (v.trim().isNotEmpty) {
+              return _compactSummary(v);
+            }
+          }
+        }
+      }
+    }
+    for (final k in const ['question', 'prompt', 'text']) {
+      final v = map[k]?.toString() ?? '';
+      if (v.trim().isNotEmpty) {
+        return _compactSummary(v);
+      }
+    }
+    return null;
+  }
+
   String formatToolCallSummary() {
     if (toolName.isEmpty) return 'Tool call';
     if (toolInput == null) return toolName;
+    if (_questionToolNames.contains(toolName.trim().toLowerCase())) {
+      final qSummary = _extractQuestionSummary(toolInput);
+      if (qSummary != null && qSummary.isNotEmpty) {
+        return '$toolName: $qSummary';
+      }
+    }
     if (toolInput is Map) {
       final map = toolInput as Map;
       if (map.containsKey('path')) return '$toolName(${map['path']})';
@@ -216,6 +272,7 @@ class InFlightTurnMeta {
   final DateTime? startedAt;
   final List<ChecklistItem> checklist;
   final bool checklistCleared;
+  final Blocked? blocked;
 
   const InFlightTurnMeta({
     required this.turnId,
@@ -225,6 +282,7 @@ class InFlightTurnMeta {
     this.startedAt,
     this.checklist = const [],
     this.checklistCleared = false,
+    this.blocked,
   });
 
   factory InFlightTurnMeta.fromJson(Map<String, dynamic> json) {
@@ -242,6 +300,10 @@ class InFlightTurnMeta {
     } else if (json['started_at'] != null) {
       started = DateTime.tryParse(json['started_at'].toString());
     }
+    Blocked? blocked;
+    if (json['blocked'] is Map) {
+      blocked = Blocked.fromJson(Map<String, dynamic>.from(json['blocked']));
+    }
     return InFlightTurnMeta(
       turnId: turnId,
       lastSeq: lastSeq,
@@ -250,6 +312,30 @@ class InFlightTurnMeta {
       startedAt: started,
       checklist: ChecklistItem.listFromJson(json['checklist']),
       checklistCleared: json['checklist_cleared'] == true,
+      blocked: blocked,
+    );
+  }
+
+  InFlightTurnMeta copyWith({
+    String? turnId,
+    int? lastSeq,
+    bool? active,
+    String? prompt,
+    DateTime? startedAt,
+    List<ChecklistItem>? checklist,
+    bool? checklistCleared,
+    Blocked? blocked,
+    bool clearBlocked = false,
+  }) {
+    return InFlightTurnMeta(
+      turnId: turnId ?? this.turnId,
+      lastSeq: lastSeq ?? this.lastSeq,
+      active: active ?? this.active,
+      prompt: prompt ?? this.prompt,
+      startedAt: startedAt ?? this.startedAt,
+      checklist: checklist ?? this.checklist,
+      checklistCleared: checklistCleared ?? this.checklistCleared,
+      blocked: clearBlocked ? null : (blocked ?? this.blocked),
     );
   }
 
@@ -262,6 +348,7 @@ class InFlightTurnMeta {
         if (checklist.isNotEmpty)
           'checklist': checklist.map((e) => e.toJson()).toList(),
         if (checklistCleared) 'checklist_cleared': true,
+        if (blocked != null) 'blocked': blocked!.toJson(),
       };
 }
 

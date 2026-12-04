@@ -1111,13 +1111,21 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.authBroker != nil {
-		s.authBroker.CancelSession(sess.ID)
+	reqRequestID := req.RequestID
+	if reqRequestID == "" {
+		reqRequestID = r.URL.Query().Get("request_id")
 	}
 
 	actionLower := strings.ToLower(action)
 
 	if sess.Blocked != nil && sess.Blocked.Kind == BlockAuth {
+		if reqRequestID != "" && sess.Blocked.RequestID != reqRequestID {
+			http.Error(w, ErrStaleControlRequest.Error(), http.StatusConflict)
+			return
+		}
+		if s.authBroker != nil {
+			s.authBroker.CancelSession(sess.ID)
+		}
 		if actionLower == "dismiss" {
 			if s.headless != nil {
 				s.headless.ClearInteractiveBlockAndWait(sess.ID, 3*time.Second)
@@ -1186,6 +1194,13 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if sess.Blocked != nil && sess.Blocked.Kind == BlockRateLimit {
+		if reqRequestID != "" && sess.Blocked.RequestID != reqRequestID {
+			http.Error(w, ErrStaleControlRequest.Error(), http.StatusConflict)
+			return
+		}
+		if s.authBroker != nil {
+			s.authBroker.CancelSession(sess.ID)
+		}
 		valLower := strings.ToLower(value)
 		var deliverAt time.Time
 		if strings.Contains(valLower, "1h") || strings.Contains(valLower, "1 hour") || strings.Contains(actionLower, "1h") {
@@ -1225,11 +1240,6 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqRequestID := req.RequestID
-	if reqRequestID == "" {
-		reqRequestID = r.URL.Query().Get("request_id")
-	}
-
 	isHeadless := sess.EngineType == EngineHeadless || (sess.Managed && sess.TmuxName == "")
 	if isHeadless {
 		if s.headless != nil {
@@ -1241,6 +1251,9 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 					}
 					http.Error(w, err.Error(), status)
 					return
+				}
+				if s.authBroker != nil {
+					s.authBroker.CancelSession(sess.ID)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1259,6 +1272,9 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		if !isBlocked || (reqRequestID != "" && (sess.Blocked == nil || sess.Blocked.RequestID != reqRequestID)) {
 			http.Error(w, ErrStaleControlRequest.Error(), http.StatusConflict)
 			return
+		}
+		if s.authBroker != nil {
+			s.authBroker.CancelSession(sess.ID)
 		}
 		answerText := value
 		isApprovalBlock := sess.Blocked != nil && sess.Blocked.Kind == BlockApproval
@@ -1312,6 +1328,13 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if reqRequestID != "" && (sess.State != StateBlocked || sess.Blocked == nil || sess.Blocked.RequestID != reqRequestID) {
+		http.Error(w, ErrStaleControlRequest.Error(), http.StatusConflict)
+		return
+	}
+	if s.authBroker != nil {
+		s.authBroker.CancelSession(sess.ID)
+	}
 	if err := s.applyInteractiveResponse(r.Context(), sess, actionLower, value, sess.Managed && sess.TmuxName != "", true, true); err != nil {
 		http.Error(w, fmt.Sprintf("Unsupported action: %s", action), http.StatusBadRequest)
 		return
