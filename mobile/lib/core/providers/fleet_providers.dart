@@ -486,6 +486,8 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     required String action,
     String value = '',
     String? answerSummary,
+    String? requestId,
+    bool optimistic = true,
   }) async {
     final targetId = sessionId ?? session?.id ?? '';
     final targetSession = session ?? _findSession(targetId);
@@ -493,21 +495,45 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
 
     final isDismiss = action == 'dismiss';
     final original = targetSession;
-    final optimistic = targetSession.copyWith(
-      state: isDismiss ? SessionState.idle : SessionState.working,
-      clearBlocked: true,
-      activity: isDismiss
-          ? 'Dismissed block'
-          : (action == 'allow'
-              ? 'Permission allowed: $value'
-              : (action == 'deny'
-                  ? 'Permission denied'
-                  : (action == 'retry'
-                      ? 'Retrying turn'
-                      : 'Answer submitted: $value'))),
-      lastEventAt: DateTime.now(),
-    );
-    _upsertSession(optimistic);
+    final effectiveRequestId = requestId ?? original.blocked?.requestId;
+    final isRateLimit = original.blocked?.kind == BlockKind.rateLimit;
+    final requestStartedAt = DateTime.now();
+    final DateTime? scheduledResetAt = isRateLimit
+        ? ((value.toLowerCase().contains('1h') ||
+                value.toLowerCase().contains('1 hour') ||
+                original.blocked!.resetAt == null)
+            ? DateTime.now().add(const Duration(hours: 1))
+            : original.blocked!.resetAt!)
+        : null;
+    final Session postState = isRateLimit
+        ? targetSession.copyWith(
+            state: SessionState.blocked,
+            blocked: original.blocked!.copyWith(
+              options: const [],
+              resetAt: scheduledResetAt,
+            ),
+            activity: value.trim().isNotEmpty
+                ? 'Scheduled auto-resume: $value'
+                : 'Scheduled auto-resume',
+            lastEventAt: requestStartedAt,
+          )
+        : targetSession.copyWith(
+            state: isDismiss ? SessionState.idle : SessionState.working,
+            clearBlocked: true,
+            activity: isDismiss
+                ? 'Dismissed block'
+                : (action == 'allow'
+                    ? 'Permission allowed: $value'
+                    : (action == 'deny'
+                        ? 'Permission denied'
+                        : (action == 'retry'
+                            ? 'Retrying turn'
+                            : 'Answer submitted: $value'))),
+            lastEventAt: requestStartedAt,
+          );
+    if (optimistic) {
+      _upsertSession(postState);
+    }
 
     final host = _getHostRecord(targetSession.host);
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
@@ -519,6 +545,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
         id: targetSession.id,
         action: action,
         value: value,
+        requestId: effectiveRequestId,
         authToken: host?.authToken,
       );
     } catch (_) {
@@ -526,15 +553,25 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     }
 
     if (!ok) {
-      if (mounted) {
+      if (optimistic && mounted) {
         final current = _findSession(original.id);
-        if (identical(current, optimistic) ||
-            (current != null &&
-                current.lastEventAt == optimistic.lastEventAt)) {
+        if (identical(current, postState) ||
+            (current != null && current.lastEventAt == postState.lastEventAt)) {
           _upsertSession(original);
         }
       }
       return false;
+    }
+
+    if (!optimistic && mounted) {
+      final current = _findSession(original.id);
+      final supersededBySse = current != null &&
+          !identical(current, original) &&
+          current.lastEventAt.isAfter(requestStartedAt) &&
+          current.state != SessionState.blocked;
+      if (!supersededBySse) {
+        _upsertSession(postState);
+      }
     }
 
     // Record in decision audit log only after success

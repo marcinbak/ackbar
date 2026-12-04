@@ -168,9 +168,39 @@ void main() {
       expect(recordedRequests, hasLength(1));
       expect(recordedRequests.first['action'], 'answer');
       expect(recordedRequests.first['value'], 'Auth, Cache; Canary');
+
+      // Verify request_id propagation when present on Blocked
+      final reqBlocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Pick env',
+        since: DateTime.utc(2026, 12, 4),
+        question: 'Env?',
+        options: const ['Dev', 'Prod'],
+        requestId: 'req_mobile_99',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.question, blocked: reqBlocked),
+                blocked: reqBlocked,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
+      await tester.pumpAndSettle();
+      expect(recordedRequests.last['request_id'], 'req_mobile_99');
     });
 
-    testWidgets('supports approval, permission, rateLimit, and error snackbar',
+    testWidgets(
+        'supports approval, permission, rateLimit actions/scheduled badge, and error snackbar',
         (tester) async {
       final actions = <Map<String, dynamic>>[];
       var failRespond = false;
@@ -259,8 +289,69 @@ void main() {
       await tester.pumpAndSettle();
       expect(actions.last['action'], 'allow');
 
-      // 3. Rate limit (Retry)
-      final rlBlock = Blocked(
+      // 3. Rate limit (Options with action='resume', no Retry button)
+      final rlOptionsBlock = Blocked(
+        kind: BlockKind.rateLimit,
+        reason: 'Quota reached',
+        resetAt: DateTime.utc(2026, 12, 4, 15, 0),
+        options: const ['Resume at 15:00', 'Resume in 1h'],
+        since: DateTime.utc(2026, 12, 4),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.rateLimit, blocked: rlOptionsBlock),
+                blocked: rlOptionsBlock,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('headless_rate_limit_retry_btn')),
+          findsNothing);
+      await tester
+          .tap(find.byKey(const ValueKey('headless_rate_limit_option_1')));
+      await tester.pumpAndSettle();
+      expect(actions.last['action'], 'resume');
+      expect(actions.last['value'], 'Resume in 1h');
+      expect(find.byKey(const ValueKey('headless_rate_limit_scheduled_badge')),
+          findsOneWidget);
+
+      // 4. Rate limit already scheduled (options empty + resetAt != null) shows status badge without buttons
+      final rlScheduledBlock = Blocked(
+        kind: BlockKind.rateLimit,
+        reason: 'Quota reached',
+        resetAt: DateTime.utc(2026, 12, 4, 16, 0),
+        options: const [],
+        since: DateTime.utc(2026, 12, 4),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.rateLimit, blocked: rlScheduledBlock),
+                blocked: rlScheduledBlock,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('headless_rate_limit_scheduled_badge')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('headless_rate_limit_resume_1h_btn')),
+          findsNothing);
+
+      // 5. Rate limit fallback without options/resetAt renders Resume in 1h
+      final rlFallbackBlock = Blocked(
         kind: BlockKind.rateLimit,
         reason: 'Quota reached',
         since: DateTime.utc(2026, 12, 4),
@@ -273,17 +364,18 @@ void main() {
             home: Scaffold(
               body: HeadlessQuestionCard(
                 session: _makeBlockedSession(
-                    kind: BlockKind.rateLimit, blocked: rlBlock),
-                blocked: rlBlock,
+                    kind: BlockKind.rateLimit, blocked: rlFallbackBlock),
+                blocked: rlFallbackBlock,
               ),
             ),
           ),
         ),
       );
       await tester
-          .tap(find.byKey(const ValueKey('headless_rate_limit_retry_btn')));
+          .tap(find.byKey(const ValueKey('headless_rate_limit_resume_1h_btn')));
       await tester.pumpAndSettle();
-      expect(actions.last['action'], 'retry');
+      expect(actions.last['action'], 'resume');
+      expect(actions.last['value'], 'Resume in 1h');
     });
   });
 
@@ -292,6 +384,7 @@ void main() {
         'renders HeadlessQuestionCard instead of Working indicator when transcript in_flight_turn has blocked even if session state is working',
         (tester) async {
       final responded = <Map<String, dynamic>>[];
+      var failRespond = false;
       final mockClient = MockClient((req) async {
         if (req.url.path == '/v1/sessions/transcript') {
           return http.Response(
@@ -323,6 +416,7 @@ void main() {
                 'active': false,
                 'blocked': {
                   'kind': 'question',
+                  'request_id': 'req_chat_1',
                   'reason': 'Waiting for input',
                   'question': 'Pick engine?',
                   'options': ['SQLite', 'Postgres'],
@@ -336,6 +430,9 @@ void main() {
           return http.Response(jsonEncode({'subagents': []}), 200);
         }
         if (req.url.path == '/v1/sessions/respond') {
+          if (failRespond) {
+            return http.Response('err', 500);
+          }
           responded.add(jsonDecode(req.body) as Map<String, dynamic>);
           return http.Response('{"status":"ok"}', 200);
         }
@@ -387,9 +484,23 @@ void main() {
       expect(find.byIcon(Icons.stop_circle_rounded), findsNothing);
       expect(find.text('Postgres'), findsOneWidget);
 
+      // Select Postgres and fail HTTP once -> card stays mounted with error & preserves selection
       await tester
           .tap(find.byKey(const ValueKey('headless_question_option_0_1')));
       await tester.pump();
+      failRespond = true;
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(
+          find.byKey(const ValueKey('headless_question_card')), findsOneWidget);
+      expect(find.text('Failed to submit response'), findsWidgets);
+      expect(find.text('Working...'), findsNothing);
+
+      // Retry submit -> succeeds with preserved selection ('Postgres') and forwards request_id
+      failRespond = false;
       await tester
           .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
       await tester.pump(const Duration(milliseconds: 600));
@@ -398,9 +509,107 @@ void main() {
       expect(responded, hasLength(1));
       expect(responded.first['action'], 'answer');
       expect(responded.first['value'], 'Postgres');
+      expect(responded.first['request_id'], 'req_chat_1');
       expect(
           find.byKey(const ValueKey('headless_question_card')), findsNothing);
       expect(find.text('Working...'), findsOneWidget);
+    });
+
+    testWidgets(
+        'scheduling rateLimit in ChatScreen keeps session blocked and shows scheduled badge',
+        (tester) async {
+      final responded = <Map<String, dynamic>>[];
+      final rlSession = Session(
+        id: 'claude-code:local:sess-rl-1',
+        agent: 'claude-code',
+        host: 'local',
+        nativeId: 'sess-rl-1',
+        cwd: '/workspace/ackbar',
+        state: SessionState.blocked,
+        blocked: Blocked(
+          kind: BlockKind.rateLimit,
+          reason: 'Quota exceeded',
+          resetAt: DateTime.utc(2026, 12, 4, 15, 0),
+          options: const ['Resume at 15:00', 'Resume in 1h'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+        startedAt: DateTime.utc(2026, 12, 4),
+        lastEventAt: DateTime.utc(2026, 12, 4),
+        managed: true,
+        engineType: 'headless',
+        name: 'Rate Limit Session',
+      );
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': rlSession.id,
+              'messages': const [],
+              'in_flight_turn': {
+                'turn_id': 'turn-rl-1',
+                'last_seq': 1,
+                'active': false,
+                'blocked': rlSession.blocked!.toJson(),
+              },
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (req.url.path == '/v1/sessions/respond') {
+          responded.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('{"status":"scheduled"}', 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
+          sseClientProvider.overrideWithValue(_EmptySSEClient()),
+          hostsListProvider.overrideWith((_) => _FakeHostsNotifier([
+                HostRecord(
+                  name: 'local',
+                  url: 'http://127.0.0.1:7777',
+                  online: true,
+                  createdAt: DateTime.utc(2026, 12, 4),
+                ),
+              ])),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(fleetSessionsProvider.notifier).setSessions([rlSession]);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ChatScreen(session: rlSession),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_rate_limit_option_1')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(responded, hasLength(1));
+      expect(responded.first['action'], 'resume');
+      expect(responded.first['value'], 'Resume in 1h');
+      final updated = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == rlSession.id);
+      expect(updated.state, SessionState.blocked);
+      expect(updated.blocked?.options, isEmpty);
+      expect(find.byKey(const ValueKey('headless_rate_limit_scheduled_badge')),
+          findsOneWidget);
+      expect(find.text('Working...'), findsNothing);
     });
   });
 }

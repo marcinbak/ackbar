@@ -339,6 +339,83 @@ void main() {
       expect(
           audits.first.summary, equals('Selected modernc.org/sqlite driver'));
     });
+
+    test(
+        'respondToSession supports optimistic: false, forwards blocked.requestId, and keeps rateLimit blocked',
+        () async {
+      final recordedBodies = <Map<String, dynamic>>[];
+      var failHttp = true;
+      final delayedClient = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/sessions/respond') {
+            recordedBodies
+                .add(jsonDecode(request.body) as Map<String, dynamic>);
+            return failHttp
+                ? http.Response('err', 500)
+                : http.Response('{"status":"scheduled"}', 200);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(delayedClient),
+          sseClientProvider.overrideWithValue(mockSseClient),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final rlSess = Session(
+        id: 'claude-code:devbox:rl-1',
+        agent: 'claude-code',
+        host: 'devbox',
+        nativeId: 'rl-1',
+        cwd: '/repo',
+        state: SessionState.blocked,
+        blocked: Blocked(
+          kind: BlockKind.rateLimit,
+          reason: 'Limit hit',
+          since: DateTime.utc(2026, 12, 4),
+          requestId: 'req_rl_7',
+          resetAt: DateTime.utc(2026, 12, 4, 15, 0),
+          options: const ['Resume at 15:00', 'Resume in 1h'],
+        ),
+        startedAt: DateTime.utc(2026, 12, 4),
+        lastEventAt: DateTime.utc(2026, 12, 4),
+        managed: true,
+        engineType: 'headless',
+      );
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      notifier.setSessions([rlSess]);
+
+      final okFail = await notifier.respondToSession(
+        sessionId: rlSess.id,
+        action: 'resume',
+        value: 'Resume in 1h',
+        optimistic: false,
+      );
+      expect(okFail, isFalse);
+      final unchanged = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == rlSess.id);
+      expect(unchanged.blocked?.options, hasLength(2));
+      expect(recordedBodies.last['request_id'], equals('req_rl_7'));
+
+      failHttp = false;
+      final okPass = await notifier.respondToSession(
+        sessionId: rlSess.id,
+        action: 'resume',
+        value: 'Resume in 1h',
+        optimistic: false,
+      );
+      expect(okPass, isTrue);
+      final scheduled = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == rlSess.id);
+      expect(scheduled.state, equals(SessionState.blocked));
+      expect(scheduled.blocked?.options, isEmpty);
+      expect(scheduled.activity, contains('Scheduled auto-resume:'));
+    });
   });
 
   group('filteredSessionsProvider & groupedSessionsProvider Tests', () {

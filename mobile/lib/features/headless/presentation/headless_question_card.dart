@@ -63,8 +63,12 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session.id != widget.session.id ||
         oldWidget.blocked.kind != widget.blocked.kind ||
+        oldWidget.blocked.requestId != widget.blocked.requestId ||
+        oldWidget.blocked.command != widget.blocked.command ||
         oldWidget.blocked.question != widget.blocked.question ||
         oldWidget.blocked.since != widget.blocked.since ||
+        oldWidget.blocked.resetAt != widget.blocked.resetAt ||
+        oldWidget.blocked.options.length != widget.blocked.options.length ||
         oldWidget.blocked.questions.length != widget.blocked.questions.length) {
       _disposeCustomControllers();
       _selectedIndices.clear();
@@ -141,6 +145,8 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     required String summary,
   }) async {
     if (_isBusy || _answered) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final onResolved = widget.onResolved;
     setState(() {
       _isBusy = true;
       _errorMessage = null;
@@ -152,22 +158,27 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           action: action,
           value: value,
           answerSummary: summary,
+          requestId: widget.blocked.requestId,
+          optimistic: false,
         );
-    if (!mounted) return;
     if (ok) {
-      setState(() {
-        _isBusy = false;
-        _answered = true;
-      });
-      widget.onResolved?.call();
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+          _answered = true;
+        });
+      }
+      onResolved?.call();
       return;
     }
 
-    setState(() {
-      _isBusy = false;
-      _errorMessage = 'Failed to submit response';
-    });
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+    if (mounted) {
+      setState(() {
+        _isBusy = false;
+        _errorMessage = 'Failed to submit response';
+      });
+    }
+    messenger?.showSnackBar(
       const SnackBar(
         content: Text('Failed to submit response'),
         backgroundColor: AppColors.statusCoral,
@@ -646,6 +657,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
         ? TimeOfDay.fromDateTime(reset.toLocal()).format(context)
         : '';
     final options = widget.blocked.options;
+    final isScheduled = options.isEmpty && resetLabel.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -657,60 +669,63 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           ),
           AppSpacing.gapH8,
         ],
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (var i = 0; i < options.length; i++)
-              OutlinedButton(
-                key: ValueKey('headless_rate_limit_option_$i'),
-                onPressed: (_isBusy || _answered)
-                    ? null
-                    : () => _submitResponse(
-                          action: 'resume',
-                          value: options[i],
-                          summary: options[i],
-                        ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.textPrimary,
-                  side: const BorderSide(color: AppColors.outlineSubtle),
-                ),
-                child: Text(options[i]),
-              ),
-            if (options.isEmpty && resetLabel.isNotEmpty)
-              FilledButton(
-                key: const ValueKey('headless_rate_limit_option_0'),
-                onPressed: (_isBusy || _answered)
-                    ? null
-                    : () => _submitResponse(
-                          action: 'resume',
-                          value: 'Resume at $resetLabel',
-                          summary: 'Scheduled resume at $resetLabel',
-                        ),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.infoCyan,
-                  foregroundColor: AppColors.terminalBlack,
-                ),
-                child: Text('Auto-Resume at $resetLabel'),
-              ),
-            OutlinedButton.icon(
-              key: const ValueKey('headless_rate_limit_retry_btn'),
-              onPressed: (_isBusy || _answered)
-                  ? null
-                  : () => _submitResponse(
-                        action: 'retry',
-                        value: 'retry',
-                        summary: 'Retry turn',
-                      ),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.statusAmber,
-                side: const BorderSide(color: AppColors.statusAmber),
-              ),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Retry'),
+        if (isScheduled || _answered)
+          Container(
+            key: const ValueKey('headless_rate_limit_scheduled_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.infoCyan.withValues(alpha: 0.14),
+              borderRadius: AppSpacing.roundedSm,
+              border:
+                  Border.all(color: AppColors.infoCyan.withValues(alpha: 0.4)),
             ),
-          ],
-        ),
+            child: Text(
+              resetLabel.isNotEmpty
+                  ? 'Auto-Resume scheduled at $resetLabel'
+                  : 'Auto-Resume scheduled',
+              style:
+                  AppTypography.bodySmall.copyWith(color: AppColors.infoCyan),
+            ),
+          )
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (var i = 0; i < options.length; i++)
+                OutlinedButton(
+                  key: ValueKey('headless_rate_limit_option_$i'),
+                  onPressed: _isBusy
+                      ? null
+                      : () => _submitResponse(
+                            action: 'resume',
+                            value: options[i],
+                            summary: options[i],
+                          ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.outlineSubtle),
+                  ),
+                  child: Text(options[i]),
+                ),
+              if (options.isEmpty)
+                OutlinedButton(
+                  key: const ValueKey('headless_rate_limit_resume_1h_btn'),
+                  onPressed: _isBusy
+                      ? null
+                      : () => _submitResponse(
+                            action: 'resume',
+                            value: 'Resume in 1h',
+                            summary: 'Scheduled resume in 1h',
+                          ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.outlineSubtle),
+                  ),
+                  child: const Text('Resume in 1h'),
+                ),
+            ],
+          ),
       ],
     );
   }

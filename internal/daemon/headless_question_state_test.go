@@ -146,6 +146,80 @@ func TestGetInFlightTurnSnapshot_BlockedAndTerminalStates(t *testing.T) {
 			t.Fatalf("expected terminal spool to force IsActive=false, got %+v", snap)
 		}
 	})
+
+	t.Run("superseded blocked turn forces IsActive false and Blocked nil", func(t *testing.T) {
+		runDir := t.TempDir()
+		turnID := "turn_superseded_blk"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		metaPath := filepath.Join(runDir, turnID+".meta.json")
+		w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_start", Text: "Old prompt", Timestamp: now})
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "interactive_block", Blocked: sess.Blocked, Timestamp: now.Add(time.Second)})
+		_ = w.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID: turnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Prompt: "Old prompt",
+			SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: now, Status: "blocked",
+			PendingControl: &PendingControlRequest{RequestID: "req_old", ToolName: "AskUserQuestion", Blocked: sess.Blocked},
+		}
+		_ = WriteTurnSpoolMeta(metaPath, meta)
+
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = meta
+		srv.headless.supersededTurns[turnID] = true
+		srv.headless.blockedControlTurns[sessID] = true
+		srv.headless.mu.Unlock()
+		t.Cleanup(func() {
+			srv.headless.mu.Lock()
+			delete(srv.headless.sessionSpools, sessID)
+			delete(srv.headless.supersededTurns, turnID)
+			delete(srv.headless.blockedControlTurns, sessID)
+			srv.headless.mu.Unlock()
+		})
+
+		snap := srv.headless.GetInFlightTurnSnapshot(sess, sessID, nativeID, "claude-code")
+		if snap == nil || snap.IsActive || snap.Blocked != nil {
+			t.Fatalf("expected superseded turn to clear Blocked and keep IsActive=false, got %+v", snap)
+		}
+	})
+
+	t.Run("completed non-stdio spool without active block owner clears historical Blocked", func(t *testing.T) {
+		runDir := t.TempDir()
+		turnID := "turn_completed_after_block"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		metaPath := filepath.Join(runDir, turnID+".meta.json")
+		w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_start", Text: "Old prompt", Timestamp: now})
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "interactive_block", Blocked: sess.Blocked, Timestamp: now.Add(time.Second)})
+		_ = w.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID: turnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Prompt: "Old prompt",
+			SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: now, FinishedAt: now.Add(2 * time.Second), Status: "completed",
+		}
+		_ = WriteTurnSpoolMeta(metaPath, meta)
+
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = meta
+		srv.headless.mu.Unlock()
+		t.Cleanup(func() {
+			srv.headless.mu.Lock()
+			delete(srv.headless.sessionSpools, sessID)
+			srv.headless.mu.Unlock()
+		})
+
+		idleSess := newTestHeadlessSession(sessID, nativeID, tmpHome, StateIdle)
+		snap := srv.headless.GetInFlightTurnSnapshot(idleSess, sessID, nativeID, "claude-code")
+		if snap == nil || snap.IsActive || snap.Blocked != nil {
+			t.Fatalf("expected dismissed/completed spool without owner to clear historical Blocked, got %+v", snap)
+		}
+	})
 }
 
 func TestMergeInFlightSpoolIntoTranscript_LiveBlockedEmitsBlockedWithoutWorking(t *testing.T) {
@@ -292,6 +366,43 @@ func TestMergeInFlightSpoolIntoTranscript_LiveBlockedEmitsBlockedWithoutWorking(
 		_, payload := srv.mergeInFlightSpoolIntoTranscript(disk, sess, sessID, nativeID, "claude-code", cwd)
 		if payload != nil {
 			t.Fatalf("expected stale blocked payload suppressed after newer completed turn on disk, got %+v", payload)
+		}
+	})
+
+	t.Run("dismissed or unowned spool does not emit blocked in empty transcript payload", func(t *testing.T) {
+		runDir2 := t.TempDir()
+		turn2 := "turn_dismissed_auth"
+		spool2 := filepath.Join(runDir2, turn2+".ndjson")
+		meta2Path := filepath.Join(runDir2, turn2+".meta.json")
+		w2, err := OpenTurnSpoolWriter(spool2, turn2)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w2.Append(ChatStreamEvent{SessionID: sessID, TurnID: turn2, Type: "turn_start", Text: "Run auth step", Timestamp: now})
+		_, _ = w2.Append(ChatStreamEvent{
+			SessionID: sessID, TurnID: turn2, Type: "interactive_block",
+			Blocked:   &Blocked{Kind: BlockAuth, Reason: "Auth needed", Since: now},
+			Timestamp: now.Add(time.Second),
+		})
+		_ = w2.Close()
+
+		meta2 := &TurnSpoolMeta{
+			TurnID: turn2, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Run auth step",
+			SpoolPath: spool2, MetaPath: meta2Path, StartedAt: now, Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(meta2Path, meta2)
+
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = meta2
+		delete(srv.headless.activeTurns, sessID)
+		delete(srv.headless.blockedControlTurns, sessID)
+		delete(srv.headless.interactiveBlocks, sessID)
+		srv.headless.mu.Unlock()
+
+		idleSess := newTestHeadlessSession(sessID, nativeID, cwd, StateIdle)
+		_, payload := srv.mergeInFlightSpoolIntoTranscript(&Transcript{SessionID: sessID, Agent: "claude-code", Messages: []TranscriptMessage{}}, idleSess, sessID, nativeID, "claude-code", cwd)
+		if payload != nil && payload["blocked"] != nil {
+			t.Fatalf("expected payload blocked to be nil when !liveBlocked, got %+v", payload)
 		}
 	})
 }

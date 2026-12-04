@@ -560,4 +560,146 @@ void main() {
     expect(controller.session.state, SessionState.working);
     expect(controller.session.blocked, isNull);
   });
+
+  test(
+      'turnStart, terminal stream events, and transcript reconcile clear stale blocked state while preserving streamResolvedBlock across stale external blocks',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final since1 = DateTime.utc(2026, 12, 4, 12, 0, 0);
+    final block1 = Blocked(
+      kind: BlockKind.question,
+      reason: 'Need input',
+      since: since1,
+      requestId: 'req_1',
+      question: 'First question?',
+      options: const ['A', 'B'],
+    );
+    final blockedExternal = _testSession().copyWith(
+      state: SessionState.blocked,
+      blocked: block1,
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: blockedExternal,
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Resolved block stays suppressed while external session is still blocked across turnStart and stale transcript refresh.
+    controller.markBlockResolved();
+    expect(controller.streamResolvedBlock, isTrue);
+    expect(controller.session.state, SessionState.working);
+    expect(controller.session.blocked, isNull);
+
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: const [],
+      rawMarkdown: '',
+      inFlightTurn: InFlightTurnMeta(
+        turnId: 'turn-1',
+        lastSeq: 3,
+        active: false,
+        blocked: block1,
+      ),
+    );
+    await controller.refreshTranscriptSilently();
+    expect(controller.streamResolvedBlock, isTrue);
+    expect(controller.session.blocked, isNull);
+    expect(controller.transcriptData?.inFlightTurn?.blocked, isNull);
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 4,
+      'turn_id': 'turn-1',
+      'type': 'turn_start',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.streamResolvedBlock, isTrue);
+
+    // Identical stale external rebuild does not re-block or drop streamResolvedBlock.
+    controller.updateSession(
+      blockedExternal.copyWith(model: 'sonnet'),
+      notify: false,
+    );
+    expect(controller.streamResolvedBlock, isTrue);
+    expect(controller.session.state, SessionState.working);
+    expect(controller.session.blocked, isNull);
+
+    // Different block from transcript clears streamResolvedBlock and hydrates the new block.
+    final block2 = Blocked(
+      kind: BlockKind.question,
+      reason: 'Need second input',
+      since: since1.add(const Duration(seconds: 10)),
+      requestId: 'req_2',
+      question: 'Second question?',
+      options: const ['X', 'Y'],
+    );
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: const [],
+      rawMarkdown: '',
+      inFlightTurn: InFlightTurnMeta(
+        turnId: 'turn-1',
+        lastSeq: 6,
+        active: false,
+        blocked: block2,
+      ),
+    );
+    await controller.refreshTranscriptSilently();
+    expect(controller.streamResolvedBlock, isFalse);
+    expect(controller.session.state, SessionState.blocked);
+    expect(controller.session.blocked?.requestId, 'req_2');
+
+    // Direct turnStart without prior control_resolved clears hydrated block and inFlightTurn.blocked.
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 7,
+      'turn_id': 'turn-2',
+      'type': 'turn_start',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.session.state, SessionState.working);
+    expect(controller.session.blocked, isNull);
+    expect(controller.transcriptData?.inFlightTurn?.blocked, isNull);
+
+    // Out-of-band interactive_block followed by terminal event or unblocked transcript clears block.
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 8,
+      'turn_id': 'turn-2',
+      'type': 'interactive_block',
+      'blocked': {
+        'kind': 'question',
+        'reason': 'Again?',
+        'question': 'Third?',
+      },
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.session.state, SessionState.blocked);
+
+    fakeApi.structuredResponse = null;
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 9,
+      'turn_id': 'turn-2',
+      'type': 'turn_complete',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(controller.session.state, SessionState.idle);
+    expect(controller.session.blocked, isNull);
+  });
 }

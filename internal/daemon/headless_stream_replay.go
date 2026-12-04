@@ -238,6 +238,8 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 	liveBlocked := snap.Blocked != nil && isLiveBlockOwner && !hasNewerCompletedTurnOnDisk
 	if liveBlocked {
 		snap.IsActive = false
+	} else {
+		snap.Blocked = nil
 	}
 
 	if !snap.IsSynthetic && strings.TrimSpace(snap.UserPrompt) == "" && !liveBlocked {

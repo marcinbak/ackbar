@@ -4749,6 +4749,97 @@ test('handleChatStreamEvent finalizes active turn on interactive_block and clear
   }
 });
 
+test('loadChatTranscript advances activeTurnId and lastStreamSeq on newer blocked turn and card forwards request_id', async () => {
+  const prevSessions = state.sessions;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    const reqBodies = [];
+    const fleetEntry = { id: 'claude-code:local:req-blk', agent: 'claude-code', state: 1, blocked: null };
+    state.sessions = [fleetEntry];
+
+    const container = new MockElement('div');
+    const tabObj = {
+      id: 'tab-req-blk',
+      viewMode: 'chat',
+      sending: false,
+      activeTurnId: 'turn-prev-finished',
+      lastStreamSeq: 12,
+      chatMessagesEl: container,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:req-blk', agent: 'claude-code', engine_type: 'headless', state: 1 }
+    };
+
+    const blockedWithReq = {
+      kind: 'question',
+      request_id: 'req_ctrl_42',
+      question: 'Pick region?',
+      options: ['us-east', 'eu-west']
+    };
+
+    globalThis.fetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            session_id: 'claude-code:local:req-blk',
+            messages: [
+              { role: 'user', content: 'Deploy', turn_id: 'turn-next-blk', timestamp: '2026-12-04T12:00:00Z' }
+            ],
+            in_flight_turn: { turn_id: 'turn-next-blk', last_seq: 4, active: false, blocked: blockedWithReq }
+          })
+        };
+      }
+      if (urlStr.includes('/v1/sessions/respond')) {
+        reqBodies.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.activeTurnId, 'turn-next-blk');
+    assert.equal(tabObj.lastStreamSeq, 4);
+
+    const submitBtn = container.querySelector('.btn-submit-question');
+    assert.ok(submitBtn, 'Expected interactive question card submit button');
+    await submitBtn.dispatchEvent({ type: 'click', target: submitBtn });
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 1);
+    assert.equal(reqBodies[0].request_id, 'req_ctrl_42');
+    assert.equal(reqBodies[0].action, 'answer');
+
+    // Card without request_id omits request_id in payload
+    const tabNoReq = {
+      id: 'tab-no-req',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:no-req', agent: 'claude-code', engine_type: 'headless', state: 2 }
+    };
+    renderInteractiveBlockCard(tabNoReq, { kind: 'question', question: 'Confirm?', options: ['Yes', 'No'] });
+    const btnNoReq = tabNoReq.chatMessagesEl.querySelector('.btn-submit-question');
+    await btnNoReq.dispatchEvent({ type: 'click', target: btnNoReq });
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(reqBodies[1], 'request_id'), false);
+  } finally {
+    state.sessions = prevSessions;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 
 
 

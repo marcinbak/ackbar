@@ -574,9 +574,10 @@ func (h *HeadlessRunner) GetInFlightTurnSnapshot(sess *Session, sessionID, nativ
 			}
 		}
 		if snap, err := SynthesizeInFlightTurnWithRegistry(reg, meta, streamAgent); err == nil && snap != nil {
-			// Terminal spool events and active blocks take precedence over live worker activeTurns/isRunning.
-			isTerminal := snap.IsTerminal || (isTerminalTurnStatus(meta.Status) && snap.Blocked == nil && interactiveBlock == nil && !isBlockedCtrl)
+			// Superseded or terminal spools without an active block owner override historical interactive_block events.
 			hasSessBlock := sess != nil && sess.State == StateBlocked && sess.Blocked != nil
+			isSuperseded := h.isTurnSuperseded(meta.TurnID)
+			isTerminal := snap.IsTerminal || isSuperseded || (isTerminalTurnStatus(meta.Status) && !isBlockedCtrl && interactiveBlock == nil && !hasSessBlock)
 			isBlocked := !isTerminal && (snap.Blocked != nil || meta.Status == "blocked" || isBlockedCtrl || interactiveBlock != nil || (hasSessBlock && !snap.SawControlResolved))
 			if isBlocked {
 				snap.IsActive = false
