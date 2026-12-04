@@ -119,7 +119,6 @@ function teardownChatInTab(tab) {
   tab.chatCancelBtn = null;
   tab.chatStatusBadge = null;
   tab.chatEngineBadge = null;
-  tab.chatTakeWheelBtn = null;
 }
 
 function mountChatInTab(tab) {

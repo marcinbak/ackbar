@@ -2146,8 +2146,6 @@ function setupChatInterface(tabObj, chatViewEl, session) {
         ${(session.agent || '').toLowerCase() === 'antigravity' ? `<button class="btn btn-secondary btn-sm btn-chat-live-voice" title="Start two-way Antigravity Gemini Live Voice call (/voice live)">🎙️ Live Voice: OFF</button>` : ''}
         <button class="btn btn-secondary btn-sm btn-chat-autoread" title="Toggle automatic speech playback on completion">🔊 Auto-Read: OFF</button>
         <button class="btn btn-secondary btn-sm btn-chat-mic" title="Toggle voice microphone input">🎤 Mic: OFF</button>
-        <button class="btn-take-wheel" title="Spawn tmux process and attach interactive terminal">🏎️ Take the Wheel</button>
-        <button class="btn btn-secondary btn-sm btn-reload-chat" title="Reload transcript history">🔄</button>
       </div>
     </div>
     <div class="chat-messages-container"></div>
@@ -2444,24 +2442,6 @@ function setupChatInterface(tabObj, chatViewEl, session) {
       }
       tabObj.isQueuePaused = false;
       renderChatQueue(tabObj);
-    });
-  }
-
-  tabObj.chatTakeWheelBtn = chatViewEl.querySelector('.btn-take-wheel');
-  if (tabObj.chatTakeWheelBtn) {
-    if (session.engine_type === 'tmux') {
-      tabObj.chatTakeWheelBtn.style.display = 'none';
-    } else {
-      tabObj.chatTakeWheelBtn.style.display = 'inline-flex';
-      tabObj.chatTakeWheelBtn.addEventListener('click', () => handleTakeWheel(session.id));
-    }
-  }
-
-  const btnReload = chatViewEl.querySelector('.btn-reload-chat');
-  if (btnReload) {
-    btnReload.addEventListener('click', () => {
-      loadChatTranscript(tabObj);
-      loadChatQueue(tabObj);
     });
   }
 

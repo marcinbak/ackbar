@@ -764,24 +764,9 @@ function setupEventListeners() {
   setupSupervisorSpawnBtn(el.btnNewSupervisor, 'claude-code');
   setupSupervisorSpawnBtn(el.btnNewSupervisorAgy, 'antigravity');
 
-  if (el.btnPurge) {
-    el.btnPurge.addEventListener('click', async () => {
-      if (confirm('Safe Purge & Rescan: Refresh live sessions from disk while strictly preserving groups?')) {
-        await fetch('/v1/maintenance/purge', { method: 'POST' });
-        await fetchSessions();
-      }
-    });
-  }
-
   if (el.btnSettings) {
     el.btnSettings.addEventListener('click', () => {
       showSettingsModal();
-    });
-  }
-
-  if (el.btnRefreshPage) {
-    el.btnRefreshPage.addEventListener('click', () => {
-      window.location.reload();
     });
   }
 
