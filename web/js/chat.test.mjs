@@ -3031,6 +3031,13 @@ test('getChatFileContentUrl and openChatFileInApp pass cwd parameter without pre
     assert.equal(postedBody.path, 'assets/chart.png');
     assert.equal(postedBody.cwd, '/home/repo');
     assert.equal(postedBody.app, 'preview');
+
+    postedBody = null;
+    await chat.openChatFileInApp('docs/spec.md:12:4', { id: 'sess-1', host: 'devbox', cwd: '/home/repo' }, 'vscode');
+    assert.ok(postedBody);
+    assert.equal(postedBody.path, 'docs/spec.md:12:4');
+    assert.equal(postedBody.cwd, '/home/repo');
+    assert.equal(postedBody.app, 'vscode');
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -3052,6 +3059,23 @@ test('linkifyChatFiles renders .chat-file-preview-card for image links', () => {
 
   const previewCard = container.querySelector('.chat-file-preview-card');
   assert.ok(previewCard, 'Expected .chat-file-preview-card to be rendered next to pill');
+});
+
+test('linkifyChatFiles strips file://localhost/ cleanly on img elements', () => {
+  const container = new MockElement('div');
+  const p = new MockElement('p');
+  const img = new MockElement('img');
+  img.setAttribute('src', 'file://localhost/tmp/shot%201.png');
+  img.setAttribute('alt', 'shot');
+  p.appendChild(img);
+  container.appendChild(p);
+
+  chat.linkifyChatFiles(container, { id: 'sess-test', cwd: '/workspace' });
+
+  const card = container.querySelector('.chat-file-preview-card');
+  assert.ok(card, 'Expected .chat-file-preview-card for file://localhost img');
+  assert.ok(card.innerHTML.includes('path=%2Ftmp%2Fshot%201.png'), `Unexpected preview HTML: ${card.innerHTML}`);
+  assert.ok(!card.innerHTML.includes('localhost%2Ftmp'), `file://localhost prefix leaked into path: ${card.innerHTML}`);
 });
 
 test('/model interactive selector card switches model via PATCH and updates status pill', async () => {
