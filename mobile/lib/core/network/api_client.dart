@@ -145,10 +145,12 @@ class ApiClient {
     required String id,
     required String action,
     required String value,
+    String? requestId,
     String? authToken,
   }) async {
     final clean = _cleanUrl(hostUrl);
     final uri = Uri.parse('$clean/v1/sessions/respond');
+    final trimmedRequestId = requestId?.trim();
     try {
       final response = await _client
           .post(
@@ -158,6 +160,8 @@ class ApiClient {
               'id': id,
               'action': action,
               'value': value,
+              if (trimmedRequestId != null && trimmedRequestId.isNotEmpty)
+                'request_id': trimmedRequestId,
             }),
           )
           .timeout(const Duration(seconds: 5));

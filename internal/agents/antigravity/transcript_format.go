@@ -88,6 +88,10 @@ func appendPlannerResponse(messages *[]agent.TranscriptMessage, entry *transcrip
 			}
 			continue
 		}
+		if qDetail := agentutil.ExtractQuestionToolSummaryDetail(tc.Name, tc.Args); qDetail != "" {
+			toolSummaries = append(toolSummaries, fmt.Sprintf("%s: %s", tc.Name, qDetail))
+			continue
+		}
 		action := ""
 		if tc.Args != nil {
 			if act, ok := tc.Args["toolAction"].(string); ok && act != "" {

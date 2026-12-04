@@ -120,6 +120,51 @@ enum BlockKind {
   }
 }
 
+class BlockedQuestion {
+  final String question;
+  final String? header;
+  final List<String> options;
+  final bool multiSelect;
+
+  const BlockedQuestion({
+    required this.question,
+    this.header,
+    this.options = const [],
+    this.multiSelect = false,
+  });
+
+  factory BlockedQuestion.fromJson(Map<String, dynamic> json) {
+    final opts = <String>[];
+    if (json['options'] is List) {
+      for (final o in (json['options'] as List)) {
+        if (o is Map) {
+          final label = o['label'] ?? o['text'] ?? o['title'];
+          if (label != null && label.toString().isNotEmpty) {
+            opts.add(label.toString());
+          }
+        } else if (o != null && o.toString().isNotEmpty) {
+          opts.add(o.toString());
+        }
+      }
+    }
+    return BlockedQuestion(
+      question: json['question']?.toString() ?? '',
+      header: json['header']?.toString(),
+      options: opts,
+      multiSelect: json['multi_select'] == true ||
+          json['multiSelect'] == true ||
+          json['is_multi_select'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'question': question,
+        if (header != null && header!.isNotEmpty) 'header': header,
+        if (options.isNotEmpty) 'options': options,
+        if (multiSelect) 'multi_select': true,
+      };
+}
+
 /// Information on why a session is blocked
 class Blocked {
   final BlockKind kind;
@@ -127,6 +172,7 @@ class Blocked {
   final DateTime since;
   final String? question;
   final List<String> options;
+  final List<BlockedQuestion> questions;
   final String? command;
   final DateTime? resetAt;
   final String? authTarget;
@@ -135,6 +181,8 @@ class Blocked {
   final String? authUrl;
   final String? authHint;
   final String? flowId;
+  final String? toolName;
+  final String? requestId;
 
   const Blocked({
     required this.kind,
@@ -142,6 +190,7 @@ class Blocked {
     required this.since,
     this.question,
     this.options = const [],
+    this.questions = const [],
     this.command,
     this.resetAt,
     this.authTarget,
@@ -150,6 +199,8 @@ class Blocked {
     this.authUrl,
     this.authHint,
     this.flowId,
+    this.toolName,
+    this.requestId,
   });
 
   bool get isQuestion =>
@@ -177,12 +228,24 @@ class Blocked {
           (json['options'] as List).map((e) => e.toString()).toList();
     }
 
+    final parsedQuestions = <BlockedQuestion>[];
+    if (json['questions'] is List) {
+      for (final q in (json['questions'] as List)) {
+        if (q is Map) {
+          parsedQuestions.add(
+            BlockedQuestion.fromJson(Map<String, dynamic>.from(q)),
+          );
+        }
+      }
+    }
+
     return Blocked(
       kind: BlockKind.fromString(json['kind']?.toString()),
       reason: json['reason']?.toString() ?? '',
       since: sinceDate,
       question: json['question']?.toString(),
       options: parsedOptions,
+      questions: parsedQuestions,
       command: json['command']?.toString(),
       resetAt: resetDate,
       authTarget: json['auth_target']?.toString(),
@@ -191,6 +254,8 @@ class Blocked {
       authUrl: json['auth_url']?.toString(),
       authHint: json['auth_hint']?.toString(),
       flowId: json['flow_id']?.toString(),
+      toolName: json['tool_name']?.toString(),
+      requestId: json['request_id']?.toString(),
     );
   }
 
@@ -201,6 +266,8 @@ class Blocked {
       'since': since.toIso8601String(),
       if (question != null) 'question': question,
       if (options.isNotEmpty) 'options': options,
+      if (questions.isNotEmpty)
+        'questions': questions.map((q) => q.toJson()).toList(),
       if (command != null) 'command': command,
       if (resetAt != null) 'reset_at': resetAt!.toIso8601String(),
       if (authTarget != null) 'auth_target': authTarget,
@@ -209,6 +276,8 @@ class Blocked {
       if (authUrl != null) 'auth_url': authUrl,
       if (authHint != null) 'auth_hint': authHint,
       if (flowId != null) 'flow_id': flowId,
+      if (toolName != null) 'tool_name': toolName,
+      if (requestId != null) 'request_id': requestId,
     };
   }
 
@@ -218,6 +287,7 @@ class Blocked {
     DateTime? since,
     String? question,
     List<String>? options,
+    List<BlockedQuestion>? questions,
     String? command,
     DateTime? resetAt,
     String? authTarget,
@@ -226,6 +296,8 @@ class Blocked {
     String? authUrl,
     String? authHint,
     String? flowId,
+    String? toolName,
+    String? requestId,
   }) {
     return Blocked(
       kind: kind ?? this.kind,
@@ -233,6 +305,7 @@ class Blocked {
       since: since ?? this.since,
       question: question ?? this.question,
       options: options ?? this.options,
+      questions: questions ?? this.questions,
       command: command ?? this.command,
       resetAt: resetAt ?? this.resetAt,
       authTarget: authTarget ?? this.authTarget,
@@ -241,6 +314,8 @@ class Blocked {
       authUrl: authUrl ?? this.authUrl,
       authHint: authHint ?? this.authHint,
       flowId: flowId ?? this.flowId,
+      toolName: toolName ?? this.toolName,
+      requestId: requestId ?? this.requestId,
     );
   }
 }
