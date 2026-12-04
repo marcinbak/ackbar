@@ -268,71 +268,80 @@ func (s *Server) processParsedHookEvent(event *Event, urlEventName string, heade
 							parentSess.Activity = "Waiting for user permission"
 						}
 					} else {
-						stillBlockedBySibling := false
+						preserveParentBlock := false
 						if parentSess.State == StateBlocked {
-							if blockerVal, ok := s.blockedBySubagent.Load(parentSess.ID); ok {
-								if blockerID, ok := blockerVal.(string); ok && blockerID != "" && blockerID != event.NativeID {
-									if !hasDiskRunningSubs {
-										stillBlockedBySibling = true
-									} else {
-										for _, sub := range runningSubs {
-											if sub.ID == blockerID {
-												stillBlockedBySibling = true
-												break
+							_, blockedBySub := s.blockedBySubagent.Load(parentSess.ID)
+							if !blockedBySub || (s.headless != nil && (s.headless.IsBlockedControl(parentSess.ID) || s.headless.HasInteractiveBlock(parentSess.ID))) {
+								preserveParentBlock = true
+							}
+						}
+						if !preserveParentBlock {
+							stillBlockedBySibling := false
+							if parentSess.State == StateBlocked {
+								if blockerVal, ok := s.blockedBySubagent.Load(parentSess.ID); ok {
+									if blockerID, ok := blockerVal.(string); ok && blockerID != "" && blockerID != event.NativeID {
+										if !hasDiskRunningSubs {
+											stillBlockedBySibling = true
+										} else {
+											for _, sub := range runningSubs {
+												if sub.ID == blockerID {
+													stillBlockedBySibling = true
+													break
+												}
 											}
 										}
 									}
 								}
 							}
-						}
-						if !stillBlockedBySibling && home != "" && len(runningSubs) > 0 {
-							blockSince := effectiveBlockedSince(parentSess)
-							if sbi, ok := s.PluginRegistry().AsSubagentBlockInspector(event.Agent); ok {
-								for _, sub := range runningSubs {
-									if sub.ID == event.NativeID {
-										continue
-									}
-									if blocked, activity, bOk := sbi.InspectSubagentBlock(home, sub.ID, blockSince); bOk {
-										stillBlockedBySibling = true
-										s.blockedBySubagent.Store(parentSess.ID, sub.ID)
-										parentSess.State = StateBlocked
-										parentSess.Blocked = blocked
-										parentSess.Activity = activity
-										break
+							if !stillBlockedBySibling && home != "" && len(runningSubs) > 0 {
+								blockSince := effectiveBlockedSince(parentSess)
+								if sbi, ok := s.PluginRegistry().AsSubagentBlockInspector(event.Agent); ok {
+									for _, sub := range runningSubs {
+										if sub.ID == event.NativeID {
+											continue
+										}
+										if blocked, activity, bOk := sbi.InspectSubagentBlock(home, sub.ID, blockSince); bOk {
+											stillBlockedBySibling = true
+											s.blockedBySubagent.Store(parentSess.ID, sub.ID)
+											parentSess.State = StateBlocked
+											parentSess.Blocked = blocked
+											parentSess.Activity = activity
+											break
+										}
 									}
 								}
 							}
-						}
-						if !stillBlockedBySibling {
-							s.blockedBySubagent.Delete(parentSess.ID)
-							if len(runningSubs) > 0 {
-								parentSess.State = StateWorking
-								parentSess.Blocked = nil
-								parentSess.IsUnread = false
-								subLabel := role
-								if subLabel == "" {
-									subLabel = typeName
+							if !stillBlockedBySibling {
+								s.blockedBySubagent.Delete(parentSess.ID)
+								if len(runningSubs) > 0 {
+									parentSess.State = StateWorking
+									parentSess.Blocked = nil
+									parentSess.IsUnread = false
+									subLabel := role
+									if subLabel == "" {
+										subLabel = typeName
+									}
+									if subLabel == "" {
+										subLabel = runningSubs[0].Role
+									}
+									if subLabel == "" {
+										subLabel = runningSubs[0].Name
+									}
+									if subLabel == "" {
+										subLabel = "Subagent"
+									}
+									if event.ToolName != "" {
+										parentSess.Activity = fmt.Sprintf("Subagent (%s): %s", subLabel, event.ToolName)
+									} else if !strings.HasPrefix(parentSess.Activity, "Subagent") {
+										parentSess.Activity = "Subagent running: " + subLabel
+									}
+									parentSess.LastEventAt = time.Now()
+								} else if parentSess.State == StateBlocked {
+									parentSess.State = StateWorking
+									parentSess.Blocked = nil
+									parentSess.IsUnread = false
+									parentSess.Activity = "Thinking..."
 								}
-								if subLabel == "" {
-									subLabel = runningSubs[0].Role
-								}
-								if subLabel == "" {
-									subLabel = runningSubs[0].Name
-								}
-								if subLabel == "" {
-									subLabel = "Subagent"
-								}
-								if event.ToolName != "" {
-									parentSess.Activity = fmt.Sprintf("Subagent (%s): %s", subLabel, event.ToolName)
-								} else if !strings.HasPrefix(parentSess.Activity, "Subagent") {
-									parentSess.Activity = "Subagent running: " + subLabel
-								}
-								parentSess.LastEventAt = time.Now()
-							} else if parentSess.State == StateBlocked {
-								parentSess.State = StateWorking
-								parentSess.Blocked = nil
-								parentSess.IsUnread = false
-								parentSess.Activity = "Thinking..."
 							}
 						}
 					}
@@ -646,7 +655,7 @@ func (s *Server) applyHookStateTransition(sess *Session, event *Event, sessionID
 		}
 	}
 
-	if isPureHeadless && s.headless != nil && s.headless.IsBlockedControl(sess.ID) && evtLower != "sessionend" {
+	if isPureHeadless && s.headless != nil && (s.headless.IsBlockedControl(sess.ID) || s.headless.HasInteractiveBlock(sess.ID)) && evtLower != "sessionend" {
 		event.State = StateBlocked
 		if sess.Blocked != nil {
 			event.Blocked = sess.Blocked

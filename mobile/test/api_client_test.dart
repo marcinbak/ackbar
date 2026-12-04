@@ -61,17 +61,16 @@ void main() {
       expect(sessions, isEmpty);
     });
 
-    test('respondToSession sends POST request with correct payload', () async {
+    test(
+        'respondToSession sends POST request with correct payload and optional request_id',
+        () async {
+      final recorded = <Map<String, dynamic>>[];
       final mockClient = MockClient((request) async {
         expect(request.url.path, equals('/v1/sessions/respond'));
         expect(request.method, equals('POST'));
         expect(request.headers['Content-Type'], contains('application/json'));
 
-        final body = jsonDecode(request.body) as Map<String, dynamic>;
-        expect(body['id'], equals('claude-code:local:1234'));
-        expect(body['action'], equals('allow'));
-        expect(body['value'], equals('flutter pub add'));
-
+        recorded.add(jsonDecode(request.body) as Map<String, dynamic>);
         return http.Response(jsonEncode({'status': 'ok'}), 200);
       });
 
@@ -82,8 +81,21 @@ void main() {
         action: 'allow',
         value: 'flutter pub add',
       );
-
       expect(success, isTrue);
+      expect(recorded.first['id'], equals('claude-code:local:1234'));
+      expect(recorded.first['action'], equals('allow'));
+      expect(recorded.first['value'], equals('flutter pub add'));
+      expect(recorded.first.containsKey('request_id'), isFalse);
+
+      final successWithReq = await api.respondToSession(
+        'http://127.0.0.1:7777',
+        id: 'claude-code:local:1234',
+        action: 'answer',
+        value: 'Postgres',
+        requestId: ' req-42 ',
+      );
+      expect(successWithReq, isTrue);
+      expect(recorded.last['request_id'], equals('req-42'));
     });
 
     test('respondToSession returns false on non-200 response', () async {

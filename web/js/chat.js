@@ -1816,6 +1816,7 @@ let interactiveCardSeq = 0;
 
 function renderInteractiveBlockCard(tabObj, blocked, toolName) {
   if (!tabObj || !tabObj.chatMessagesEl || !blocked) return;
+  const requestId = blocked && blocked.request_id ? blocked.request_id : '';
 
   const existing = tabObj.chatMessagesEl.querySelector('.chat-interactive-card:not(.answered)');
   if (existing) {
@@ -1856,7 +1857,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
         if (btn1h) btn1h.disabled = true;
         card.classList.add('answered');
         card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">⏳ Auto-Resume Scheduled for ${escapeHtml(resetStr)}</span>`;
-        await submitSessionResponse(tabObj, 'resume', `Resume at ${resetStr}`);
+        await submitSessionResponse(tabObj, 'resume', `Resume at ${resetStr}`, requestId);
       });
     }
 
@@ -1866,7 +1867,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
         if (btnReset) btnReset.disabled = true;
         card.classList.add('answered');
         card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">⏳ Auto-Resume Scheduled in 1h</span>`;
-        await submitSessionResponse(tabObj, 'resume', 'Resume in 1h');
+        await submitSessionResponse(tabObj, 'resume', 'Resume in 1h', requestId);
       });
     }
 
@@ -1918,7 +1919,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       card.classList.add('answered');
       card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">✓ Approved Plan • Executing...</span>`;
       feedbackBox.style.display = 'none';
-      await submitSessionResponse(tabObj, 'approve', 'Approve Plan');
+      await submitSessionResponse(tabObj, 'approve', 'Approve Plan', requestId);
     });
 
     btnReject.addEventListener('click', () => {
@@ -1942,7 +1943,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       card.classList.add('answered');
       card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">Requested Changes: ${escapeHtml(feedback)}</span>`;
       feedbackBox.style.display = 'none';
-      await submitSessionResponse(tabObj, 'reject', feedback);
+      await submitSessionResponse(tabObj, 'reject', feedback, requestId);
     });
   } else {
     const cardUid = ++interactiveCardSeq;
@@ -2046,7 +2047,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
         }
       });
       card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">✓ Answered: ${escapeHtml(finalAnswer)}</span>`;
-      await submitSessionResponse(tabObj, 'answer', finalAnswer);
+      await submitSessionResponse(tabObj, 'answer', finalAnswer, requestId);
     });
   }
 
@@ -2054,10 +2055,13 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
   scrollChatToBottom(tabObj);
 }
 
-async function submitSessionResponse(tabObj, action, value) {
+async function submitSessionResponse(tabObj, action, value, requestId = null) {
   if (!tabObj || !tabObj.session) return;
   const sessionId = tabObj.session.id;
   const baseUrl = getSessionBaseUrl(sessionId, tabObj.session);
+  const effectiveRequestId = requestId !== null
+    ? requestId
+    : ((tabObj.session.blocked && tabObj.session.blocked.request_id) || '');
 
   tabObj.session.blocked = null;
   tabObj.session.state = 1;
@@ -2078,7 +2082,8 @@ async function submitSessionResponse(tabObj, action, value) {
       body: JSON.stringify({
         id: sessionId,
         action: action,
-        answer: value
+        answer: value,
+        ...(effectiveRequestId ? { request_id: effectiveRequestId } : {})
       })
     });
     if (!res.ok) {
@@ -2638,7 +2643,7 @@ function setupChatInterface(tabObj, chatViewEl, session) {
 
   loadChatTranscript(tabObj);
   loadChatQueue(tabObj);
-  if (tabObj.session && isSessionWorking(tabObj.session)) {
+  if (tabObj.session && isSessionWorking(tabObj.session) && !isSessionBlocked(tabObj.session)) {
     setChatSending(tabObj, true);
   }
   if (tabObj.session && tabObj.session.engine_type === 'headless') {
@@ -3045,6 +3050,50 @@ async function loadChatTranscript(tabObj) {
   }
 }
 
+function syncSessionStateEntry(session) {
+  if (!session || !Array.isArray(state.sessions)) return;
+  const match = state.sessions.find(s =>
+    s.id === session.id || (session.native_id && s.native_id === session.native_id)
+  );
+  if (match) {
+    match.state = session.state;
+    match.blocked = session.blocked;
+  }
+}
+
+function applyInFlightTurnMeta(tabObj, inFlightTurn) {
+  if (!tabObj || !inFlightTurn) return;
+  if (inFlightTurn.blocked) {
+    if (!tabObj.session) tabObj.session = {};
+    tabObj.session.blocked = inFlightTurn.blocked;
+    tabObj.session.state = 2;
+    syncSessionStateEntry(tabObj.session);
+    updateStatusPills(tabObj);
+    setChatSending(tabObj, false);
+  }
+  if (inFlightTurn.active && !isSessionBlocked(tabObj.session)) {
+    tabObj.daemonActivityStartedAt = inFlightTurn.activity_started_at || inFlightTurn.timestamp || null;
+    tabObj.daemonActivityKind = inFlightTurn.activity_kind || null;
+  } else if (!isSessionWorking(tabObj.session)) {
+    tabObj.daemonActivityStartedAt = null;
+    tabObj.daemonActivityKind = null;
+  }
+  const turnSeq = typeof inFlightTurn.last_seq === 'number' ? inFlightTurn.last_seq : 0;
+  if (inFlightTurn.active || inFlightTurn.blocked) {
+    if (tabObj.activeTurnId !== inFlightTurn.turn_id) {
+      tabObj.activeTurnId = inFlightTurn.turn_id;
+      tabObj.lastStreamSeq = turnSeq;
+    } else if (turnSeq > (tabObj.lastStreamSeq || 0)) {
+      tabObj.lastStreamSeq = turnSeq;
+    }
+  } else if (!tabObj.activeTurnId || tabObj.activeTurnId === inFlightTurn.turn_id) {
+    tabObj.activeTurnId = inFlightTurn.turn_id;
+    if (turnSeq > (tabObj.lastStreamSeq || 0)) {
+      tabObj.lastStreamSeq = turnSeq;
+    }
+  }
+}
+
 async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStickToBottom, prevScrollTop, isInitialLoad = false) {
   let meta = null;
   let total = 0;
@@ -3085,29 +3134,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
       inFlightTurn = (item.in_flight_turn && typeof item.in_flight_turn === 'object' && item.in_flight_turn.turn_id)
         ? item.in_flight_turn
         : null;
-      if (inFlightTurn) {
-        if (inFlightTurn.active) {
-          tabObj.daemonActivityStartedAt = inFlightTurn.activity_started_at || inFlightTurn.timestamp || null;
-          tabObj.daemonActivityKind = inFlightTurn.activity_kind || null;
-        } else if (!isSessionWorking(tabObj.session)) {
-          tabObj.daemonActivityStartedAt = null;
-          tabObj.daemonActivityKind = null;
-        }
-        const turnSeq = typeof inFlightTurn.last_seq === 'number' ? inFlightTurn.last_seq : 0;
-        if (inFlightTurn.active) {
-          if (tabObj.activeTurnId !== inFlightTurn.turn_id) {
-            tabObj.activeTurnId = inFlightTurn.turn_id;
-            tabObj.lastStreamSeq = turnSeq;
-          } else if (turnSeq > (tabObj.lastStreamSeq || 0)) {
-            tabObj.lastStreamSeq = turnSeq;
-          }
-        } else if (!tabObj.activeTurnId || tabObj.activeTurnId === inFlightTurn.turn_id) {
-          tabObj.activeTurnId = inFlightTurn.turn_id;
-          if (turnSeq > (tabObj.lastStreamSeq || 0)) {
-            tabObj.lastStreamSeq = turnSeq;
-          }
-        }
-      }
+      applyInFlightTurnMeta(tabObj, inFlightTurn);
 
       activePromptFromDaemon = (item.active_prompt && item.active_prompt.text)
         ? item.active_prompt
@@ -3263,7 +3290,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
   const coalesced = tabObj.allTranscriptMessages || [];
   const visibleMessages = total <= CHAT_PAGE_SIZE ? coalesced : coalesced.slice(startIndex);
   inFlightOnDisk = !inFlightPrompt || isPromptInTranscriptTail(coalesced, inFlightPrompt.text, inFlightPrompt.timestamp, tabObj);
-  isTurnActive = Boolean(tabObj.sending || isSessionWorking(tabObj.session) || activePromptFromDaemon || (inFlightTurn && inFlightTurn.active));
+  isTurnActive = !isSessionBlocked(tabObj.session) && Boolean(tabObj.sending || isSessionWorking(tabObj.session) || activePromptFromDaemon || (inFlightTurn && inFlightTurn.active));
 
   let reusedDom = false;
   if (canReuseDom && inFlightOnDisk) {
@@ -3359,29 +3386,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   const inFlightTurn = (data.in_flight_turn && typeof data.in_flight_turn === 'object' && data.in_flight_turn.turn_id)
     ? data.in_flight_turn
     : null;
-  if (inFlightTurn) {
-    if (inFlightTurn.active) {
-      tabObj.daemonActivityStartedAt = inFlightTurn.activity_started_at || inFlightTurn.timestamp || null;
-      tabObj.daemonActivityKind = inFlightTurn.activity_kind || null;
-    } else if (!isSessionWorking(tabObj.session)) {
-      tabObj.daemonActivityStartedAt = null;
-      tabObj.daemonActivityKind = null;
-    }
-    const turnSeq = typeof inFlightTurn.last_seq === 'number' ? inFlightTurn.last_seq : 0;
-    if (inFlightTurn.active) {
-      if (tabObj.activeTurnId !== inFlightTurn.turn_id) {
-        tabObj.activeTurnId = inFlightTurn.turn_id;
-        tabObj.lastStreamSeq = turnSeq;
-      } else if (turnSeq > (tabObj.lastStreamSeq || 0)) {
-        tabObj.lastStreamSeq = turnSeq;
-      }
-    } else if (!tabObj.activeTurnId || tabObj.activeTurnId === inFlightTurn.turn_id) {
-      tabObj.activeTurnId = inFlightTurn.turn_id;
-      if (turnSeq > (tabObj.lastStreamSeq || 0)) {
-        tabObj.lastStreamSeq = turnSeq;
-      }
-    }
-  }
+  applyInFlightTurnMeta(tabObj, inFlightTurn);
 
   const activePromptFromDaemon = (data.active_prompt && data.active_prompt.text)
     ? data.active_prompt
@@ -3427,7 +3432,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   const startIndex = total <= CHAT_PAGE_SIZE ? 0 : (total - CHAT_PAGE_SIZE);
   const visibleMessages = total <= CHAT_PAGE_SIZE ? coalesced : coalesced.slice(startIndex);
   const inFlightOnDisk = !inFlightPrompt || isPromptInTranscriptTail(coalesced, inFlightPrompt.text, inFlightPrompt.timestamp, tabObj);
-  const isTurnActive = Boolean(tabObj.sending || isSessionWorking(tabObj.session) || activePromptFromDaemon || (inFlightTurn && inFlightTurn.active));
+  const isTurnActive = !isSessionBlocked(tabObj.session) && Boolean(tabObj.sending || isSessionWorking(tabObj.session) || activePromptFromDaemon || (inFlightTurn && inFlightTurn.active));
 
   let reusedDom = false;
   if (!liveTurnMsgEl && inFlightOnDisk) {
@@ -3520,7 +3525,11 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
         container.appendChild(inFlightPrompt.el);
       }
     }
-    if (!liveTurnMsgEl && !liveActivityEl && (tabObj.sending || isSessionWorking(tabObj.session))) {
+    if (isSessionBlocked(tabObj.session)) {
+      if (hasActiveTurnUI(tabObj)) {
+        setChatSending(tabObj, false);
+      }
+    } else if (!liveTurnMsgEl && !liveActivityEl && (tabObj.sending || isSessionWorking(tabObj.session))) {
       setChatSending(tabObj, true);
     } else {
       const actEl = (tabObj.activeInStreamActivityEl && tabObj.activeInStreamActivityEl.isConnected) ? tabObj.activeInStreamActivityEl : liveActivityEl;
@@ -3538,6 +3547,9 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
         tabObj._pendingTranscriptFollowup = null;
         loadChatTranscript(tabObj);
       }, 600);
+    }
+    if (isSessionBlocked(tabObj.session) && tabObj.session.blocked) {
+      renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
     }
     return;
   }
@@ -3621,7 +3633,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
 
   deduplicateTurnDomBubbles(container);
 
-  if (inFlightTurn && inFlightTurn.active && !liveTurnMsgEl) {
+  if (inFlightTurn && inFlightTurn.active && !liveTurnMsgEl && !isSessionBlocked(tabObj.session)) {
     const restoredInFlight = container.querySelector('.chat-msg.assistant-msg.in-flight');
     if (restoredInFlight) {
       tabObj.activeTurnMsgEl = restoredInFlight;
@@ -3671,7 +3683,11 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
 
   const currentActivityEl = (tabObj.activeInStreamActivityEl && tabObj.activeInStreamActivityEl.isConnected) ? tabObj.activeInStreamActivityEl : liveActivityEl;
   const suppressThinkingBubble = hasActiveTurnAssistantThinkingOrBody(tabObj) && !hasRunningActiveTurnTool(tabObj, inFlightTurn);
-  if (suppressThinkingBubble) {
+  if (isSessionBlocked(tabObj.session)) {
+    if (hasActiveTurnUI(tabObj)) {
+      setChatSending(tabObj, false);
+    }
+  } else if (suppressThinkingBubble) {
     hideInStreamActivity(tabObj, { preserveTimerState: true });
   } else if (currentActivityEl && hasActiveTurnUI(tabObj)) {
     if (!currentActivityEl.isConnected) {
@@ -4887,6 +4903,10 @@ function isSessionWorking(session) {
   return session.state === 1 || session.state === 'working';
 }
 
+function isSessionBlocked(session) {
+  return Boolean(session && (session.state === 2 || session.state === 'blocked'));
+}
+
 // Check whether a chat tab has active or lingering turn UI indicators
 function hasActiveTurnUI(tabObj) {
   if (!tabObj) return false;
@@ -5883,14 +5903,60 @@ function handleChatStreamEvent(tabObj, evt) {
   switch (evt.type) {
     case 'interactive_block': {
       flushActiveTurnStreamRender(tabObj);
-      tabObj.sending = false;
-      setChatSending(tabObj, false);
+      const activeMsg = tabObj.activeTurnMsgEl ||
+        tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
+      if (activeMsg) {
+        const groupCard = activeMsg.querySelector('.chat-tool-group');
+        if (groupCard) {
+          groupCard.open = false;
+          let toolList = [];
+          try {
+            toolList = JSON.parse(groupCard.dataset.toolCalls || '[]');
+          } catch (_) {}
+          const label = getToolGroupSummaryLabel(toolList.map(t => t.detail ? `${t.name}: ${t.detail}` : t.name));
+          const summaryTitle = groupCard.querySelector('.tool-group-title');
+          if (summaryTitle) summaryTitle.textContent = label;
+          groupCard.querySelectorAll('.chat-tool-call-item.in-progress').forEach(item => {
+            item.classList.remove('in-progress');
+            const statusEl = item.querySelector('.chat-tool-status');
+            if (statusEl) statusEl.textContent = 'waiting';
+          });
+        }
+        activeMsg.classList.remove('in-flight');
+        activeMsg.querySelectorAll('.chat-streaming-cursor').forEach(c => c.remove());
+        attachCodeBlockCopyButtons(activeMsg);
+        attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer, tabObj);
+        linkifyChatFiles(activeMsg, tabObj.session);
+      }
+      tabObj.activeTurnMsgEl = null;
+      tabObj.activeTurnBuffer = '';
+      tabObj.activeTurnThinking = '';
+      tabObj.activeTurnTools = [];
+      tabObj.inFlightPrompt = null;
       if (evt.blocked) {
         if (!tabObj.session) tabObj.session = {};
         tabObj.session.blocked = evt.blocked;
         tabObj.session.state = 2;
+        syncSessionStateEntry(tabObj.session);
+        updateStatusPills(tabObj);
+      }
+      tabObj.sending = false;
+      setChatSending(tabObj, false);
+      updateComposerButtonState(tabObj);
+      if (evt.blocked) {
         renderInteractiveBlockCard(tabObj, evt.blocked, evt.tool_name);
       }
+      break;
+    }
+
+    case 'control_resolved': {
+      tabObj.chatMessagesEl?.querySelectorAll('.chat-interactive-card:not(.answered)').forEach(card => card.remove());
+      if (!tabObj.session) tabObj.session = {};
+      tabObj.session.blocked = null;
+      tabObj.session.state = 1;
+      syncSessionStateEntry(tabObj.session);
+      updateStatusPills(tabObj);
+      setChatSending(tabObj, true);
       break;
     }
 
@@ -6654,7 +6720,9 @@ function onSessionUpdated(updatedSess) {
     const activeTurnUI = hasActiveTurnUI(tabObj);
 
     if (!working && activeTurnUI && !tabObj.dispatchingPrompt) {
-      if (isInPromptDispatchGrace(tabObj)) {
+      if (isSessionBlocked(updatedSess)) {
+        setChatSending(tabObj, false);
+      } else if (isInPromptDispatchGrace(tabObj)) {
         // Defer idle reconciliation so a poll before StateWorking/turn_start does not wipe the optimistic prompt.
         const remainingMs = Math.max(50, 3010 - (Date.now() - tabObj._lastPromptDispatchedAt));
         scheduleIdleReconcile(tabObj, remainingMs);
@@ -6833,6 +6901,7 @@ export {
   createChatMessageElement,
   appendChatMessage,
   isSessionWorking,
+  isSessionBlocked,
   hasActiveTurnUI,
   setChatSending,
   updateComposerButtonState,

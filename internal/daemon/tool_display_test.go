@@ -116,6 +116,28 @@ func TestFormatMCPToolDisplayAndSpoolSummary(t *testing.T) {
 	if utf8.RuneCountInString(detail) != 103 {
 		t.Fatalf("expected 103 runes, got %d", utf8.RuneCountInString(detail))
 	}
+
+	// Question tools compact and truncate primary question text
+	qSum := FormatSpoolToolSummary("AskUserQuestion", map[string]any{
+		"questions": []any{
+			map[string]any{
+				"question": "Which\n  deployment target should we use?",
+				"options":  []any{"Staging", "Production"},
+			},
+		},
+	})
+	if qSum != "AskUserQuestion: Which deployment target should we use?" {
+		t.Fatalf("unexpected AskUserQuestion summary: %q", qSum)
+	}
+	longQSum := FormatSpoolToolSummary("AskFollowupQuestion", map[string]any{
+		"question": strings.Repeat("🚀", 90),
+	})
+	if !utf8.ValidString(longQSum) || !strings.HasPrefix(longQSum, "AskFollowupQuestion: ") || !strings.HasSuffix(longQSum, "...") {
+		t.Fatalf("unexpected truncated question summary: %q", longQSum)
+	}
+	if gotRunes := utf8.RuneCountInString(strings.TrimPrefix(longQSum, "AskFollowupQuestion: ")); gotRunes != 83 {
+		t.Fatalf("expected 80 runes + ellipsis (83), got %d (%q)", gotRunes, longQSum)
+	}
 }
 
 func TestExtractAntigravityTranscriptMessages_MCPTools(t *testing.T) {

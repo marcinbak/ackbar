@@ -49,6 +49,26 @@ func (state *ScanState) cleanupGhostProc(s *Server, excludeSessID string, pids .
 	}
 }
 
+func isHeadlessSessionBlockedOrInGrace(s *Server, sess *Session) bool {
+	if sess == nil {
+		return false
+	}
+	if s.headless != nil && (s.headless.IsBlockedControl(sess.ID) || s.headless.HasInteractiveBlock(sess.ID)) {
+		return true
+	}
+	// Preserve hook-reported blocks briefly before stdio control_request arrives.
+	if sess.State == StateBlocked && sess.Blocked != nil {
+		blockTS := sess.Blocked.Since
+		if blockTS.IsZero() || (!sess.LastStateChangeAt.IsZero() && sess.LastStateChangeAt.After(blockTS)) {
+			blockTS = sess.LastStateChangeAt
+		}
+		if !blockTS.IsZero() && time.Since(blockTS) < 5*time.Second {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) verifyHeadlessLiveness(sessions []*Session) {
 	for _, sess := range sessions {
 		if sess == nil || sess.State == StateEnded {
@@ -59,7 +79,7 @@ func (s *Server) verifyHeadlessLiveness(sessions []*Session) {
 		}
 		if sess.EngineType == EngineHeadless && sess.TmuxName == "" {
 			isRunning := s.headless != nil && s.headless.IsRunning(sess.ID)
-			isBlockedCtrl := s.headless != nil && s.headless.IsBlockedControl(sess.ID)
+			isBlockedCtrl := isHeadlessSessionBlockedOrInGrace(s, sess)
 			if isRunning && !isBlockedCtrl {
 				if sess.State != StateWorking {
 					sess.State = StateWorking
@@ -337,7 +357,7 @@ func (s *Server) refreshExistingSessions(ctx context.Context, state *ScanState) 
 			}
 			if sess.EngineType == EngineHeadless && sess.TmuxName == "" {
 				isRunning := s.headless != nil && s.headless.IsRunning(sess.ID)
-				isBlockedCtrl := s.headless != nil && s.headless.IsBlockedControl(sess.ID)
+				isBlockedCtrl := isHeadlessSessionBlockedOrInGrace(s, sess)
 				if !isRunning && sess.State == StateWorking {
 					sess.State = StateIdle
 					sess.Activity = ""
