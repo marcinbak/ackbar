@@ -147,6 +147,12 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     if (_isBusy || _answered) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final onResolved = widget.onResolved;
+    final submittedSessionId = widget.session.id;
+    final submittedKind = widget.blocked.kind;
+    final submittedRequestId = widget.blocked.requestId;
+    final submittedSince = widget.blocked.since;
+    final submittedQuestion = widget.blocked.question;
+    final submittedCommand = widget.blocked.command;
     setState(() {
       _isBusy = true;
       _errorMessage = null;
@@ -158,21 +164,28 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           action: action,
           value: value,
           answerSummary: summary,
-          requestId: widget.blocked.requestId,
+          requestId: submittedRequestId,
           optimistic: false,
         );
+    final stillSameBlock = mounted &&
+        widget.session.id == submittedSessionId &&
+        widget.blocked.kind == submittedKind &&
+        widget.blocked.requestId == submittedRequestId &&
+        widget.blocked.since == submittedSince &&
+        widget.blocked.question == submittedQuestion &&
+        widget.blocked.command == submittedCommand;
     if (ok) {
-      if (mounted) {
-        setState(() {
-          _isBusy = false;
-          _answered = true;
-        });
-      }
+      if (!stillSameBlock) return;
+      setState(() {
+        _isBusy = false;
+        _answered = true;
+      });
       onResolved?.call();
       return;
     }
 
-    if (mounted) {
+    if (mounted && !stillSameBlock) return;
+    if (stillSameBlock) {
       setState(() {
         _isBusy = false;
         _errorMessage = 'Failed to submit response';

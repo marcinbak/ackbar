@@ -2055,11 +2055,13 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
   scrollChatToBottom(tabObj);
 }
 
-async function submitSessionResponse(tabObj, action, value, requestId = '') {
+async function submitSessionResponse(tabObj, action, value, requestId = null) {
   if (!tabObj || !tabObj.session) return;
   const sessionId = tabObj.session.id;
   const baseUrl = getSessionBaseUrl(sessionId, tabObj.session);
-  const effectiveRequestId = requestId || (tabObj.session.blocked && tabObj.session.blocked.request_id) || '';
+  const effectiveRequestId = requestId !== null
+    ? requestId
+    : ((tabObj.session.blocked && tabObj.session.blocked.request_id) || '');
 
   tabObj.session.blocked = null;
   tabObj.session.state = 1;

@@ -581,7 +581,9 @@ func (h *HeadlessRunner) GetInFlightTurnSnapshot(sess *Session, sessionID, nativ
 			isBlocked := !isTerminal && (snap.Blocked != nil || meta.Status == "blocked" || isBlockedCtrl || interactiveBlock != nil || (hasSessBlock && !snap.SawControlResolved))
 			if isBlocked {
 				snap.IsActive = false
-				if snap.Blocked == nil {
+				if hasSessBlock && sess.Blocked.Kind == BlockRateLimit && len(sess.Blocked.Options) == 0 {
+					snap.Blocked = sess.Blocked
+				} else if snap.Blocked == nil {
 					if meta.PendingControl != nil && meta.PendingControl.Blocked != nil {
 						snap.Blocked = meta.PendingControl.Blocked
 					} else if interactiveBlock != nil {

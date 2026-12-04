@@ -495,6 +495,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
 
     final isDismiss = action == 'dismiss';
     final original = targetSession;
+    final initialFleet = _findSession(original.id);
     final effectiveRequestId = requestId ?? original.blocked?.requestId;
     final isRateLimit = original.blocked?.kind == BlockKind.rateLimit;
     final requestStartedAt = DateTime.now();
@@ -566,9 +567,11 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     if (!optimistic && mounted) {
       final current = _findSession(original.id);
       final supersededBySse = current != null &&
-          !identical(current, original) &&
-          current.lastEventAt.isAfter(requestStartedAt) &&
-          current.state != SessionState.blocked;
+          !identical(current, initialFleet) &&
+          (current.state != SessionState.blocked ||
+              current.blocked?.requestId != original.blocked?.requestId ||
+              current.blocked?.since != original.blocked?.since ||
+              current.blocked?.kind != original.blocked?.kind);
       if (!supersededBySse) {
         _upsertSession(postState);
       }

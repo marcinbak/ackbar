@@ -96,11 +96,13 @@ class HeadlessChatStreamController extends ChangeNotifier {
 
   TranscriptData _stripResolvedInFlightBlock(TranscriptData data) {
     final inFlight = data.inFlightTurn;
-    if (!_streamResolvedBlock || inFlight?.blocked == null) {
+    if (!_streamResolvedBlock ||
+        _resolvedBlockKey == null ||
+        inFlight?.blocked == null) {
       return data;
     }
     final incomingKey = _blockIdentityKey(inFlight!.blocked!);
-    if (_resolvedBlockKey == null || _resolvedBlockKey == incomingKey) {
+    if (_resolvedBlockKey == incomingKey) {
       return data.copyWith(
         inFlightTurn: inFlight.copyWith(active: true, clearBlocked: true),
       );
@@ -148,7 +150,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
         updated.blocked != null) {
       final incomingKey = _blockIdentityKey(updated.blocked!);
       final sameAsResolved = _streamResolvedBlock &&
-          (_resolvedBlockKey == null || _resolvedBlockKey == incomingKey);
+          _resolvedBlockKey != null &&
+          _resolvedBlockKey == incomingKey;
       if (sameAsResolved) {
         _session = updated.copyWith(state: _session.state, clearBlocked: true);
       } else {
@@ -161,11 +164,12 @@ class HeadlessChatStreamController extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
-  void markBlockResolved() {
-    final resolved = _activeBlockedSnapshot();
-    _streamResolvedBlock = true;
-    _resolvedBlockKey =
+  void markBlockResolved([Blocked? resolvedBlock]) {
+    final resolved = resolvedBlock ?? _activeBlockedSnapshot();
+    final nextKey =
         resolved != null ? _blockIdentityKey(resolved) : _resolvedBlockKey;
+    _resolvedBlockKey = nextKey;
+    _streamResolvedBlock = nextKey != null;
     _awaitingTurnCompletion = true;
     _session =
         _session.copyWith(state: SessionState.working, clearBlocked: true);
@@ -200,7 +204,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
     if (inFlight.blocked != null) {
       final incomingKey = _blockIdentityKey(inFlight.blocked!);
       final sameAsResolved = _streamResolvedBlock &&
-          (_resolvedBlockKey == null || _resolvedBlockKey == incomingKey);
+          _resolvedBlockKey != null &&
+          _resolvedBlockKey == incomingKey;
       if (!sameAsResolved) {
         _clearStreamResolvedState();
         _awaitingTurnCompletion = false;
@@ -444,9 +449,10 @@ class HeadlessChatStreamController extends ChangeNotifier {
         break;
       case ChatStreamEventType.controlResolved:
         final resolved = _activeBlockedSnapshot();
-        _streamResolvedBlock = true;
-        _resolvedBlockKey =
+        final nextKey =
             resolved != null ? _blockIdentityKey(resolved) : _resolvedBlockKey;
+        _resolvedBlockKey = nextKey;
+        _streamResolvedBlock = nextKey != null;
         _awaitingTurnCompletion = true;
         _session = _session.copyWith(
           state: SessionState.working,

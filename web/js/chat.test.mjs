@@ -4834,6 +4834,32 @@ test('loadChatTranscript advances activeTurnId and lastStreamSeq on newer blocke
 
     assert.equal(reqBodies.length, 2);
     assert.equal(Object.prototype.hasOwnProperty.call(reqBodies[1], 'request_id'), false);
+
+    // Explicit empty requestId ('') must NOT fall back to a newer tabObj.session.blocked.request_id, while omitted defaults (null) still do
+    const tabMixed = {
+      id: 'tab-mixed-req',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:mixed-req',
+        agent: 'claude-code',
+        engine_type: 'headless',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_newer_99', question: 'New?', options: ['A'] }
+      }
+    };
+    await chat.submitSessionResponse(tabMixed, 'answer', 'Old answer', '');
+    assert.equal(reqBodies.length, 3);
+    assert.equal(Object.prototype.hasOwnProperty.call(reqBodies[2], 'request_id'), false);
+
+    tabMixed.session.blocked = { kind: 'question', request_id: 'req_newer_99', question: 'New?', options: ['A'] };
+    await chat.submitSessionResponse(tabMixed, 'answer', 'Fallback answer');
+    assert.equal(reqBodies.length, 4);
+    assert.equal(reqBodies[3].request_id, 'req_newer_99');
   } finally {
     state.sessions = prevSessions;
     globalThis.fetch = prevFetch;

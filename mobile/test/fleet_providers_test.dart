@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -415,6 +416,76 @@ void main() {
       expect(scheduled.state, equals(SessionState.blocked));
       expect(scheduled.blocked?.options, isEmpty);
       expect(scheduled.activity, contains('Scheduled auto-resume:'));
+    });
+
+    test(
+        'respondToSession with optimistic: false preserves SSE state change even with older host timestamp',
+        () async {
+      final httpCompleter = Completer<http.Response>();
+      final delayedClient = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/sessions/respond') {
+            return httpCompleter.future;
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(delayedClient),
+          sseClientProvider.overrideWithValue(mockSseClient),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final blockedSess = Session(
+        id: 'claude-code:devbox:skew-1',
+        agent: 'claude-code',
+        host: 'devbox',
+        nativeId: 'skew-1',
+        cwd: '/repo',
+        state: SessionState.blocked,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          reason: 'Pick',
+          question: 'Pick?',
+          requestId: 'req_skew_1',
+          options: const ['A'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+        startedAt: DateTime.utc(2026, 12, 4),
+        lastEventAt: DateTime.utc(2026, 12, 4),
+        managed: true,
+        engineType: 'headless',
+      );
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      notifier.setSessions([blockedSess]);
+
+      final fut = notifier.respondToSession(
+        sessionId: blockedSess.id,
+        action: 'answer',
+        value: 'A',
+        optimistic: false,
+      );
+
+      // Simulate SSE transitioning session to idle with an older host clock timestamp mid-request
+      notifier.upsertSession(
+        blockedSess.copyWith(
+          state: SessionState.idle,
+          clearBlocked: true,
+          activity: 'Completed on host',
+          lastEventAt: DateTime.utc(2025, 1, 1),
+        ),
+      );
+
+      httpCompleter.complete(http.Response('{"status":"ok"}', 200));
+      expect(await fut, isTrue);
+
+      final current = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == blockedSess.id);
+      expect(current.state, equals(SessionState.idle));
+      expect(current.activity, equals('Completed on host'));
     });
   });
 

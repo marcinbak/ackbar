@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -610,6 +611,161 @@ void main() {
       expect(find.byKey(const ValueKey('headless_rate_limit_scheduled_badge')),
           findsOneWidget);
       expect(find.text('Working...'), findsNothing);
+    });
+  });
+
+  group('HeadlessQuestionCard In-Flight Supersession Tests', () {
+    testWidgets(
+        'does not mark new block answered or call onResolved when previous submit completes after block replacement',
+        (tester) async {
+      final firstResponse = Completer<http.Response>();
+      var respondCount = 0;
+      var resolvedCalls = 0;
+      final api = ApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/v1/sessions/respond') {
+            respondCount++;
+            return firstResponse.future;
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final block1 = Blocked(
+        kind: BlockKind.question,
+        reason: 'Q1',
+        requestId: 'req_sub_1',
+        since: DateTime.utc(2026, 12, 4, 12, 0),
+        question: 'First?',
+        options: const ['One'],
+      );
+      final block2 = Blocked(
+        kind: BlockKind.question,
+        reason: 'Q2',
+        requestId: 'req_sub_2',
+        since: DateTime.utc(2026, 12, 4, 12, 1),
+        question: 'Second?',
+        options: const ['Two'],
+      );
+      final sess =
+          _makeBlockedSession(kind: BlockKind.question, blocked: block1);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: sess,
+                blocked: block1,
+                onResolved: () => resolvedCalls++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
+      await tester.pump();
+      expect(respondCount, 1);
+
+      // Replace card with block2 while block1 submit is still in-flight
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: sess.copyWith(blocked: block2),
+                blocked: block2,
+                onResolved: () => resolvedCalls++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      firstResponse.complete(http.Response('{"status":"ok"}', 200));
+      await tester.pumpAndSettle();
+      expect(resolvedCalls, 0);
+      expect(find.text('Second?'), findsOneWidget);
+      final submitBtn = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('headless_question_submit_btn')),
+      );
+      expect(submitBtn.onPressed, isNotNull);
+    });
+
+    testWidgets(
+        'does not show error or snackbar on new block when superseded submit fails',
+        (tester) async {
+      final firstResponse = Completer<http.Response>();
+      final api = ApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/v1/sessions/respond') {
+            return firstResponse.future;
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      final block1 = Blocked(
+        kind: BlockKind.question,
+        reason: 'Q1',
+        requestId: 'req_fail_1',
+        since: DateTime.utc(2026, 12, 4, 12, 0),
+        question: 'First?',
+        options: const ['One'],
+      );
+      final block2 = Blocked(
+        kind: BlockKind.question,
+        reason: 'Q2',
+        requestId: 'req_fail_2',
+        since: DateTime.utc(2026, 12, 4, 12, 1),
+        question: 'Second?',
+        options: const ['Two'],
+      );
+      final sess =
+          _makeBlockedSession(kind: BlockKind.question, blocked: block1);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(session: sess, blocked: block1),
+            ),
+          ),
+        ),
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: sess.copyWith(blocked: block2),
+                blocked: block2,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      firstResponse.complete(http.Response('err', 500));
+      await tester.pumpAndSettle();
+      expect(find.text('Failed to submit response'), findsNothing);
+      expect(find.text('Second?'), findsOneWidget);
     });
   });
 }

@@ -220,6 +220,51 @@ func TestGetInFlightTurnSnapshot_BlockedAndTerminalStates(t *testing.T) {
 			t.Fatalf("expected dismissed/completed spool without owner to clear historical Blocked, got %+v", snap)
 		}
 	})
+
+	t.Run("scheduled rate limit session block overrides stale spool options and reset time", func(t *testing.T) {
+		runDir := t.TempDir()
+		turnID := "turn_rl_scheduled"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		metaPath := filepath.Join(runDir, turnID+".meta.json")
+		oldReset := now.Add(10 * time.Minute)
+		newReset := now.Add(1 * time.Hour)
+		spoolRL := &Blocked{
+			Kind: BlockRateLimit, Reason: "Quota limit", ResetAt: &oldReset,
+			Options: []string{"Resume at old", "Resume in 1h"}, Since: now,
+		}
+		w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_start", Text: "Run", Timestamp: now})
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "interactive_block", Blocked: spoolRL, Timestamp: now.Add(time.Second)})
+		_ = w.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID: turnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Prompt: "Run",
+			SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: now, Status: "completed",
+		}
+		_ = WriteTurnSpoolMeta(metaPath, meta)
+
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = meta
+		srv.headless.mu.Unlock()
+		t.Cleanup(func() {
+			srv.headless.mu.Lock()
+			delete(srv.headless.sessionSpools, sessID)
+			srv.headless.mu.Unlock()
+		})
+
+		schedSess := newTestHeadlessSession(sessID, nativeID, tmpHome, StateBlocked)
+		schedSess.Blocked = &Blocked{Kind: BlockRateLimit, Reason: "Quota limit", ResetAt: &newReset, Options: nil, Since: now}
+		snap := srv.headless.GetInFlightTurnSnapshot(schedSess, sessID, nativeID, "claude-code")
+		if snap == nil || snap.IsActive || snap.Blocked == nil {
+			t.Fatalf("expected scheduled rate-limit snap, got %+v", snap)
+		}
+		if len(snap.Blocked.Options) != 0 || snap.Blocked.ResetAt == nil || !snap.Blocked.ResetAt.Equal(newReset) {
+			t.Fatalf("expected updated sess.Blocked (empty options, newReset), got options=%v resetAt=%v", snap.Blocked.Options, snap.Blocked.ResetAt)
+		}
+	})
 }
 
 func TestMergeInFlightSpoolIntoTranscript_LiveBlockedEmitsBlockedWithoutWorking(t *testing.T) {
@@ -562,5 +607,95 @@ func TestDaemonBlockPreservation_SubagentHooksAndScannerGrace(t *testing.T) {
 	srv.refreshExistingSessions(t.Context(), scanState)
 	if gotParent2.State != StateWorking {
 		t.Fatalf("expected expired grace window in refreshExistingSessions to transition to StateWorking, got %v", gotParent2.State)
+	}
+}
+
+func TestHandleRespond_StaleRequestIDRejectsBeforeAuthBrokerCancel(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	db, err := InitDB(filepath.Join(t.TempDir(), "respond.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv, err := NewServerWithPlugins(db, antigravity.New(), claude.New())
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+
+	now := time.Now().UTC()
+	cases := []struct {
+		name     string
+		nativeID string
+		engine   string
+		tmuxName string
+		blocked  *Blocked
+		action   string
+		value    string
+	}{
+		{
+			name:     "BlockAuth",
+			nativeID: "aaaaaaaa-1111-4111-8111-111111111111",
+			engine:   EngineHeadless,
+			blocked:  &Blocked{Kind: BlockAuth, Reason: "Auth needed", RequestID: "req_auth_cur", Since: now},
+			action:   "dismiss",
+			value:    "",
+		},
+		{
+			name:     "BlockRateLimit",
+			nativeID: "bbbbbbbb-2222-4222-8222-222222222222",
+			engine:   EngineHeadless,
+			blocked:  &Blocked{Kind: BlockRateLimit, Reason: "Rate limited", RequestID: "req_rl_cur", Options: []string{"Resume in 1h"}, Since: now},
+			action:   "resume",
+			value:    "Resume in 1h",
+		},
+		{
+			name:     "NonHeadlessTmux",
+			nativeID: "cccccccc-3333-4333-8333-333333333333",
+			engine:   EngineTmux,
+			tmuxName: "",
+			blocked:  &Blocked{Kind: BlockQuestion, Question: "Proceed?", RequestID: "req_tmux_cur", Options: []string{"Yes"}, Since: now},
+			action:   "answer",
+			value:    "Yes",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessID := "claude-code:local:" + tc.nativeID
+			sess := newTestHeadlessSession(sessID, tc.nativeID, tmpHome, StateBlocked)
+			sess.EngineType = tc.engine
+			sess.Managed = tc.engine == EngineHeadless
+			sess.TmuxName = tc.tmuxName
+			sess.Blocked = tc.blocked
+			if err := db.SaveSession(sess); err != nil {
+				t.Fatalf("SaveSession: %v", err)
+			}
+
+			cancelled := false
+			srv.authBroker.mu.Lock()
+			srv.authBroker.activeFlows[sessID] = &AuthFlow{cancel: func() { cancelled = true }}
+			srv.authBroker.mu.Unlock()
+
+			staleBody := fmt.Sprintf(`{"id":%q,"action":%q,"value":%q,"request_id":"req_stale"}`, sessID, tc.action, tc.value)
+			recStale := httptest.NewRecorder()
+			srv.handleRespond(recStale, httptest.NewRequest(http.MethodPost, "/v1/sessions/respond", strings.NewReader(staleBody)))
+			if recStale.Code != http.StatusConflict {
+				t.Fatalf("expected 409 Conflict for stale request_id, got %d (%s)", recStale.Code, recStale.Body.String())
+			}
+			if cancelled {
+				t.Fatalf("authBroker.CancelSession must NOT run when returning 409 Conflict")
+			}
+
+			validBody := fmt.Sprintf(`{"id":%q,"action":%q,"value":%q,"request_id":%q}`, sessID, tc.action, tc.value, tc.blocked.RequestID)
+			recValid := httptest.NewRecorder()
+			srv.handleRespond(recValid, httptest.NewRequest(http.MethodPost, "/v1/sessions/respond", strings.NewReader(validBody)))
+			if recValid.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK for matching request_id, got %d (%s)", recValid.Code, recValid.Body.String())
+			}
+			if !cancelled {
+				t.Fatalf("expected authBroker.CancelSession to run after valid request_id")
+			}
+		})
 	}
 }

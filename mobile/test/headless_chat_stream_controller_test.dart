@@ -702,4 +702,97 @@ void main() {
     expect(controller.session.state, SessionState.idle);
     expect(controller.session.blocked, isNull);
   });
+
+  test(
+      'markBlockResolved without snapshot never wildcard-matches subsequent blocks, while markBlockResolved(submittedBlock) suppresses only the submitted block',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final since1 = DateTime.utc(2026, 12, 4, 12, 0, 0);
+    final block1 = Blocked(
+      kind: BlockKind.question,
+      reason: 'Need input 1',
+      since: since1,
+      requestId: 'req_1',
+      question: 'Q1?',
+      options: const ['A'],
+    );
+    final block2 = Blocked(
+      kind: BlockKind.question,
+      reason: 'Need input 2',
+      since: since1.add(const Duration(seconds: 5)),
+      requestId: 'req_2',
+      question: 'Q2?',
+      options: const ['B'],
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Calling markBlockResolved() when no active block exists must not arm a null-key wildcard
+    controller.markBlockResolved();
+    expect(controller.streamResolvedBlock, isFalse);
+
+    controller.updateSession(
+      _testSession().copyWith(state: SessionState.blocked, blocked: block2),
+      notify: false,
+    );
+    expect(controller.session.state, SessionState.blocked);
+    expect(controller.session.blocked?.requestId, 'req_2');
+
+    // Simulate respondToSession already clearing controller.session.blocked before markBlockResolved(submittedBlocked)
+    controller.updateSession(
+      _testSession().copyWith(state: SessionState.working, clearBlocked: true),
+      notify: false,
+    );
+    controller.markBlockResolved(block1);
+    expect(controller.streamResolvedBlock, isTrue);
+
+    // Stale block1 in transcript is suppressed, while new block2 hydrates normally
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: const [],
+      rawMarkdown: '',
+      inFlightTurn: InFlightTurnMeta(
+        turnId: 'turn-1',
+        lastSeq: 3,
+        active: false,
+        blocked: block1,
+      ),
+    );
+    await controller.refreshTranscriptSilently();
+    expect(controller.session.state, SessionState.working);
+    expect(controller.transcriptData?.inFlightTurn?.blocked, isNull);
+
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: const [],
+      rawMarkdown: '',
+      inFlightTurn: InFlightTurnMeta(
+        turnId: 'turn-1',
+        lastSeq: 5,
+        active: false,
+        blocked: block2,
+      ),
+    );
+    await controller.refreshTranscriptSilently();
+    expect(controller.streamResolvedBlock, isFalse);
+    expect(controller.session.state, SessionState.blocked);
+    expect(controller.session.blocked?.requestId, 'req_2');
+  });
 }
