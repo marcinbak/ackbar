@@ -231,7 +231,16 @@ function renderCommandPaletteResults(query) {
     { title: '＋ Register Remote SSH Host', subtitle: 'Action', action: showAddHostModal },
     { title: '⚡ Agent Hooks & Discovery', subtitle: 'Action', action: showHooksDashboardModal },
     { title: '⚙️ Workspace & Lifecycle Settings', subtitle: 'Action', action: showSettingsModal },
-    { title: '↻ Database Maintenance & Rescan', subtitle: 'Action', action: () => el.btnPurge.click() },
+    {
+      title: '↻ Database Maintenance & Rescan',
+      subtitle: 'Action',
+      action: async () => {
+        if (confirm('Safe Purge & Rescan: Refresh live sessions from disk while strictly preserving groups?')) {
+          await fetch('/v1/maintenance/purge', { method: 'POST' });
+          await fetchSessions();
+        }
+      }
+    },
     { title: '📦 Toggle Show/Hide Archived Sessions', subtitle: 'Action', action: () => el.btnToggleArchived.click() }
   ];
 
