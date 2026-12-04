@@ -144,8 +144,12 @@ func (s *Server) resolveAccountEnv(agent, accountID, home string, fallbackToDefa
 		if envVars == nil {
 			envVars = make(map[string]string)
 		}
-		if _, hasArtifact := envVars["CLAUDE_CODE_ARTIFACT"]; !hasArtifact {
-			if _, hasDisable := envVars["CLAUDE_CODE_DISABLE_ARTIFACT"]; !hasDisable && !isClaudeArtifactDisabledInProcessEnv() {
+		hasExplicitArtifact := strings.TrimSpace(envVars["CLAUDE_CODE_ARTIFACT"]) != ""
+		disabledByMap := isTruthyEnvValue(envVars["CLAUDE_CODE_DISABLE_ARTIFACT"])
+		if !hasExplicitArtifact {
+			if disabledByMap || isClaudeArtifactDisabledInProcessEnv() {
+				delete(envVars, "CLAUDE_CODE_ARTIFACT")
+			} else {
 				envVars["CLAUDE_CODE_ARTIFACT"] = "1"
 			}
 		}

@@ -3,9 +3,12 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"ackbar/internal/tmux"
 )
 
 type setsizeRecorder struct {
@@ -239,6 +242,9 @@ func TestBuildRemotePTYAttachArgs(t *testing.T) {
 	if !strings.Contains(remoteScript, "tmux has-session -t 'ackbar-session-1'") {
 		t.Errorf("remoteScript missing has-session check: %q", remoteScript)
 	}
+	if !strings.Contains(remoteScript, "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS;") {
+		t.Errorf("remoteScript missing Claude parent marker unset: %q", remoteScript)
+	}
 	hyperlinksGuard := "tmux show-options -s terminal-features 2>/dev/null | grep -qE 'xterm(-256color|\\*):[^ ]*hyperlinks' || tmux set-option -sa terminal-features ',xterm-256color:hyperlinks' 2>/dev/null || true;"
 	guardIdx := strings.Index(remoteScript, hyperlinksGuard)
 	if guardIdx == -1 {
@@ -257,5 +263,62 @@ func TestBuildRemotePTYAttachArgs(t *testing.T) {
 	}
 	if !strings.Contains(safeScript, `'sess-$(id)'`) {
 		t.Errorf("safeScript did not single-quote tmuxName: %q", safeScript)
+	}
+}
+
+func TestBuildRemotePTYAttachArgs_ClaudeArtifactAndNoSecretLeak(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_ARTIFACT")
+	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
+
+	sess := &Session{ID: "claude-code:remote:11111111-2222-4333-8444-555555555555", Agent: "claude-code"}
+	sessEnv := map[string]string{
+		"CLAUDE_CODE_ARTIFACT":    "1",
+		"ACKBAR_SESSION_ID":       sess.ID,
+		"ANTHROPIC_API_KEY":       "sk-ant-secret-never-leak",
+		"CLAUDE_CODE_OAUTH_TOKEN": "oauth-secret-never-leak",
+		"MCP_EXTRA_TOKEN":         "mcp-secret-never-leak",
+	}
+
+	args := buildRemotePTYAttachArgs("devbox", "ackbar-claude-1", "/repo", "claude --resume 111", buildRemotePTYAttachOptions(sess, sessEnv))
+	joined := strings.Join(args, " ")
+	for _, secret := range []string{"sk-ant-secret-never-leak", "oauth-secret-never-leak", "mcp-secret-never-leak", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "MCP_EXTRA_TOKEN"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("remote PTY SSH args leaked secret key/value %q: %s", secret, joined)
+		}
+	}
+	script := args[3]
+	if !strings.Contains(script, tmux.ClaudeParentSessionUnset) {
+		t.Fatalf("expected ClaudeParentSessionUnset in remote script: %q", script)
+	}
+	if !strings.Contains(script, "export CLAUDE_CODE_ARTIFACT='\\''1'\\'';") {
+		t.Fatalf("expected CLAUDE_CODE_ARTIFACT='1' in inner bash command: %q", script)
+	}
+	if !strings.Contains(script, "export ACKBAR_SESSION_ID='\\''"+sess.ID+"'\\'';") {
+		t.Fatalf("expected ACKBAR_SESSION_ID export in inner bash command: %q", script)
+	}
+
+	// Explicit opt-out CLAUDE_CODE_ARTIFACT=0 emits '0'.
+	optOutArgs := buildRemotePTYAttachArgs("devbox", "ackbar-claude-2", "/repo", "claude --resume 222", buildRemotePTYAttachOptions(sess, map[string]string{
+		"CLAUDE_CODE_ARTIFACT": "0",
+	}))
+	if !strings.Contains(optOutArgs[3], "export CLAUDE_CODE_ARTIFACT='\\''0'\\'';") {
+		t.Fatalf("expected CLAUDE_CODE_ARTIFACT='0' for opt-out: %q", optOutArgs[3])
+	}
+
+	// CLAUDE_CODE_DISABLE_ARTIFACT=1 omits CLAUDE_CODE_ARTIFACT export.
+	disabledArgs := buildRemotePTYAttachArgs("devbox", "ackbar-claude-3", "/repo", "claude --resume 333", buildRemotePTYAttachOptions(sess, map[string]string{
+		"CLAUDE_CODE_DISABLE_ARTIFACT": "1",
+	}))
+	if strings.Contains(disabledArgs[3], "CLAUDE_CODE_ARTIFACT") {
+		t.Fatalf("expected CLAUDE_CODE_ARTIFACT omitted when disabled: %q", disabledArgs[3])
+	}
+
+	// Non-Claude agent must not receive CLAUDE_CODE_ARTIFACT, and unsafe session ID must be ignored.
+	otherSess := &Session{ID: "bad$(whoami)", Agent: "antigravity"}
+	otherArgs := buildRemotePTYAttachArgs("devbox", "ackbar-agy-1", "/repo", "agy --resume 1", buildRemotePTYAttachOptions(otherSess, map[string]string{}))
+	if strings.Contains(otherArgs[3], "CLAUDE_CODE_ARTIFACT") || strings.Contains(otherArgs[3], "ACKBAR_SESSION_ID") {
+		t.Fatalf("unexpected Claude/unsafe exports for non-Claude session: %q", otherArgs[3])
 	}
 }

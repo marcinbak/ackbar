@@ -215,6 +215,17 @@ func TestHooksAndTmuxLaunch(t *testing.T) {
 	if _, exists := disabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists {
 		t.Fatalf("BuildLaunchSpec should not set CLAUDE_CODE_ARTIFACT when CLAUDE_CODE_DISABLE_ARTIFACT=1: %+v", disabledSpec.Env)
 	}
+	disableZeroSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "0", "CLAUDE_CODE_ARTIFACT": ""}})
+	if err != nil || disableZeroSpec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec disable=0 + blank artifact = %+v err=%v", disableZeroSpec.Env, err)
+	}
+	blankDisabledSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "1", "CLAUDE_CODE_ARTIFACT": "  "}})
+	if err != nil {
+		t.Fatalf("BuildLaunchSpec blank+disable err=%v", err)
+	}
+	if _, exists := blankDisabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists {
+		t.Fatalf("BuildLaunchSpec should delete empty CLAUDE_CODE_ARTIFACT when disabled: %+v", blankDisabledSpec.Env)
+	}
 	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
 	procDisabledSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"X": "1"}})
 	if err != nil {
@@ -222,6 +233,10 @@ func TestHooksAndTmuxLaunch(t *testing.T) {
 	}
 	if _, exists := procDisabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists {
 		t.Fatalf("BuildLaunchSpec should respect process CLAUDE_CODE_DISABLE_ARTIFACT=1: %+v", procDisabledSpec.Env)
+	}
+	explicitEnableSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_ARTIFACT": "1"}})
+	if err != nil || explicitEnableSpec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec explicit CLAUDE_CODE_ARTIFACT=1 under process disable = %+v err=%v", explicitEnableSpec.Env, err)
 	}
 	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
 	dashSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Prompt: " --dangerously-skip-permissions", Env: map[string]string{"X": "1"}})

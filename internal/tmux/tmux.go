@@ -17,9 +17,9 @@ func Spawn(ctx context.Context, sessionName, cwd, command string) error {
 	return SpawnWithEnv(ctx, sessionName, cwd, command, nil)
 }
 
-// Parent-process Claude session markers cached in the tmux server global env must be scrubbed
-// before per-session exports so spawned interactive sessions never inherit nested child mode.
-const claudeParentSessionUnset = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS; "
+// ClaudeParentSessionUnset clears parent-process Claude markers cached in the tmux server
+// global env before per-session exports so spawned interactive sessions never inherit child mode.
+const ClaudeParentSessionUnset = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS; "
 
 func buildPaneShellArgs(cwd, command string, env map[string]string) []string {
 	// Trim trailing newlines and semicolons so "; exec bash -l" never forms an invalid "\n;" token.
@@ -47,7 +47,7 @@ func buildPaneShellArgs(cwd, command string, env map[string]string) []string {
 	}
 	return []string{
 		"bash", "-l", "-c",
-		fmt.Sprintf("%sexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s%s; exec bash -l", cdPrefix, claudeParentSessionUnset, envExports, trimmedCmd),
+		fmt.Sprintf("%sexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s%s; exec bash -l", cdPrefix, ClaudeParentSessionUnset, envExports, trimmedCmd),
 	}
 }
 

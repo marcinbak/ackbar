@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -407,17 +406,7 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 		}
 		if acc != nil {
 			if ac, ok := reg.AsAccounts(sess.Agent); ok {
-				accEnv := ac.AccountEnvVars(home, acc)
-				keys := make([]string, 0, len(accEnv))
-				for k := range accEnv {
-					if k != "ACKBAR_ACCOUNT" {
-						keys = append(keys, k)
-					}
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
-					env = upsertEnv(env, k, accEnv[k])
-				}
+				env = applyAccountEnvMap(env, ac.AccountEnvVars(home, acc), "ACKBAR_ACCOUNT")
 			} else {
 				cfgDir := acc.ConfigDir
 				if cfgDir != "" {
@@ -428,14 +417,7 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 						env = upsertEnv(env, "CLAUDE_CONFIG_DIR", cfgDir)
 					}
 				}
-				keys := make([]string, 0, len(acc.Env))
-				for k := range acc.Env {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
-					env = upsertEnv(env, k, acc.Env[k])
-				}
+				env = applyAccountEnvMap(env, acc.Env)
 			}
 		}
 	}

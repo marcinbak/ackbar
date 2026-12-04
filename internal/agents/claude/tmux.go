@@ -39,8 +39,12 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 	for k, v := range in.Env {
 		env[k] = v
 	}
-	if _, hasArtifact := env["CLAUDE_CODE_ARTIFACT"]; !hasArtifact {
-		if _, hasDisable := env["CLAUDE_CODE_DISABLE_ARTIFACT"]; !hasDisable && !isArtifactDisabledByProcessEnv() {
+	hasExplicitArtifact := strings.TrimSpace(env["CLAUDE_CODE_ARTIFACT"]) != ""
+	disabledByEnvMap := isTruthyEnvFlag(env["CLAUDE_CODE_DISABLE_ARTIFACT"])
+	if !hasExplicitArtifact {
+		if disabledByEnvMap || isArtifactDisabledByProcessEnv() {
+			delete(env, "CLAUDE_CODE_ARTIFACT")
+		} else {
 			env["CLAUDE_CODE_ARTIFACT"] = "1"
 		}
 	}
@@ -63,9 +67,17 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 	}, nil
 }
 
-func isArtifactDisabledByProcessEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLAUDE_CODE_DISABLE_ARTIFACT"))) {
+func isTruthyEnvFlag(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func isArtifactDisabledByProcessEnv() bool {
+	if isTruthyEnvFlag(os.Getenv("CLAUDE_CODE_DISABLE_ARTIFACT")) {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLAUDE_CODE_ARTIFACT"))) {

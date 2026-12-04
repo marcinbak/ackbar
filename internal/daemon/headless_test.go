@@ -189,6 +189,65 @@ func TestBuildWorkerEnvAndResolveAccountEnv_ClaudeArtifactAndScrub(t *testing.T)
 				t.Fatalf("reg=%v: mergeWorkerExtraEnv ignored CLAUDE_CODE_DISABLE_ARTIFACT=1: %v", r != nil, vals)
 			}
 		}
+
+		// Host CLAUDE_CODE_ARTIFACT=1 must be stripped when account explicitly sets CLAUDE_CODE_DISABLE_ARTIFACT=1.
+		t.Setenv("CLAUDE_CODE_ARTIFACT", "1")
+		unsetTestEnv(t, "CLAUDE_CODE_DISABLE_ARTIFACT")
+		for _, r := range []*agent.Registry{reg, nil} {
+			envHostArtAccDis := buildWorkerEnvWithRegistry(r, &Session{ID: "s-host-art-acc-dis", Agent: "claude-code", AccountID: accDisable.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(envHostArtAccDis, "CLAUDE_CODE_ARTIFACT"); len(vals) != 0 {
+				t.Fatalf("reg=%v: expected host CLAUDE_CODE_ARTIFACT=1 stripped by account CLAUDE_CODE_DISABLE_ARTIFACT=1, got %v", r != nil, vals)
+			}
+			if vals := envValuesForKey(envHostArtAccDis, "CLAUDE_CODE_DISABLE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: expected CLAUDE_CODE_DISABLE_ARTIFACT=[1], got %v", r != nil, vals)
+			}
+		}
+
+		// Conversely, host CLAUDE_CODE_DISABLE_ARTIFACT=1 must be stripped when account explicitly sets CLAUDE_CODE_ARTIFACT=1.
+		accEnable := &AgentAccount{
+			ID:        "claude-code:enabled",
+			Agent:     "claude-code",
+			Name:      "enabled",
+			ConfigDir: filepath.Join(home, ".claude-enabled"),
+			Env:       map[string]string{"CLAUDE_CODE_ARTIFACT": "1"},
+		}
+		if err := db.SaveAccount(accEnable); err != nil {
+			t.Fatalf("SaveAccount enabled: %v", err)
+		}
+		unsetTestEnv(t, "CLAUDE_CODE_ARTIFACT")
+		t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+		for _, r := range []*agent.Registry{reg, nil} {
+			envHostDisAccEn := buildWorkerEnvWithRegistry(r, &Session{ID: "s-host-dis-acc-en", Agent: "claude-code", AccountID: accEnable.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(envHostDisAccEn, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: expected CLAUDE_CODE_ARTIFACT=[1] to override host disable, got %v", r != nil, vals)
+			}
+			if vals := envValuesForKey(envHostDisAccEn, "CLAUDE_CODE_DISABLE_ARTIFACT"); len(vals) != 0 {
+				t.Fatalf("reg=%v: expected host CLAUDE_CODE_DISABLE_ARTIFACT=1 stripped by account CLAUDE_CODE_ARTIFACT=1, got %v", r != nil, vals)
+			}
+		}
+	})
+
+	t.Run("applyClaudeArtifactDefault tracks last-wins order across conflicting entries", func(t *testing.T) {
+		gotDisWins := applyClaudeArtifactDefault([]string{"CLAUDE_CODE_ARTIFACT=1", "CLAUDE_CODE_DISABLE_ARTIFACT=1"})
+		if vals := envValuesForKey(gotDisWins, "CLAUDE_CODE_ARTIFACT"); len(vals) != 0 {
+			t.Fatalf("expected earlier CLAUDE_CODE_ARTIFACT stripped when later CLAUDE_CODE_DISABLE_ARTIFACT=1, got %v", gotDisWins)
+		}
+		if vals := envValuesForKey(gotDisWins, "CLAUDE_CODE_DISABLE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+			t.Fatalf("expected CLAUDE_CODE_DISABLE_ARTIFACT=[1], got %v", vals)
+		}
+
+		gotArtWins := applyClaudeArtifactDefault([]string{"CLAUDE_CODE_DISABLE_ARTIFACT=1", "CLAUDE_CODE_ARTIFACT=1"})
+		if vals := envValuesForKey(gotArtWins, "CLAUDE_CODE_DISABLE_ARTIFACT"); len(vals) != 0 {
+			t.Fatalf("expected earlier CLAUDE_CODE_DISABLE_ARTIFACT stripped when later CLAUDE_CODE_ARTIFACT=1, got %v", gotArtWins)
+		}
+		if vals := envValuesForKey(gotArtWins, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+			t.Fatalf("expected CLAUDE_CODE_ARTIFACT=[1], got %v", vals)
+		}
+
+		gotReenable := applyClaudeArtifactDefault([]string{"CLAUDE_CODE_DISABLE_ARTIFACT=1", "CLAUDE_CODE_DISABLE_ARTIFACT=0"})
+		if vals := envValuesForKey(gotReenable, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+			t.Fatalf("expected CLAUDE_CODE_ARTIFACT=[1] after CLAUDE_CODE_DISABLE_ARTIFACT=0, got %v", gotReenable)
+		}
 	})
 
 	t.Run("resolveAccountEnv injects default and respects overrides and process env", func(t *testing.T) {
@@ -211,7 +270,45 @@ func TestBuildWorkerEnvAndResolveAccountEnv_ClaudeArtifactAndScrub(t *testing.T)
 			t.Fatalf("resolveAccountEnv disabled unexpectedly set CLAUDE_CODE_ARTIFACT: %+v", envDisable)
 		}
 
+		// Non-truthy CLAUDE_CODE_DISABLE_ARTIFACT=0 and whitespace CLAUDE_CODE_ARTIFACT="" still enable artifacts.
+		accDisableZero := &AgentAccount{
+			ID:        "claude-code:diszero",
+			Agent:     "claude-code",
+			Name:      "diszero",
+			ConfigDir: filepath.Join(home, ".claude-diszero"),
+			Env:       map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "0", "CLAUDE_CODE_ARTIFACT": "  "},
+		}
+		if err := db.SaveAccount(accDisableZero); err != nil {
+			t.Fatalf("SaveAccount diszero: %v", err)
+		}
+		_, envDisZero := srv.resolveAccountEnv("claude-code", accDisableZero.ID, home, false)
+		if envDisZero["CLAUDE_CODE_ARTIFACT"] != "1" {
+			t.Fatalf("resolveAccountEnv with CLAUDE_CODE_DISABLE_ARTIFACT=0 and blank artifact = %q, want 1", envDisZero["CLAUDE_CODE_ARTIFACT"])
+		}
+
+		// Explicit account CLAUDE_CODE_ARTIFACT=1 overrides process CLAUDE_CODE_DISABLE_ARTIFACT=1.
 		t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+		_, envAccEnable := srv.resolveAccountEnv("claude-code", "claude-code:enabled", home, false)
+		if envAccEnable["CLAUDE_CODE_ARTIFACT"] != "1" {
+			t.Fatalf("resolveAccountEnv explicit account CLAUDE_CODE_ARTIFACT=1 = %q, want 1", envAccEnable["CLAUDE_CODE_ARTIFACT"])
+		}
+
+		// Empty CLAUDE_CODE_ARTIFACT placeholder is removed when process CLAUDE_CODE_DISABLE_ARTIFACT=1.
+		accBlank := &AgentAccount{
+			ID:        "claude-code:blank",
+			Agent:     "claude-code",
+			Name:      "blank",
+			ConfigDir: filepath.Join(home, ".claude-blank"),
+			Env:       map[string]string{"CLAUDE_CODE_ARTIFACT": ""},
+		}
+		if err := db.SaveAccount(accBlank); err != nil {
+			t.Fatalf("SaveAccount blank: %v", err)
+		}
+		_, envBlankDisabled := srv.resolveAccountEnv("claude-code", accBlank.ID, home, false)
+		if _, exists := envBlankDisabled["CLAUDE_CODE_ARTIFACT"]; exists {
+			t.Fatalf("resolveAccountEnv blank artifact under process disable should delete key, got %+v", envBlankDisabled)
+		}
+
 		_, envProcDisable := srv.resolveAccountEnv("claude-code", "", home, false)
 		if _, exists := envProcDisable["CLAUDE_CODE_ARTIFACT"]; exists {
 			t.Fatalf("resolveAccountEnv process disable unexpectedly set CLAUDE_CODE_ARTIFACT: %+v", envProcDisable)
