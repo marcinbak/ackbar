@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,8 +13,9 @@ import (
 )
 
 const (
-	maxTranscriptScanBytes = 16 * 1024 * 1024
-	maxTranscriptLineBytes = 64 * 1024
+	maxTranscriptScanBytes  = 16 * 1024 * 1024
+	maxTranscriptLineBytes  = 512 * 1024
+	maxTranscriptStatChecks = 256
 )
 
 func dedupePaths(paths []string) []string {
@@ -97,7 +100,13 @@ func extractBrainRelPath(p string) string {
 	if !IsUUID(idSeg) {
 		return ""
 	}
-	rel := filepath.Clean(filepath.FromSlash(rest[sepIdx+1:]))
+	relRaw := rest[sepIdx+1:]
+	if strings.Contains(relRaw, "%") {
+		if unescaped, err := url.PathUnescape(relRaw); err == nil {
+			relRaw = unescaped
+		}
+	}
+	rel := filepath.Clean(filepath.FromSlash(relRaw))
 	if !isSafeRelPath(rel) {
 		return ""
 	}
@@ -304,15 +313,31 @@ func scanTranscriptForRelPath(transcriptPath, rel, homeDir string, sess *Session
 	}
 
 	suffix := "/" + filepath.ToSlash(rel)
-	reader := bufio.NewReaderSize(f, maxTranscriptLineBytes)
+	// Bound total bytes read and use ReadSlice so oversized base64 lines never allocate unbounded memory.
+	reader := bufio.NewReaderSize(io.LimitReader(f, maxTranscriptScanBytes), maxTranscriptLineBytes)
 	if seeked {
-		_, _ = reader.ReadBytes('\n')
+		for {
+			_, err := reader.ReadSlice('\n')
+			if !errors.Is(err, bufio.ErrBufferFull) {
+				break
+			}
+		}
 	}
 	var lastValid string
+	checked := make(map[string]bool)
 
 	for {
-		lineBytes, rerr := reader.ReadBytes('\n')
-		if len(lineBytes) > 0 && len(lineBytes) <= maxTranscriptLineBytes {
+		lineBytes, rerr := reader.ReadSlice('\n')
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			for errors.Is(rerr, bufio.ErrBufferFull) {
+				_, rerr = reader.ReadSlice('\n')
+			}
+			if rerr != nil {
+				break
+			}
+			continue
+		}
+		if len(lineBytes) > 0 {
 			line := string(lineBytes)
 			if strings.Contains(line, suffix) {
 				searchFrom := 0
@@ -348,11 +373,23 @@ func scanTranscriptForRelPath(transcriptPath, rel, homeDir string, sess *Session
 						continue
 					}
 					cand = filepath.Clean(cand)
+					if valid, seen := checked[cand]; seen {
+						if valid {
+							lastValid = cand
+						}
+						continue
+					}
+					if len(checked) >= maxTranscriptStatChecks {
+						continue
+					}
+					valid := false
 					if fi, serr := os.Stat(cand); serr == nil && !fi.IsDir() {
 						if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
+							valid = true
 							lastValid = cand
 						}
 					}
+					checked[cand] = valid
 				}
 			}
 		}

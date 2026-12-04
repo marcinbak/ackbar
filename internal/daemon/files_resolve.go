@@ -202,7 +202,7 @@ func (s *Server) applyEffectiveCwd(sess *Session, cwdParam, targetHost string) (
 	if cwdParam == "" {
 		return sess, origCwd, nil
 	}
-	resolvedCwd, err := s.resolveFilePath(sess, cwdParam)
+	resolvedCwd, err := s.resolveCwdPath(sess, cwdParam)
 	if err != nil {
 		return nil, "", err
 	}
@@ -218,6 +218,37 @@ func (s *Server) applyEffectiveCwd(sess *Session, cwdParam, targetHost string) (
 		}
 	}
 	return effective, origCwd, nil
+}
+
+// resolveCwdPath validates a directory override without running file-only artifact/transcript fallbacks.
+func (s *Server) resolveCwdPath(sess *Session, cwdParam string) (string, error) {
+	reqPath := stripFileScheme(strings.TrimSpace(cwdParam))
+	if reqPath == "" {
+		return "", fmt.Errorf("empty file path")
+	}
+	homeDir, _ := os.UserHomeDir()
+	if reqPath == "~" || strings.HasPrefix(reqPath, "~/") {
+		if homeDir == "" {
+			return "", fmt.Errorf("user home directory not found")
+		}
+		reqPath = filepath.Join(homeDir, strings.TrimPrefix(reqPath, "~"))
+	}
+	var targetPath string
+	if filepath.IsAbs(reqPath) {
+		targetPath = filepath.Clean(reqPath)
+	} else if sess != nil && sess.Cwd != "" {
+		targetPath = filepath.Clean(filepath.Join(sess.Cwd, reqPath))
+	} else {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve relative path without session working directory")
+		}
+		targetPath = filepath.Clean(filepath.Join(wd, reqPath))
+	}
+	if err := validatePermittedFilePath(targetPath, sess, "", homeDir); err != nil {
+		return "", err
+	}
+	return targetPath, nil
 }
 
 func tryWorktreeRootFallbacks(p string) []string {
@@ -468,6 +499,10 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 					}
 					lvl1 := filepath.Join(wtBase, entry.Name())
 					probeWorktreeDir(lvl1)
+					// Skip descending into an existing git worktree root so repo subdirs cannot shadow worktree files.
+					if _, gitErr := os.Stat(filepath.Join(lvl1, ".git")); gitErr == nil {
+						continue
+					}
 					if subEntries, serr := os.ReadDir(lvl1); serr == nil {
 						for _, sub := range subEntries {
 							if !sub.IsDir() || strings.HasPrefix(sub.Name(), ".") {
@@ -483,19 +518,22 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 			return bestMatch, nil
 		}
 
-		// Claude plans & dev-workflow-runs artifacts
+		// Agent-scoped artifact lookup: Antigravity brain first for antigravity sessions, then session transcript, then Claude run/plan dirs.
+		if sess != nil && sess.Agent == "antigravity" {
+			if agyCand := findAntigravityArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
+				return agyCand, nil
+			}
+		}
+		if txCand := findPathInSessionTranscript(rel, homeDir, accCfgDir, sess, origCwd); txCand != "" {
+			return txCand, nil
+		}
 		if claudeCand := findClaudeArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); claudeCand != "" {
 			return claudeCand, nil
 		}
-
-		// Antigravity brain, scratch, and subagent directories
-		if agyCand := findAntigravityArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
-			return agyCand, nil
-		}
-
-		// Session transcript path lookup (last-resort fallback for files written outside CWD, e.g. /tmp or run dirs)
-		if txCand := findPathInSessionTranscript(rel, homeDir, accCfgDir, sess, origCwd); txCand != "" {
-			return txCand, nil
+		if sess == nil || sess.Agent != "antigravity" {
+			if agyCand := findAntigravityArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
+				return agyCand, nil
+			}
 		}
 	}
 

@@ -3943,6 +3943,14 @@ async function openChatFileInApp(filePath, session, app = 'default') {
       showUploadToast(`Failed to open ${filename}: ${errText}`, 'error');
     } else {
       const data = await res.json().catch(() => ({}));
+      if (app === 'vscode' && data.uri && typeof document !== 'undefined' && document.body) {
+        const a = document.createElement('a');
+        a.href = data.uri;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
       const appLabel = app === 'vscode' ? 'VS Code' : (app === 'preview' ? 'Preview' : (data.remote ? 'macOS App (staged from remote)' : 'App'));
       showUploadToast(`Opened ${filename} in ${appLabel}`, 'success');
     }

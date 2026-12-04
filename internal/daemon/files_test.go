@@ -1767,4 +1767,63 @@ func TestResolveFilePath_HeadlessSessionGeneratedFiles(t *testing.T) {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
+
+	t.Run("review_regressions_cwd_order_worktree_git_and_percent_brain", func(t *testing.T) {
+		// n1: applyEffectiveCwd keeps directory cwd even if transcript mentions a file with same basename.
+		docsDir := filepath.Join(repoDir, "docs")
+		eff, _, err := server.applyEffectiveCwd(claudeSess, docsDir, "local")
+		if err != nil {
+			t.Fatalf("applyEffectiveCwd failed: %v", err)
+		}
+		if eff.Cwd != docsDir {
+			t.Fatalf("expected effective cwd %q, got %q", docsDir, eff.Cwd)
+		}
+
+		// n5: depth-1 worktree with .git is not descended into as a depth-2 worktree.
+		wt1 := filepath.Join(repoDir, ".worktrees", "wt1")
+		wt1Sub := filepath.Join(wt1, "sub")
+		wt2 := filepath.Join(repoDir, ".worktrees", "wt2")
+		if err := os.MkdirAll(wt1Sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wt2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt1, ".git"), []byte("gitdir: /tmp/x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wt2Target := filepath.Join(wt2, "unique-wt-target.txt")
+		wt1Shadow := filepath.Join(wt1Sub, "unique-wt-target.txt")
+		if err := os.WriteFile(wt2Target, []byte("wt2"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wt1Shadow, []byte("shadow"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		newer := time.Now().Add(2 * time.Minute)
+		_ = os.Chtimes(wt1Shadow, newer, newer)
+		gotWT, err := server.resolveFilePath(claudeSess, "unique-wt-target.txt")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if gotWT != wt2Target {
+			t.Fatalf("expected %q, got shadowed %q", wt2Target, gotWT)
+		}
+
+		// n6: percent-encoded absolute Antigravity brain path resolves in alternate brain dir.
+		agyNative := "7044b545-1cb1-4d3c-bcc1-2ca62079035b"
+		agySess := &Session{ID: "antigravity:local:" + agyNative, Agent: "antigravity", Host: "local", NativeID: agyNative, Cwd: repoDir}
+		spacedShot := filepath.Join(fakeHome, ".gemini-profiles", "work", "antigravity-cli", "brain", agyNative, "n9-live-preview", "My Shot.png")
+		if err := os.WriteFile(spacedShot, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		encodedAbs := fmt.Sprintf("file://%s/.gemini/antigravity/brain/%s/My%%20Shot.png", fakeHome, agyNative)
+		gotSpaced, err := server.resolveFilePath(agySess, encodedAbs)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if gotSpaced != spacedShot {
+			t.Fatalf("expected %q, got %q", spacedShot, gotSpaced)
+		}
+	})
 }
