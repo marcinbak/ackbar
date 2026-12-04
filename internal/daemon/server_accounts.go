@@ -140,6 +140,16 @@ func (s *Server) resolveAccountEnv(agent, accountID, home string, fallbackToDefa
 			}
 		}
 	}
+	if isClaudeAgentName(agent) {
+		if envVars == nil {
+			envVars = make(map[string]string)
+		}
+		if _, hasArtifact := envVars["CLAUDE_CODE_ARTIFACT"]; !hasArtifact {
+			if _, hasDisable := envVars["CLAUDE_CODE_DISABLE_ARTIFACT"]; !hasDisable && !isClaudeArtifactDisabledInProcessEnv() {
+				envVars["CLAUDE_CODE_ARTIFACT"] = "1"
+			}
+		}
+	}
 	return resolvedID, envVars
 }
 

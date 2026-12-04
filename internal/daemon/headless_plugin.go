@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -84,9 +85,7 @@ func (h *HeadlessRunner) runOneShotPluginTurn(sess *Session, prompt string, hd a
 	}
 
 	cleanEnv := buildWorkerEnvWithRegistry(reg, sess, h.db, home)
-	if len(spec.Env) > 0 {
-		cleanEnv = append(cleanEnv, spec.Env...)
-	}
+	cleanEnv = mergeWorkerExtraEnv(cleanEnv, spec.Env)
 
 	turnStart := time.Now().UTC()
 	turnID := fmt.Sprintf("turn_%d_%s", turnStart.UnixNano(), generateUUID()[:8])
@@ -396,10 +395,10 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 		return env
 	}
 	if sess.ID != "" {
-		env = append(env, "ACKBAR_SESSION_ID="+sess.ID)
+		env = upsertEnv(env, "ACKBAR_SESSION_ID", sess.ID)
 	}
 	if sess.IsSupervisor {
-		env = append(env, "ACKBAR_IS_SUPERVISOR=1")
+		env = upsertEnv(env, "ACKBAR_IS_SUPERVISOR", "1")
 	}
 	if sess.AccountID != "" && db != nil {
 		acc, _ := db.GetAccount(sess.AccountID)
@@ -408,10 +407,16 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 		}
 		if acc != nil {
 			if ac, ok := reg.AsAccounts(sess.Agent); ok {
-				for k, v := range ac.AccountEnvVars(home, acc) {
+				accEnv := ac.AccountEnvVars(home, acc)
+				keys := make([]string, 0, len(accEnv))
+				for k := range accEnv {
 					if k != "ACKBAR_ACCOUNT" {
-						env = append(env, fmt.Sprintf("%s=%s", k, v))
+						keys = append(keys, k)
 					}
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					env = upsertEnv(env, k, accEnv[k])
 				}
 			} else {
 				cfgDir := acc.ConfigDir
@@ -420,14 +425,22 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 						cfgDir = filepath.Join(home, cfgDir[2:])
 					}
 					if sess.Agent == "claude-code" {
-						env = append(env, "CLAUDE_CONFIG_DIR="+cfgDir)
+						env = upsertEnv(env, "CLAUDE_CONFIG_DIR", cfgDir)
 					}
 				}
-				for k, v := range acc.Env {
-					env = append(env, fmt.Sprintf("%s=%s", k, v))
+				keys := make([]string, 0, len(acc.Env))
+				for k := range acc.Env {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					env = upsertEnv(env, k, acc.Env[k])
 				}
 			}
 		}
+	}
+	if isClaudeAgentName(sess.Agent) {
+		env = applyClaudeArtifactDefault(env)
 	}
 	return augmentWorkerPluginEnv(env, home)
 }

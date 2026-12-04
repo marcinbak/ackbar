@@ -16,6 +16,7 @@ import (
 
 	"ackbar/internal/agent"
 	"ackbar/internal/agents/antigravity"
+	"ackbar/internal/agents/claude"
 )
 
 func TestStripBilledCredentials(t *testing.T) {
@@ -28,28 +29,201 @@ func TestStripBilledCredentials(t *testing.T) {
 		"GOOGLE_API_KEY=google-api-key-456",
 		"HOME=/Users/dev4u",
 		"CLAUDE_CONFIG_DIR=/Users/dev4u/.claude",
+		"CLAUDE_CODE_OAUTH_TOKEN=oauth_tok",
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"CLAUDE_SESSION_ID=ackbar-mcp-session",
+		"CLAUDECODE=1",
+		"claudecode=1",
+		"CLAUDE_CODE_ENTRYPOINT=sdk-ts",
+		"CLAUDE_CODE_CHILD_SESSION=1",
+		"CLAUDE_CODE_SESSION_ATTENDED=0",
+		"CLAUDE_CODE_SESSION_ID=parent-sess-id",
+		"CLAUDE_PID=12345",
+		"CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS=s1,s2",
 	}
 
 	cleaned := StripBilledCredentials(inputEnv)
 
+	strippedKeys := map[string]bool{
+		"ANTHROPIC_API_KEY":                   true,
+		"ANTHROPIC_AUTH_TOKEN":                true,
+		"GEMINI_API_KEY":                      true,
+		"GOOGLE_API_KEY":                      true,
+		"CLAUDECODE":                          true,
+		"CLAUDE_CODE_ENTRYPOINT":              true,
+		"CLAUDE_CODE_CHILD_SESSION":           true,
+		"CLAUDE_CODE_SESSION_ATTENDED":        true,
+		"CLAUDE_CODE_SESSION_ID":              true,
+		"CLAUDE_PID":                          true,
+		"CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": true,
+	}
 	for _, v := range cleaned {
-		if strings.HasPrefix(v, "ANTHROPIC_API_KEY=") {
-			t.Errorf("Expected ANTHROPIC_API_KEY to be stripped, got %s", v)
-		}
-		if strings.HasPrefix(v, "ANTHROPIC_AUTH_TOKEN=") {
-			t.Errorf("Expected ANTHROPIC_AUTH_TOKEN to be stripped, got %s", v)
-		}
-		if strings.HasPrefix(v, "GEMINI_API_KEY=") {
-			t.Errorf("Expected GEMINI_API_KEY to be stripped, got %s", v)
-		}
-		if strings.HasPrefix(v, "GOOGLE_API_KEY=") {
-			t.Errorf("Expected GOOGLE_API_KEY to be stripped, got %s", v)
+		k, _, _ := strings.Cut(v, "=")
+		if strippedKeys[strings.ToUpper(k)] {
+			t.Errorf("Expected %s to be stripped, got %s", k, v)
 		}
 	}
 
-	if len(cleaned) != 4 {
-		t.Errorf("Expected 4 env vars remaining, got %d: %v", len(cleaned), cleaned)
+	wantRemaining := []string{
+		"PATH=/usr/bin:/bin",
+		"USER=dev4u",
+		"HOME=/Users/dev4u",
+		"CLAUDE_CONFIG_DIR=/Users/dev4u/.claude",
+		"CLAUDE_CODE_OAUTH_TOKEN=oauth_tok",
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"CLAUDE_SESSION_ID=ackbar-mcp-session",
 	}
+	if !slices.Equal(cleaned, wantRemaining) {
+		t.Errorf("Expected remaining env %v, got %v", wantRemaining, cleaned)
+	}
+}
+
+func envValuesForKey(env []string, key string) []string {
+	var vals []string
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k == key {
+			vals = append(vals, v)
+		}
+	}
+	return vals
+}
+
+func unsetTestEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+}
+
+func TestBuildWorkerEnvAndResolveAccountEnv_ClaudeArtifactAndScrub(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	unsetTestEnv(t, "CLAUDE_CODE_ARTIFACT", "CLAUDE_CODE_DISABLE_ARTIFACT")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "1")
+	t.Setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "parent-id")
+	t.Setenv("CLAUDE_PID", "9999")
+	t.Setenv("CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "parent-1")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude-host"))
+
+	srv, db := setupTestServer(t)
+	reg := agent.NewRegistry()
+	_ = reg.Register(claude.New())
+	_ = reg.Register(antigravity.New())
+
+	t.Run("claude-code and claude alias inject CLAUDE_CODE_ARTIFACT=1 and scrub markers", func(t *testing.T) {
+		for _, agentName := range []string{"claude-code", "claude"} {
+			for _, r := range []*agent.Registry{reg, nil} {
+				env := buildWorkerEnvWithRegistry(r, &Session{ID: "s1", Agent: agentName, Cwd: home}, db, home)
+				if vals := envValuesForKey(env, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"1"}) {
+					t.Fatalf("agent=%s reg=%v: CLAUDE_CODE_ARTIFACT=%v, want [1]", agentName, r != nil, vals)
+				}
+				for _, stripped := range []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS"} {
+					if vals := envValuesForKey(env, stripped); len(vals) != 0 {
+						t.Fatalf("agent=%s reg=%v: expected %s stripped, got %v", agentName, r != nil, stripped, vals)
+					}
+				}
+				if vals := envValuesForKey(env, "CLAUDE_CONFIG_DIR"); len(vals) != 1 {
+					t.Fatalf("agent=%s reg=%v: expected CLAUDE_CONFIG_DIR preserved, got %v", agentName, r != nil, vals)
+				}
+			}
+		}
+	})
+
+	t.Run("non-claude agents do not receive CLAUDE_CODE_ARTIFACT", func(t *testing.T) {
+		for _, agentName := range []string{"antigravity", "grok"} {
+			env := buildWorkerEnvWithRegistry(reg, &Session{ID: "s-other", Agent: agentName, Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "CLAUDE_CODE_ARTIFACT"); len(vals) != 0 {
+				t.Fatalf("agent=%s: expected no CLAUDE_CODE_ARTIFACT, got %v", agentName, vals)
+			}
+		}
+	})
+
+	t.Run("account overrides preserve explicit opt-outs without duplicate entries", func(t *testing.T) {
+		t.Setenv("CLAUDE_CODE_ARTIFACT", "1")
+		accOptOut := &AgentAccount{
+			ID:        "claude-code:optout",
+			Agent:     "claude-code",
+			Name:      "optout",
+			ConfigDir: filepath.Join(home, ".claude-optout"),
+			Env:       map[string]string{"CLAUDE_CODE_ARTIFACT": "0"},
+		}
+		if err := db.SaveAccount(accOptOut); err != nil {
+			t.Fatalf("SaveAccount optout: %v", err)
+		}
+		accDisable := &AgentAccount{
+			ID:        "claude-code:disabled",
+			Agent:     "claude-code",
+			Name:      "disabled",
+			ConfigDir: filepath.Join(home, ".claude-disabled"),
+			Env:       map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "1"},
+		}
+		if err := db.SaveAccount(accDisable); err != nil {
+			t.Fatalf("SaveAccount disabled: %v", err)
+		}
+
+		for _, r := range []*agent.Registry{reg, nil} {
+			env0 := buildWorkerEnvWithRegistry(r, &Session{ID: "s-optout", Agent: "claude-code", AccountID: accOptOut.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(env0, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"0"}) {
+				t.Fatalf("reg=%v: expected single CLAUDE_CODE_ARTIFACT=[0], got %v", r != nil, vals)
+			}
+			merged0 := mergeWorkerExtraEnv(env0, []string{"CLAUDE_CODE_ARTIFACT=1"})
+			if vals := envValuesForKey(merged0, "CLAUDE_CODE_ARTIFACT"); !slices.Equal(vals, []string{"0"}) {
+				t.Fatalf("reg=%v: mergeWorkerExtraEnv clobbered CLAUDE_CODE_ARTIFACT=0: %v", r != nil, vals)
+			}
+		}
+
+		unsetTestEnv(t, "CLAUDE_CODE_ARTIFACT")
+		for _, r := range []*agent.Registry{reg, nil} {
+			envDis := buildWorkerEnvWithRegistry(r, &Session{ID: "s-dis", Agent: "claude-code", AccountID: accDisable.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(envDis, "CLAUDE_CODE_ARTIFACT"); len(vals) != 0 {
+				t.Fatalf("reg=%v: expected no CLAUDE_CODE_ARTIFACT when CLAUDE_CODE_DISABLE_ARTIFACT=1, got %v", r != nil, vals)
+			}
+			mergedDis := mergeWorkerExtraEnv(envDis, []string{"CLAUDE_CODE_ARTIFACT=1"})
+			if vals := envValuesForKey(mergedDis, "CLAUDE_CODE_ARTIFACT"); len(vals) != 0 {
+				t.Fatalf("reg=%v: mergeWorkerExtraEnv ignored CLAUDE_CODE_DISABLE_ARTIFACT=1: %v", r != nil, vals)
+			}
+		}
+	})
+
+	t.Run("resolveAccountEnv injects default and respects overrides and process env", func(t *testing.T) {
+		unsetTestEnv(t, "CLAUDE_CODE_ARTIFACT", "CLAUDE_CODE_DISABLE_ARTIFACT")
+
+		_, envDefault := srv.resolveAccountEnv("claude-code", "", home, false)
+		if envDefault["CLAUDE_CODE_ARTIFACT"] != "1" {
+			t.Fatalf("resolveAccountEnv default CLAUDE_CODE_ARTIFACT = %q, want 1", envDefault["CLAUDE_CODE_ARTIFACT"])
+		}
+		_, envAlias := srv.resolveAccountEnv("claude", "", home, false)
+		if envAlias["CLAUDE_CODE_ARTIFACT"] != "1" {
+			t.Fatalf("resolveAccountEnv alias CLAUDE_CODE_ARTIFACT = %q, want 1", envAlias["CLAUDE_CODE_ARTIFACT"])
+		}
+		_, envOptOut := srv.resolveAccountEnv("claude-code", "claude-code:optout", home, false)
+		if envOptOut["CLAUDE_CODE_ARTIFACT"] != "0" {
+			t.Fatalf("resolveAccountEnv optout CLAUDE_CODE_ARTIFACT = %q, want 0", envOptOut["CLAUDE_CODE_ARTIFACT"])
+		}
+		_, envDisable := srv.resolveAccountEnv("claude-code", "claude-code:disabled", home, false)
+		if _, exists := envDisable["CLAUDE_CODE_ARTIFACT"]; exists {
+			t.Fatalf("resolveAccountEnv disabled unexpectedly set CLAUDE_CODE_ARTIFACT: %+v", envDisable)
+		}
+
+		t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+		_, envProcDisable := srv.resolveAccountEnv("claude-code", "", home, false)
+		if _, exists := envProcDisable["CLAUDE_CODE_ARTIFACT"]; exists {
+			t.Fatalf("resolveAccountEnv process disable unexpectedly set CLAUDE_CODE_ARTIFACT: %+v", envProcDisable)
+		}
+
+		unsetTestEnv(t, "CLAUDE_CODE_DISABLE_ARTIFACT")
+		t.Setenv("CLAUDE_CODE_ARTIFACT", "0")
+		_, envProcZero := srv.resolveAccountEnv("claude-code", "", home, false)
+		if _, exists := envProcZero["CLAUDE_CODE_ARTIFACT"]; exists {
+			t.Fatalf("resolveAccountEnv process CLAUDE_CODE_ARTIFACT=0 unexpectedly set 1: %+v", envProcZero)
+		}
+	})
 }
 
 func TestHeadlessRunner_SubscribeAndEmit(t *testing.T) {

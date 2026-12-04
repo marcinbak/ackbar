@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -34,9 +35,14 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 			baseCmd = "claude"
 		}
 	}
-	env := make(map[string]string, len(in.Env)+1)
+	env := make(map[string]string, len(in.Env)+2)
 	for k, v := range in.Env {
 		env[k] = v
+	}
+	if _, hasArtifact := env["CLAUDE_CODE_ARTIFACT"]; !hasArtifact {
+		if _, hasDisable := env["CLAUDE_CODE_DISABLE_ARTIFACT"]; !hasDisable && !isArtifactDisabledByProcessEnv() {
+			env["CLAUDE_CODE_ARTIFACT"] = "1"
+		}
 	}
 	cmdLine := baseCmd
 	promptInCmd := false
@@ -55,6 +61,18 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 		Env:             env,
 		PromptInCommand: promptInCmd,
 	}, nil
+}
+
+func isArtifactDisabledByProcessEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLAUDE_CODE_DISABLE_ARTIFACT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLAUDE_CODE_ARTIFACT"))) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	return false
 }
 
 func (*Plugin) ResetCommand() string { return "/clear" }
