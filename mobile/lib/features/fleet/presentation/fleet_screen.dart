@@ -6,6 +6,7 @@ import '../../../core/providers/fleet_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/ackbar_app_bar.dart';
+import '../../../core/widgets/workspace_dropdown.dart';
 import 'fleet_tree_pane.dart';
 import 'new_session_sheet.dart';
 import 'tablet_fleet_workspace.dart';
@@ -57,6 +58,7 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
       backgroundColor: AppColors.background,
       appBar: AckbarAppBar(
         title: 'FLEET CONTROL',
+        titleTrailing: const WorkspaceDropdown(),
         actions: [
           IconButton(
             key: const Key('fleet_toggle_show_done'),

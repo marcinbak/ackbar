@@ -254,6 +254,9 @@ class WorkTask {
   final String groupName;
   final String projectName;
   final String subprojectName;
+  final String workspaceId;
+  final String projectId;
+  final String subprojectId;
   final String status;
   final String substatus;
   final String notes;
@@ -280,6 +283,9 @@ class WorkTask {
     this.groupName = '',
     this.projectName = '',
     this.subprojectName = '',
+    this.workspaceId = '',
+    this.projectId = '',
+    this.subprojectId = '',
     this.status = 'NEW',
     this.substatus = '',
     this.notes = '',
@@ -342,6 +348,9 @@ class WorkTask {
       groupName: json['group_name']?.toString() ?? '',
       projectName: json['project_name']?.toString() ?? '',
       subprojectName: json['subproject_name']?.toString() ?? '',
+      workspaceId: json['workspace_id']?.toString() ?? '',
+      projectId: json['project_id']?.toString() ?? '',
+      subprojectId: json['subproject_id']?.toString() ?? '',
       status: json['status']?.toString() ?? 'NEW',
       substatus: json['substatus']?.toString() ?? '',
       notes: json['notes']?.toString() ?? '',

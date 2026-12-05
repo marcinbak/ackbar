@@ -339,6 +339,9 @@ class Session {
   final int pid;
   final bool archived;
   final String nodePath;
+  final String workspaceId;
+  final String projectId;
+  final String subprojectId;
   final String name;
   final String entrypoint;
   final String kind;
@@ -385,6 +388,9 @@ class Session {
     this.pid = 0,
     this.archived = false,
     this.nodePath = '',
+    this.workspaceId = '',
+    this.projectId = '',
+    this.subprojectId = '',
     this.name = '',
     this.entrypoint = '',
     this.kind = '',
@@ -575,6 +581,9 @@ class Session {
           : int.tryParse(json['pid']?.toString() ?? '') ?? 0,
       archived: json['archived'] == true || json['archived'] == 1,
       nodePath: json['node_path']?.toString() ?? '',
+      workspaceId: json['workspace_id']?.toString() ?? '',
+      projectId: json['project_id']?.toString() ?? '',
+      subprojectId: json['subproject_id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       entrypoint: json['entrypoint']?.toString() ?? '',
       kind: json['kind']?.toString() ?? '',
@@ -630,6 +639,9 @@ class Session {
       'pid': pid,
       'archived': archived,
       'node_path': nodePath,
+      if (workspaceId.isNotEmpty) 'workspace_id': workspaceId,
+      if (projectId.isNotEmpty) 'project_id': projectId,
+      if (subprojectId.isNotEmpty) 'subproject_id': subprojectId,
       'name': name,
       'entrypoint': entrypoint,
       'kind': kind,
@@ -680,6 +692,9 @@ class Session {
     int? pid,
     bool? archived,
     String? nodePath,
+    String? workspaceId,
+    String? projectId,
+    String? subprojectId,
     String? name,
     String? entrypoint,
     String? kind,
@@ -726,6 +741,9 @@ class Session {
       pid: pid ?? this.pid,
       archived: archived ?? this.archived,
       nodePath: nodePath ?? this.nodePath,
+      workspaceId: workspaceId ?? this.workspaceId,
+      projectId: projectId ?? this.projectId,
+      subprojectId: subprojectId ?? this.subprojectId,
       name: name ?? this.name,
       entrypoint: entrypoint ?? this.entrypoint,
       kind: kind ?? this.kind,

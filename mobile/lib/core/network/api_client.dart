@@ -7,6 +7,7 @@ import '../models/subagent.dart';
 import '../models/transcript.dart';
 import '../models/tree_node.dart';
 import '../models/work_task.dart';
+import '../models/workspace.dart';
 import '../models/note.dart';
 
 class ApiHttpException implements Exception {
@@ -560,6 +561,34 @@ class ApiClient {
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<List<Workspace>> getWorkspaces(
+    String hostUrl, {
+    String? authToken,
+    bool includeTree = true,
+  }) async {
+    final clean = _cleanUrl(hostUrl);
+    final uri = Uri.parse('$clean/v1/workspaces').replace(
+      queryParameters: {'include_tree': includeTree ? 'true' : 'false'},
+    );
+    try {
+      final response = await _client
+          .get(uri, headers: _headers(authToken))
+          .timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is List) {
+          return decoded
+              .whereType<Map<String, dynamic>>()
+              .map(Workspace.fromJson)
+              .toList();
+        }
+      }
+      return const [];
+    } catch (_) {
+      return const [];
     }
   }
 
