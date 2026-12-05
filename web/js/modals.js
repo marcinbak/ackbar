@@ -36,7 +36,8 @@ import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
 import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
-import { getActiveWorkspace, resolveWorkspaceSpawnDefaultsUI, saveStoredWorkspaceId } from './workspaces.js';
+import { getActiveWorkspace, resolveWorkspaceSpawnDefaultsUI, saveStoredWorkspaceId, notifyWorkspaceSelectorRender } from './workspaces.js';
+import { syncWorkBoardToActiveWorkspace } from './tasks.js';
 
 
 function showSettingsModal() {
@@ -429,19 +430,26 @@ function showSettingsModal() {
         });
     };
 
-    if (activeWs) {
-      wsNameEl.value = activeWs.name || '';
-      wsAgentEl.value = activeWs.default_agent || '';
-      const mappedAcc = (activeWs.agent_accounts && activeWs.default_agent)
-        ? activeWs.agent_accounts[activeWs.default_agent] || ''
-        : '';
-      populateWsAccountOptions(wsAgentEl.value, mappedAcc);
-    } else {
-      wsNameEl.disabled = true;
-      wsAgentEl.disabled = true;
-      wsAccEl.disabled = true;
-      if (btnSaveWs) btnSaveWs.disabled = true;
-    }
+    const syncWorkspaceForm = (ws) => {
+      if (ws) {
+        wsNameEl.disabled = false;
+        wsAgentEl.disabled = false;
+        wsAccEl.disabled = false;
+        if (btnSaveWs) btnSaveWs.disabled = false;
+        wsNameEl.value = ws.name || '';
+        wsAgentEl.value = ws.default_agent || '';
+        const mappedAcc = (ws.agent_accounts && ws.default_agent)
+          ? ws.agent_accounts[ws.default_agent] || ''
+          : '';
+        populateWsAccountOptions(wsAgentEl.value, mappedAcc);
+      } else {
+        wsNameEl.disabled = true;
+        wsAgentEl.disabled = true;
+        wsAccEl.disabled = true;
+        if (btnSaveWs) btnSaveWs.disabled = true;
+      }
+    };
+    syncWorkspaceForm(activeWs);
 
     wsAgentEl.addEventListener('change', () => {
       const curWs = getActiveWorkspace(state);
@@ -469,8 +477,9 @@ function showSettingsModal() {
             agent_accounts: nextAccounts,
           });
           await fetchWorkspaces();
-          if (typeof window.__renderWorkspaceSelector === 'function') window.__renderWorkspaceSelector();
+          notifyWorkspaceSelectorRender();
           renderTree();
+          syncWorkBoardToActiveWorkspace();
           if (wsStatusEl) wsStatusEl.textContent = 'Saved';
         } catch (err) {
           if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
@@ -491,8 +500,10 @@ function showSettingsModal() {
           state.activeWorkspaceId = created.id;
           saveStoredWorkspaceId(created.id);
           await fetchWorkspaces();
-          if (typeof window.__renderWorkspaceSelector === 'function') window.__renderWorkspaceSelector();
+          syncWorkspaceForm(getActiveWorkspace(state));
+          notifyWorkspaceSelectorRender();
           renderTree();
+          syncWorkBoardToActiveWorkspace();
           newWsInput.value = '';
           if (wsStatusEl) wsStatusEl.textContent = `Created "${created.name}"`;
         } catch (err) {
@@ -990,8 +1001,11 @@ async function showNewSessionModal(prefillGroup = '') {
       if (selectedGroup && groupPrefs.preferredPath) {
         folderInput.value = groupPrefs.preferredPath;
       }
-      updateAgentOptions(newHost, groupPrefs.preferredAgent).then(() => {
-        updateAccountOptions(newHost, agentSelect ? agentSelect.value : 'claude-code', groupPrefs.preferredAccount);
+      const hostWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
+      updateAgentOptions(newHost, groupPrefs.preferredAgent || hostWsDefaults.agent).then(() => {
+        const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+        const accDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), chosenAgent);
+        updateAccountOptions(newHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
       });
     };
   }
@@ -1125,7 +1139,6 @@ async function showNewSessionModal(prefillGroup = '') {
         }
       }
 
-      // Update agent and account options with group's preferences (falling back to workspace defaults)
       const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
       updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent || wsDefaults.agent).then(() => {
         const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
@@ -1173,9 +1186,11 @@ async function showNewSessionModal(prefillGroup = '') {
     if (folderInput) folderInput.focus();
   }, 50);
 
-  // Initial agent discovery & account options for selected host
-  await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent);
-  await updateAccountOptions(currentSelectedHost, agentSelect ? agentSelect.value : 'claude-code', initialGroupPrefs.preferredAccount);
+  const initWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initialGroupPrefs.preferredAgent || '');
+  await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent || initWsDefaults.agent);
+  const initChosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+  const initAccDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initChosenAgent);
+  await updateAccountOptions(currentSelectedHost, initChosenAgent, initialGroupPrefs.preferredAccount || initAccDefaults.accountId);
   updateEngineOptions(agentSelect ? agentSelect.value : '');
 }
 
@@ -1447,7 +1462,7 @@ function showNewGroupModal(prefillPath = '') {
   const body = `
     <div class="form-group">
       <label>Logical Group Path</label>
-      <input type="text" id="mGroupPath" placeholder="e.g. Modemobile or Modemobile/NGL" value="${prefillPath}" />
+      <input type="text" id="mGroupPath" placeholder="e.g. Modemobile or Modemobile/NGL" value="${escapeHtml(prefillPath)}" />
       <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
         💡 <strong>Top-Level Group:</strong> Enter a single name without slashes (e.g. <code>Modemobile</code>, <code>Work</code>, <code>Personal</code>).<br>
         📁 <strong>Nested Subgroup:</strong> Use forward slashes (e.g. <code>Modemobile/NGL</code>, <code>Modemobile/ngl-android</code>).

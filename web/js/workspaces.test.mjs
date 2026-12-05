@@ -7,7 +7,7 @@ import {
   resolveActiveWorkspace,
   sessionMatchesWorkspace,
   nodePathMatchesWorkspace,
-  stripWorkspacePrefix,
+  rewritePathForWorkspace,
   resolveWorkspaceSpawnDefaultsUI,
 } from './workspaces.js';
 
@@ -49,12 +49,12 @@ test('sessionMatchesWorkspace matches by workspace_id first and falls back to no
   assert.equal(sessionMatchesWorkspace({ node_path: 'Personal/ackbar' }, ws), false);
 });
 
-test('nodePathMatchesWorkspace and stripWorkspacePrefix isolate project and subproject levels', () => {
+test('nodePathMatchesWorkspace and rewritePathForWorkspace preserve paths across renames', () => {
   const ws = { id: 'ws_mode', name: 'Modemobile' };
   assert.equal(nodePathMatchesWorkspace('Modemobile/app/ios', ws), true);
   assert.equal(nodePathMatchesWorkspace('Personal/ackbar', ws), false);
-  assert.equal(stripWorkspacePrefix('Modemobile/app/ios', 'Modemobile'), 'app/ios');
-  assert.equal(stripWorkspacePrefix('Modemobile', 'Modemobile'), '');
+  assert.equal(rewritePathForWorkspace('OldName/app/ios', 'Modemobile'), 'Modemobile/app/ios');
+  assert.equal(rewritePathForWorkspace('OldName', 'Modemobile'), 'Modemobile');
 });
 
 test('resolveWorkspaceSpawnDefaultsUI resolves default_agent and per-agent account profile', () => {

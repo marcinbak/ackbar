@@ -1,5 +1,16 @@
-// Workspace Hierarchy State & Filtering Helpers
 export const ACTIVE_WORKSPACE_STORAGE_KEY = 'ackbar.active_workspace_id';
+
+let workspaceSelectorRenderer = null;
+
+export function registerWorkspaceSelectorRenderer(fn) {
+  workspaceSelectorRenderer = typeof fn === 'function' ? fn : null;
+}
+
+export function notifyWorkspaceSelectorRender() {
+  if (typeof workspaceSelectorRenderer === 'function') {
+    workspaceSelectorRenderer();
+  }
+}
 
 export function loadStoredWorkspaceId(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   if (!storage) return '';
@@ -57,14 +68,12 @@ export function nodePathMatchesWorkspace(nodePath, ws) {
   return top.toLowerCase() === ws.name.toLowerCase();
 }
 
-export function stripWorkspacePrefix(nodePath, wsName) {
+export function rewritePathForWorkspace(nodePath, wsName) {
   const clean = String(nodePath || '').trim().replace(/^\/+|\/+$/g, '');
   if (!clean || !wsName) return clean;
   const parts = clean.split('/');
-  if (parts[0].toLowerCase() === wsName.trim().toLowerCase()) {
-    return parts.slice(1).join('/');
-  }
-  return clean;
+  if (parts.length === 1) return wsName;
+  return [wsName, ...parts.slice(1)].join('/');
 }
 
 export function resolveWorkspaceSpawnDefaultsUI(ws, requestedAgent = '') {

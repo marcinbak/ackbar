@@ -63,7 +63,7 @@ export function getDiscoveredTopGroups() {
   }
   const sorted = Array.from(groupMap.values()).sort((a, b) => a.localeCompare(b));
   // If currentGroupFilter is set to a group that no longer exists, reset to 'all'
-  if (currentGroupFilter !== 'all' && !sorted.some(g => g.toLowerCase() === currentGroupFilter.toLowerCase())) {
+  if (!getActiveWorkspace(state) && currentGroupFilter !== 'all' && !sorted.some(g => g.toLowerCase() === currentGroupFilter.toLowerCase())) {
     currentGroupFilter = 'all';
   }
   return sorted;
@@ -242,9 +242,14 @@ export function renderWorkBoard() {
 
   if (!colNew || !colInProgress || !colReview || !colDone) return;
 
-  // Filter tasks
+  const activeWs = getActiveWorkspace(state);
   const filtered = boardTasks.filter(t => {
-    if (!matchesTaskProjectFilter(t, currentGroupFilter, currentProjectFilter)) {
+    if (activeWs && t.workspace_id) {
+      if (t.workspace_id !== activeWs.id) return false;
+      if (currentProjectFilter !== 'all' && !matchesTaskProjectFilter(t, 'all', currentProjectFilter)) {
+        return false;
+      }
+    } else if (!matchesTaskProjectFilter(t, currentGroupFilter, currentProjectFilter)) {
       return false;
     }
 
@@ -1290,7 +1295,8 @@ export function showEditTaskModal(task) {
 }
 
 export async function showStandupModal() {
-  const initialGroup = currentGroupFilter !== 'all' ? currentGroupFilter : '';
+  const activeWs = getActiveWorkspace(state);
+  const initialGroup = activeWs ? activeWs.name : (currentGroupFilter !== 'all' ? currentGroupFilter : '');
   let activeDays = 1;
   let activeGroup = initialGroup;
   let currentMarkdown = '';
@@ -1299,12 +1305,13 @@ export async function showStandupModal() {
   let synth = window.speechSynthesis;
   let utterance = null;
 
-  const topGroups = getDiscoveredTopGroups();
-  const groupOptionsHtml = `<option value="" ${!activeGroup ? 'selected' : ''}>All Work</option>` +
-    topGroups.map(g => {
-      const icon = getGroupIcon(g);
-      return `<option value="${escapeHtml(g)}" ${activeGroup.toLowerCase() === g.toLowerCase() ? 'selected' : ''}>${icon} ${escapeHtml(g)}</option>`;
-    }).join('');
+  const groupOptionsHtml = activeWs
+    ? `<option value="${escapeHtml(activeWs.name)}" selected>${getGroupIcon(activeWs.name)} ${escapeHtml(activeWs.name)}</option>`
+    : `<option value="" ${!activeGroup ? 'selected' : ''}>All Work</option>` +
+      getDiscoveredTopGroups().map(g => {
+        const icon = getGroupIcon(g);
+        return `<option value="${escapeHtml(g)}" ${activeGroup.toLowerCase() === g.toLowerCase() ? 'selected' : ''}>${icon} ${escapeHtml(g)}</option>`;
+      }).join('');
 
   const bodyHtml = `
     <div style="display: flex; flex-direction: column; gap: 14px; width: 100%;">

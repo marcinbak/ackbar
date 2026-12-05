@@ -15,6 +15,7 @@ import { updateOpenTabsState, applyTabStripVisibility } from './tabs.js';
 import { showModal, hideModal, showHostSummaryModal, showUpdateModal } from './modals.js';
 import { isFleetUpdateBadgeActive, syncNavbarUpdateBadge, configureFleetUpdateUI, runSingleHostUpdate } from './fleet-update.js';
 import { applyTheme, getStoredThemeId } from './theme.js';
+import { resolveActiveWorkspace, saveStoredWorkspaceId } from './workspaces.js';
 
 // Fetch Providers
 async function fetchProviders() {
@@ -244,9 +245,6 @@ function renderHosts() {
   });
 }
 
-import { resolveActiveWorkspace, saveStoredWorkspaceId } from './workspaces.js';
-
-// Fetch 3-level Workspaces hierarchy
 async function fetchWorkspaces() {
   try {
     const res = await fetch('/v1/workspaces?include_tree=true');
@@ -284,17 +282,6 @@ async function updateWorkspace(id, payload) {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
-  }
-  return res.json();
-}
-
-async function deleteWorkspace(id) {
-  const res = await fetch(`/v1/workspaces/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -1076,7 +1063,6 @@ export {
   fetchWorkspaces,
   createWorkspace,
   updateWorkspace,
-  deleteWorkspace,
   lastReconnectAttempt,
   fetchSessions,
   fetchSettings,

@@ -1,6 +1,6 @@
 // Ackbar GUI Application Main Entrypoint (ES Module)
 import { state, el, saveCollapsedGroups } from './state.js';
-import { getActiveWorkspace, saveStoredWorkspaceId } from './workspaces.js';
+import { getActiveWorkspace, saveStoredWorkspaceId, registerWorkspaceSelectorRenderer } from './workspaces.js';
 import './auth.js';
 import {
   configureMarked,
@@ -114,7 +114,7 @@ function renderWorkspaceSelector() {
   }).join('');
   select.style.display = '';
 }
-window.__renderWorkspaceSelector = renderWorkspaceSelector;
+registerWorkspaceSelectorRenderer(renderWorkspaceSelector);
 
 async function init() {
   setupEventListeners();

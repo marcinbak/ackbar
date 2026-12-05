@@ -18,6 +18,7 @@ import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
 import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetChatComposer, hideInStreamActivity, onSessionUpdated } from './chat.js';
 import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
+import { notifyWorkspaceSelectorRender } from './workspaces.js';
 import { refreshNotes, setNotesOffline } from './notes.js';
 
 let workspacesRefreshTimer = null;
@@ -25,9 +26,7 @@ function triggerWorkspacesRefresh() {
   if (workspacesRefreshTimer) clearTimeout(workspacesRefreshTimer);
   workspacesRefreshTimer = setTimeout(async () => {
     await fetchWorkspaces();
-    if (typeof window.__renderWorkspaceSelector === 'function') {
-      window.__renderWorkspaceSelector();
-    }
+    notifyWorkspaceSelectorRender();
     scheduleRenderTree();
     syncWorkBoardToActiveWorkspace();
   }, 200);
