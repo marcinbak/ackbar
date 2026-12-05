@@ -487,6 +487,83 @@ void main() {
       expect(current.state, equals(SessionState.idle));
       expect(current.activity, equals('Completed on host'));
     });
+
+    test(
+        'respondToSessionWithResult sets SessionState.working for stdio_control dismiss and SessionState.idle for non-control dismissed',
+        () async {
+      var respondBody = '{"status":"dismissed","state":"idle"}';
+      final client = ApiClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/sessions/respond') {
+            return http.Response(respondBody, 200);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(client),
+          sseClientProvider.overrideWithValue(mockSseClient),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final nonCtrlSess = Session(
+        id: 'antigravity:devbox:q-nonctrl',
+        agent: 'antigravity',
+        host: 'devbox',
+        nativeId: 'q-nonctrl',
+        cwd: '/repo',
+        state: SessionState.blocked,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          reason: 'Need input',
+          question: 'Pick?',
+          requestId: 'req_q_nonctrl',
+          options: const ['A', 'B'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+        startedAt: DateTime.utc(2026, 12, 4),
+        lastEventAt: DateTime.utc(2026, 12, 4),
+        managed: true,
+        engineType: 'headless',
+      );
+      final ctrlSess = nonCtrlSess.copyWith(
+        id: 'claude-code:devbox:q-ctrl',
+        agent: 'claude-code',
+        nativeId: 'q-ctrl',
+      );
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      notifier.setSessions([nonCtrlSess, ctrlSess]);
+
+      final resIdle = await notifier.respondToSessionWithResult(
+        sessionId: nonCtrlSess.id,
+        action: 'dismiss',
+        optimistic: false,
+      );
+      expect(resIdle.ok, isTrue);
+      expect(resIdle.isDismissedIdle, isTrue);
+      final afterIdle = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == nonCtrlSess.id);
+      expect(afterIdle.state, equals(SessionState.idle));
+      expect(afterIdle.blocked, isNull);
+
+      respondBody = '{"status":"ok","mode":"stdio_control","state":"working"}';
+      final resWorking = await notifier.respondToSessionWithResult(
+        sessionId: ctrlSess.id,
+        action: 'dismiss',
+        optimistic: true,
+      );
+      expect(resWorking.ok, isTrue);
+      expect(resWorking.isDismissedIdle, isFalse);
+      expect(resWorking.mode, equals('stdio_control'));
+      final afterWorking = container
+          .read(fleetSessionsProvider)
+          .firstWhere((s) => s.id == ctrlSess.id);
+      expect(afterWorking.state, equals(SessionState.working));
+      expect(afterWorking.blocked, isNull);
+    });
   });
 
   group('filteredSessionsProvider & groupedSessionsProvider Tests', () {

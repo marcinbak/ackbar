@@ -378,6 +378,78 @@ void main() {
       expect(actions.last['action'], 'resume');
       expect(actions.last['value'], 'Resume in 1h');
     });
+
+    testWidgets(
+        'headless_question_dismiss_btn is enabled with no option selected, sends dismiss, and disables card on success',
+        (tester) async {
+      final recordedRequests = <Map<String, dynamic>>[];
+      var resolvedCalled = false;
+      final api = ApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/v1/sessions/respond') {
+            recordedRequests.add(jsonDecode(req.body) as Map<String, dynamic>);
+            return http.Response('{"status":"dismissed"}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      final blocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Waiting for answer',
+        since: DateTime.utc(2026, 12, 4),
+        question: 'Provide optional notes',
+        options: const [],
+        requestId: 'req_mobile_dismiss_1',
+      );
+      final sess =
+          _makeBlockedSession(kind: BlockKind.question, blocked: blocked);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: sess,
+                blocked: blocked,
+                onResolved: () => resolvedCalled = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final submitBtnBefore = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('headless_question_submit_btn')),
+      );
+      final dismissBtnBefore = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('headless_question_dismiss_btn')),
+      );
+      expect(submitBtnBefore.onPressed, isNull);
+      expect(dismissBtnBefore.onPressed, isNotNull);
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pumpAndSettle();
+
+      expect(resolvedCalled, isTrue);
+      expect(recordedRequests, hasLength(1));
+      expect(recordedRequests.first['action'], 'dismiss');
+      expect(recordedRequests.first['value'], '');
+      expect(recordedRequests.first['request_id'], 'req_mobile_dismiss_1');
+
+      final submitBtnAfter = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('headless_question_submit_btn')),
+      );
+      final dismissBtnAfter = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('headless_question_dismiss_btn')),
+      );
+      expect(submitBtnAfter.onPressed, isNull);
+      expect(dismissBtnAfter.onPressed, isNull);
+      expect(find.text('Dismissed'), findsOneWidget);
+    });
   });
 
   group('ChatScreen Blocked Question Hydration Tests', () {
@@ -611,6 +683,170 @@ void main() {
       expect(find.byKey(const ValueKey('headless_rate_limit_scheduled_badge')),
           findsOneWidget);
       expect(find.text('Working...'), findsNothing);
+    });
+
+    testWidgets(
+        'dismissing non-control question returns ChatScreen to idle while stdio_control dismiss keeps working state',
+        (tester) async {
+      final responded = <Map<String, dynamic>>[];
+      var respondBody = '{"status":"dismissed","state":"idle"}';
+      final qSession = _makeBlockedSession(
+        kind: BlockKind.question,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          requestId: 'req_chat_dismiss_1',
+          reason: 'Need input',
+          question: 'Pick engine?',
+          options: const ['SQLite', 'Postgres'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+      );
+      Blocked? activeBlocked = qSession.blocked!;
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': qSession.id,
+              'messages': const [],
+              'in_flight_turn': activeBlocked == null
+                  ? null
+                  : {
+                      'turn_id': 'turn-q-dismiss',
+                      'last_seq': 2,
+                      'active': false,
+                      'blocked': activeBlocked!.toJson(),
+                    },
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (req.url.path == '/v1/sessions/respond') {
+          responded.add(jsonDecode(req.body) as Map<String, dynamic>);
+          activeBlocked = null;
+          return http.Response(respondBody, 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final container1 = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
+          sseClientProvider.overrideWithValue(_EmptySSEClient()),
+          hostsListProvider.overrideWith((_) => _FakeHostsNotifier([
+                HostRecord(
+                  name: 'local',
+                  url: 'http://127.0.0.1:7777',
+                  online: true,
+                  createdAt: DateTime.utc(2026, 12, 4),
+                ),
+              ])),
+        ],
+      );
+      addTearDown(container1.dispose);
+      container1.read(fleetSessionsProvider.notifier).setSessions([qSession]);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container1,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ChatScreen(
+              key: const ValueKey('chat_dismiss_idle'),
+              session: qSession,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(responded, hasLength(1));
+      expect(responded.first['action'], 'dismiss');
+      expect(
+          find.byKey(const ValueKey('headless_question_card')), findsNothing);
+      expect(find.text('Working...'), findsNothing);
+      expect(find.byIcon(Icons.stop_circle_rounded), findsNothing);
+      expect(
+        container1
+            .read(fleetSessionsProvider)
+            .firstWhere((s) => s.id == qSession.id)
+            .state,
+        SessionState.idle,
+      );
+
+      // stdio_control dismiss keeps working state and cancel button
+      respondBody = '{"status":"ok","mode":"stdio_control","state":"working"}';
+      final ctrlSession = _makeBlockedSession(
+        kind: BlockKind.question,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          requestId: 'req_chat_dismiss_2',
+          reason: 'Need input',
+          question: 'Pick engine?',
+          options: const ['SQLite', 'Postgres'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+      );
+      activeBlocked = ctrlSession.blocked!;
+      final container2 = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
+          sseClientProvider.overrideWithValue(_EmptySSEClient()),
+          hostsListProvider.overrideWith((_) => _FakeHostsNotifier([
+                HostRecord(
+                  name: 'local',
+                  url: 'http://127.0.0.1:7777',
+                  online: true,
+                  createdAt: DateTime.utc(2026, 12, 4),
+                ),
+              ])),
+        ],
+      );
+      addTearDown(container2.dispose);
+      container2
+          .read(fleetSessionsProvider.notifier)
+          .setSessions([ctrlSession]);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container2,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ChatScreen(
+              key: const ValueKey('chat_dismiss_ctrl'),
+              session: ctrlSession,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(responded, hasLength(2));
+      expect(
+          find.byKey(const ValueKey('headless_question_card')), findsNothing);
+      expect(find.text('Working...'), findsOneWidget);
+      expect(find.byIcon(Icons.stop_circle_rounded), findsOneWidget);
+      expect(
+        container2
+            .read(fleetSessionsProvider)
+            .firstWhere((s) => s.id == ctrlSession.id)
+            .state,
+        SessionState.working,
+      );
     });
   });
 
