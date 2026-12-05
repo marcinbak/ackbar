@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode"
@@ -107,12 +108,48 @@ func unmarshalAgentAccounts(raw string) map[string]string {
 	return m
 }
 
+func validateHierarchyID(id string) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || len([]rune(trimmed)) > 64 {
+		return fmt.Errorf("%w: invalid id", ErrHierarchyInvalid)
+	}
+	if strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") || strings.Contains(trimmed, "..") {
+		return fmt.Errorf("%w: id cannot contain path separators", ErrHierarchyInvalid)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: id cannot contain control characters", ErrHierarchyInvalid)
+		}
+	}
+	return nil
+}
+
+func validateHierarchyMeta(projectDir, gitURL string) error {
+	for _, s := range []string{projectDir, gitURL} {
+		if len([]rune(s)) > 1024 {
+			return fmt.Errorf("%w: metadata exceeds 1024 characters", ErrHierarchyInvalid)
+		}
+		for _, r := range s {
+			if unicode.IsControl(r) {
+				return fmt.Errorf("%w: metadata cannot contain control characters", ErrHierarchyInvalid)
+			}
+		}
+	}
+	if projectDir != "" {
+		for _, seg := range strings.FieldsFunc(projectDir, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return fmt.Errorf("%w: project_dir cannot contain '..' segments", ErrHierarchyInvalid)
+			}
+		}
+	}
+	return nil
+}
+
 func isUniqueConstraintErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed")
+	return strings.Contains(strings.ToLower(err.Error()), "unique constraint")
 }
 
 // migrateWorkspaceHierarchy creates the 3-level relational hierarchy tables, adds FK columns
@@ -188,11 +225,19 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := migrateTreeNodesTx(tx); err != nil {
-		return err
-	}
-	if err := backfillHierarchyIDsTx(tx); err != nil {
-		return err
+	// Gate one-time legacy tree_nodes migration so deleted workspaces are never resurrected on restart.
+	var migrated string
+	_ = tx.QueryRow(`SELECT value FROM settings WHERE key = 'workspace_hierarchy_migrated_v1';`).Scan(&migrated)
+	if migrated != "1" {
+		if err := migrateTreeNodesTx(tx); err != nil {
+			return err
+		}
+		if err := backfillHierarchyIDsTx(tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES ('workspace_hierarchy_migrated_v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1';`); err != nil {
+			return fmt.Errorf("mark workspace migration complete: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -624,6 +669,9 @@ func (d *DB) CreateProject(p *Project) error {
 	if err := ValidateHierarchyName(p.Name); err != nil {
 		return err
 	}
+	if err := validateHierarchyMeta(p.ProjectDir, p.GitURL); err != nil {
+		return err
+	}
 	ws, err := d.GetWorkspace(p.WorkspaceID)
 	if err != nil {
 		return err
@@ -657,6 +705,9 @@ func (d *DB) CreateProject(p *Project) error {
 
 func (d *DB) UpdateProject(p *Project) error {
 	if err := ValidateHierarchyName(p.Name); err != nil {
+		return err
+	}
+	if err := validateHierarchyMeta(p.ProjectDir, p.GitURL); err != nil {
 		return err
 	}
 	p.Name = strings.TrimSpace(p.Name)
@@ -745,6 +796,9 @@ func (d *DB) CreateSubproject(sp *Subproject) error {
 	if err := ValidateHierarchyName(sp.Name); err != nil {
 		return err
 	}
+	if err := validateHierarchyMeta(sp.ProjectDir, sp.GitURL); err != nil {
+		return err
+	}
 	proj, err := d.GetProject(sp.ProjectID)
 	if err != nil {
 		return err
@@ -778,6 +832,9 @@ func (d *DB) CreateSubproject(sp *Subproject) error {
 
 func (d *DB) UpdateSubproject(sp *Subproject) error {
 	if err := ValidateHierarchyName(sp.Name); err != nil {
+		return err
+	}
+	if err := validateHierarchyMeta(sp.ProjectDir, sp.GitURL); err != nil {
 		return err
 	}
 	sp.Name = strings.TrimSpace(sp.Name)
@@ -838,14 +895,14 @@ func (d *DB) ResolveHierarchyNodePath(workspaceID, projectID, subprojectID strin
 		return ws.Name
 	}
 	proj, _ := d.GetProject(projectID)
-	if proj == nil {
+	if proj == nil || proj.WorkspaceID != ws.ID {
 		return ws.Name
 	}
 	if subprojectID == "" {
 		return ws.Name + "/" + proj.Name
 	}
 	sub, _ := d.GetSubproject(subprojectID)
-	if sub == nil {
+	if sub == nil || sub.ProjectID != proj.ID {
 		return ws.Name + "/" + proj.Name
 	}
 	return ws.Name + "/" + proj.Name + "/" + sub.Name
@@ -911,20 +968,24 @@ func (d *DB) exportHierarchyForSync(since time.Time) ([]Workspace, []Project, []
 }
 
 func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subprojects []Subproject) {
-	// Reconcile in FK order: workspaces -> projects -> subprojects.
-	for _, incoming := range workspaces {
-		if incoming.ID == "" {
-			continue
+	// Reconcile in FK order (workspaces -> projects -> subprojects), applying tombstones before active rows
+	// within each tier so peer delete+recreate of the same LOWER(name) does not hit the partial unique index.
+	applyWorkspace := func(incoming Workspace) {
+		if err := validateHierarchyID(incoming.ID); err != nil {
+			return
+		}
+		if err := ValidateHierarchyName(incoming.Name); err != nil {
+			return
 		}
 		var existingUpd sql.NullTime
 		err := d.db.QueryRow(`SELECT updated_at FROM workspaces WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
 		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
-			continue
+			return
 		}
 		if incoming.CreatedAt.IsZero() {
 			incoming.CreatedAt = incoming.UpdatedAt
 		}
-		_, _ = d.db.Exec(`
+		if _, err := d.db.Exec(`
 			INSERT INTO workspaces (id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
@@ -933,25 +994,47 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 				agent_accounts = excluded.agent_accounts,
 				updated_at = excluded.updated_at,
 				deleted_at = excluded.deleted_at;
-		`, incoming.ID, incoming.Name, incoming.DefaultAgent, marshalAgentAccounts(incoming.AgentAccounts), incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+		`, incoming.ID, strings.TrimSpace(incoming.Name), strings.TrimSpace(incoming.DefaultAgent), marshalAgentAccounts(incoming.AgentAccounts), incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt); err != nil {
+			log.Printf("[Sync] applyWorkspace(%s) failed: %v", incoming.ID, err)
+			return
+		}
 		if incoming.DeletedAt != nil {
 			_, _ = d.db.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
 		}
 	}
+	for _, incoming := range workspaces {
+		if incoming.DeletedAt != nil {
+			applyWorkspace(incoming)
+		}
+	}
+	for _, incoming := range workspaces {
+		if incoming.DeletedAt == nil {
+			applyWorkspace(incoming)
+		}
+	}
 
-	for _, incoming := range projects {
-		if incoming.ID == "" || incoming.WorkspaceID == "" {
-			continue
+	applyProject := func(incoming Project) {
+		if err := validateHierarchyID(incoming.ID); err != nil {
+			return
+		}
+		if err := validateHierarchyID(incoming.WorkspaceID); err != nil {
+			return
+		}
+		if err := ValidateHierarchyName(incoming.Name); err != nil {
+			return
+		}
+		if err := validateHierarchyMeta(incoming.ProjectDir, incoming.GitURL); err != nil {
+			return
 		}
 		var existingUpd sql.NullTime
 		err := d.db.QueryRow(`SELECT updated_at FROM projects WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
 		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
-			continue
+			return
 		}
 		if incoming.CreatedAt.IsZero() {
 			incoming.CreatedAt = incoming.UpdatedAt
 		}
-		_, _ = d.db.Exec(`
+		if _, err := d.db.Exec(`
 			INSERT INTO projects (id, workspace_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
@@ -961,22 +1044,47 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 				git_url = excluded.git_url,
 				updated_at = excluded.updated_at,
 				deleted_at = excluded.deleted_at;
-		`, incoming.ID, incoming.WorkspaceID, incoming.Name, incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+		`, incoming.ID, incoming.WorkspaceID, strings.TrimSpace(incoming.Name), incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt); err != nil {
+			log.Printf("[Sync] applyProject(%s) failed: %v", incoming.ID, err)
+			return
+		}
+		if incoming.DeletedAt != nil {
+			_, _ = d.db.Exec(`UPDATE sessions SET project_id = '', subproject_id = '', metadata_updated_at = ? WHERE project_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
+		}
+	}
+	for _, incoming := range projects {
+		if incoming.DeletedAt != nil {
+			applyProject(incoming)
+		}
+	}
+	for _, incoming := range projects {
+		if incoming.DeletedAt == nil {
+			applyProject(incoming)
+		}
 	}
 
-	for _, incoming := range subprojects {
-		if incoming.ID == "" || incoming.ProjectID == "" {
-			continue
+	applySubproject := func(incoming Subproject) {
+		if err := validateHierarchyID(incoming.ID); err != nil {
+			return
+		}
+		if err := validateHierarchyID(incoming.ProjectID); err != nil {
+			return
+		}
+		if err := ValidateHierarchyName(incoming.Name); err != nil {
+			return
+		}
+		if err := validateHierarchyMeta(incoming.ProjectDir, incoming.GitURL); err != nil {
+			return
 		}
 		var existingUpd sql.NullTime
 		err := d.db.QueryRow(`SELECT updated_at FROM subprojects WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
 		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
-			continue
+			return
 		}
 		if incoming.CreatedAt.IsZero() {
 			incoming.CreatedAt = incoming.UpdatedAt
 		}
-		_, _ = d.db.Exec(`
+		if _, err := d.db.Exec(`
 			INSERT INTO subprojects (id, project_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
@@ -986,6 +1094,22 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 				git_url = excluded.git_url,
 				updated_at = excluded.updated_at,
 				deleted_at = excluded.deleted_at;
-		`, incoming.ID, incoming.ProjectID, incoming.Name, incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+		`, incoming.ID, incoming.ProjectID, strings.TrimSpace(incoming.Name), incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt); err != nil {
+			log.Printf("[Sync] applySubproject(%s) failed: %v", incoming.ID, err)
+			return
+		}
+		if incoming.DeletedAt != nil {
+			_, _ = d.db.Exec(`UPDATE sessions SET subproject_id = '', metadata_updated_at = ? WHERE subproject_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
+		}
+	}
+	for _, incoming := range subprojects {
+		if incoming.DeletedAt != nil {
+			applySubproject(incoming)
+		}
+	}
+	for _, incoming := range subprojects {
+		if incoming.DeletedAt == nil {
+			applySubproject(incoming)
+		}
 	}
 }

@@ -44,6 +44,7 @@ type Server struct {
 	subMutex                  sync.Mutex
 	webFS                     fs.FS
 	noteSubscribers           map[chan string]bool
+	workspaceSubscribers      map[chan string]bool
 	configuredToken           string
 	relayClient               *relay.Client
 	headless                  *HeadlessRunner
@@ -109,19 +110,20 @@ func NewServer(db *DB) *Server {
 // so startup worker adoption and spool recovery resolve plugin facets immediately.
 func NewServerWithPlugins(db *DB, plugins ...agent.Plugin) (*Server, error) {
 	s := &Server{
-		db:                db,
-		providers:         make(map[string]Provider),
-		registry:          agent.NewRegistry(),
-		subscribers:       make(map[chan *Session]bool),
-		noteSubscribers:   make(map[chan string]bool),
-		hostHealthMap:     make(map[string]*HostHealth),
-		activeSubagents:   make(map[string][]*SubagentInfo),
-		speechCache:       make(map[string]*SpeechSummary),
-		promptDedup:       newPromptDedup(),
-		ntfyClient:        &http.Client{Timeout: 5 * time.Second},
-		restartDaemonFn:   restartLocalDaemonAsync,
-		transcriptCache:   make(map[string]*transcriptCacheEntry),
-		subagentDiskCache: make(map[string]*subagentDiskCacheEntry),
+		db:                   db,
+		providers:            make(map[string]Provider),
+		registry:             agent.NewRegistry(),
+		subscribers:          make(map[chan *Session]bool),
+		noteSubscribers:      make(map[chan string]bool),
+		workspaceSubscribers: make(map[chan string]bool),
+		hostHealthMap:        make(map[string]*HostHealth),
+		activeSubagents:      make(map[string][]*SubagentInfo),
+		speechCache:          make(map[string]*SpeechSummary),
+		promptDedup:          newPromptDedup(),
+		ntfyClient:           &http.Client{Timeout: 5 * time.Second},
+		restartDaemonFn:      restartLocalDaemonAsync,
+		transcriptCache:      make(map[string]*transcriptCacheEntry),
+		subagentDiskCache:    make(map[string]*subagentDiskCacheEntry),
 	}
 	s.headless = NewHeadlessRunner(db, s.broadcast)
 	s.headless.SetPluginRegistry(s.registry)
@@ -751,18 +753,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	ch := make(chan *Session, 10)
 	noteCh := make(chan string, 10)
+	wsCh := make(chan string, 10)
 	s.subMutex.Lock()
 	s.subscribers[ch] = true
 	s.noteSubscribers[noteCh] = true
+	s.workspaceSubscribers[wsCh] = true
 	s.subMutex.Unlock()
 
 	defer func() {
 		s.subMutex.Lock()
 		delete(s.subscribers, ch)
 		delete(s.noteSubscribers, noteCh)
+		delete(s.workspaceSubscribers, wsCh)
 		s.subMutex.Unlock()
 		close(ch)
 		close(noteCh)
+		close(wsCh)
 	}()
 
 	includeArchived, includeDone := parseSessionFilterParams(r)
@@ -823,6 +829,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		case noteEvt := <-noteCh:
 			_, _ = fmt.Fprintf(w, "event: notes_changed\ndata: %s\n\n", noteEvt)
+			flusher.Flush()
+		case wsEvt := <-wsCh:
+			_, _ = fmt.Fprintf(w, "event: workspaces_updated\ndata: %s\n\n", wsEvt)
 			flusher.Flush()
 		}
 	}

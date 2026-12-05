@@ -3,10 +3,34 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 )
+
+const maxHierarchyBodyBytes = 64 << 10
+
+func (s *Server) broadcastWorkspacesUpdated(workspaceID, action string) {
+	payload, err := json.Marshal(map[string]string{
+		"workspace_id": workspaceID,
+		"action":       action,
+	})
+	if err != nil {
+		return
+	}
+	msg := string(payload)
+
+	s.subMutex.Lock()
+	defer s.subMutex.Unlock()
+
+	for ch := range s.workspaceSubscribers {
+		select {
+		case ch <- msg:
+		default:
+		}
+	}
+}
 
 func writeHierarchyError(w http.ResponseWriter, err error) {
 	switch {
@@ -17,8 +41,14 @@ func writeHierarchyError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrHierarchyNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("[Workspaces] internal error: %v", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
+}
+
+func writeInternalError(w http.ResponseWriter, ctx string, err error) {
+	log.Printf("[Workspaces] %s: %v", ctx, err)
+	http.Error(w, "Internal server error", http.StatusInternalServerError)
 }
 
 func (s *Server) validateWorkspaceDefaults(defaultAgent string, agentAccounts map[string]string) (string, map[string]string, string) {
@@ -103,7 +133,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		includeTree := r.URL.Query().Get("include_tree") != "false"
 		list, err := s.db.ListWorkspaces(includeTree)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "list workspaces", err)
 			return
 		}
 		if list == nil {
@@ -113,29 +143,38 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(list)
 
 	case http.MethodPost:
-		var req Workspace
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
+		var dto struct {
+			Name          string            `json:"name"`
+			DefaultAgent  string            `json:"default_agent"`
+			AgentAccounts map[string]string `json:"agent_accounts"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
-		canonAgent, cleanAccounts, errMsg := s.validateWorkspaceDefaults(req.DefaultAgent, req.AgentAccounts)
+		canonAgent, cleanAccounts, errMsg := s.validateWorkspaceDefaults(dto.DefaultAgent, dto.AgentAccounts)
 		if errMsg != "" {
 			http.Error(w, errMsg, http.StatusBadRequest)
 			return
 		}
-		req.DefaultAgent = canonAgent
-		req.AgentAccounts = cleanAccounts
 		now := time.Now().UTC()
-		req.CreatedAt = now
-		req.UpdatedAt = now
-		if err := s.db.CreateWorkspace(&req); err != nil {
+		ws := Workspace{
+			Name:          dto.Name,
+			DefaultAgent:  canonAgent,
+			AgentAccounts: cleanAccounts,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := s.db.CreateWorkspace(&ws); err != nil {
 			writeHierarchyError(w, err)
 			return
 		}
-		s.pushSyncPayload(&SyncStatePayload{Workspaces: []Workspace{req}})
+		s.pushSyncPayload(&SyncStatePayload{Workspaces: []Workspace{ws}})
+		s.broadcastWorkspacesUpdated(ws.ID, "create")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(req)
+		_ = json.NewEncoder(w).Encode(ws)
 
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -165,7 +204,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		ws, err := s.db.GetWorkspace(wsID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get workspace", err)
 			return
 		}
 		if ws == nil {
@@ -181,13 +220,14 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		existing, err := s.db.GetWorkspace(wsID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get workspace for update", err)
 			return
 		}
 		if existing == nil {
 			http.Error(w, "Workspace not found", http.StatusNotFound)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
 		var req struct {
 			Name          *string           `json:"name"`
 			DefaultAgent  *string           `json:"default_agent"`
@@ -219,6 +259,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.pushSyncPayload(&SyncStatePayload{Workspaces: []Workspace{*existing}})
+		s.broadcastWorkspacesUpdated(existing.ID, "update")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
@@ -231,6 +272,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 		if state, err := s.db.GetSyncStateSince(before, s.HostName()); err == nil && state != nil {
 			s.pushSyncPayload(state)
 		}
+		s.broadcastWorkspacesUpdated(wsID, "delete")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 
@@ -244,7 +286,7 @@ func (s *Server) handleWorkspaceProjects(w http.ResponseWriter, r *http.Request,
 	case http.MethodGet:
 		ws, err := s.db.GetWorkspace(wsID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get workspace for projects", err)
 			return
 		}
 		if ws == nil {
@@ -253,7 +295,7 @@ func (s *Server) handleWorkspaceProjects(w http.ResponseWriter, r *http.Request,
 		}
 		list, err := s.db.ListProjects(wsID, true)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "list projects", err)
 			return
 		}
 		if list == nil {
@@ -263,23 +305,34 @@ func (s *Server) handleWorkspaceProjects(w http.ResponseWriter, r *http.Request,
 		_ = json.NewEncoder(w).Encode(list)
 
 	case http.MethodPost:
-		var req Project
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
+		var dto struct {
+			Name       string `json:"name"`
+			ProjectDir string `json:"project_dir"`
+			GitURL     string `json:"git_url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
-		req.WorkspaceID = wsID
 		now := time.Now().UTC()
-		req.CreatedAt = now
-		req.UpdatedAt = now
-		if err := s.db.CreateProject(&req); err != nil {
+		proj := Project{
+			WorkspaceID: wsID,
+			Name:        dto.Name,
+			ProjectDir:  dto.ProjectDir,
+			GitURL:      dto.GitURL,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		if err := s.db.CreateProject(&proj); err != nil {
 			writeHierarchyError(w, err)
 			return
 		}
-		s.pushSyncPayload(&SyncStatePayload{Projects: []Project{req}})
+		s.pushSyncPayload(&SyncStatePayload{Projects: []Project{proj}})
+		s.broadcastWorkspacesUpdated(wsID, "project_create")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(req)
+		_ = json.NewEncoder(w).Encode(proj)
 
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -309,7 +362,7 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		proj, err := s.db.GetProject(projID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get project", err)
 			return
 		}
 		if proj == nil {
@@ -323,13 +376,14 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		existing, err := s.db.GetProject(projID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get project for update", err)
 			return
 		}
 		if existing == nil {
 			http.Error(w, "Project not found", http.StatusNotFound)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
 		var req struct {
 			Name       *string `json:"name"`
 			ProjectDir *string `json:"project_dir"`
@@ -354,10 +408,12 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.pushSyncPayload(&SyncStatePayload{Projects: []Project{*existing}})
+		s.broadcastWorkspacesUpdated(existing.WorkspaceID, "project_update")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
 	case http.MethodDelete:
+		existing, _ := s.db.GetProject(projID)
 		before := time.Now().UTC().Add(-time.Millisecond)
 		if err := s.db.DeleteProject(projID); err != nil {
 			writeHierarchyError(w, err)
@@ -366,6 +422,11 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 		if state, err := s.db.GetSyncStateSince(before, s.HostName()); err == nil && state != nil {
 			s.pushSyncPayload(state)
 		}
+		wsID := ""
+		if existing != nil {
+			wsID = existing.WorkspaceID
+		}
+		s.broadcastWorkspacesUpdated(wsID, "project_delete")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 
@@ -379,7 +440,7 @@ func (s *Server) handleProjectSubprojects(w http.ResponseWriter, r *http.Request
 	case http.MethodGet:
 		proj, err := s.db.GetProject(projID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get project for subprojects", err)
 			return
 		}
 		if proj == nil {
@@ -388,7 +449,7 @@ func (s *Server) handleProjectSubprojects(w http.ResponseWriter, r *http.Request
 		}
 		list, err := s.db.ListSubprojects(projID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "list subprojects", err)
 			return
 		}
 		if list == nil {
@@ -398,23 +459,38 @@ func (s *Server) handleProjectSubprojects(w http.ResponseWriter, r *http.Request
 		_ = json.NewEncoder(w).Encode(list)
 
 	case http.MethodPost:
-		var req Subproject
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
+		var dto struct {
+			Name       string `json:"name"`
+			ProjectDir string `json:"project_dir"`
+			GitURL     string `json:"git_url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
-		req.ProjectID = projID
 		now := time.Now().UTC()
-		req.CreatedAt = now
-		req.UpdatedAt = now
-		if err := s.db.CreateSubproject(&req); err != nil {
+		sp := Subproject{
+			ProjectID:  projID,
+			Name:       dto.Name,
+			ProjectDir: dto.ProjectDir,
+			GitURL:     dto.GitURL,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}
+		if err := s.db.CreateSubproject(&sp); err != nil {
 			writeHierarchyError(w, err)
 			return
 		}
-		s.pushSyncPayload(&SyncStatePayload{Subprojects: []Subproject{req}})
+		s.pushSyncPayload(&SyncStatePayload{Subprojects: []Subproject{sp}})
+		wsID := ""
+		if proj, _ := s.db.GetProject(projID); proj != nil {
+			wsID = proj.WorkspaceID
+		}
+		s.broadcastWorkspacesUpdated(wsID, "subproject_create")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(req)
+		_ = json.NewEncoder(w).Encode(sp)
 
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -432,7 +508,7 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		sp, err := s.db.GetSubproject(subID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get subproject", err)
 			return
 		}
 		if sp == nil {
@@ -445,13 +521,14 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		existing, err := s.db.GetSubproject(subID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeInternalError(w, "get subproject for update", err)
 			return
 		}
 		if existing == nil {
 			http.Error(w, "Subproject not found", http.StatusNotFound)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxHierarchyBodyBytes)
 		var req struct {
 			Name       *string `json:"name"`
 			ProjectDir *string `json:"project_dir"`
@@ -476,10 +553,16 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.pushSyncPayload(&SyncStatePayload{Subprojects: []Subproject{*existing}})
+		wsID := ""
+		if proj, _ := s.db.GetProject(existing.ProjectID); proj != nil {
+			wsID = proj.WorkspaceID
+		}
+		s.broadcastWorkspacesUpdated(wsID, "subproject_update")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
 	case http.MethodDelete:
+		existing, _ := s.db.GetSubproject(subID)
 		before := time.Now().UTC().Add(-time.Millisecond)
 		if err := s.db.DeleteSubproject(subID); err != nil {
 			writeHierarchyError(w, err)
@@ -488,6 +571,13 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 		if state, err := s.db.GetSyncStateSince(before, s.HostName()); err == nil && state != nil {
 			s.pushSyncPayload(state)
 		}
+		wsID := ""
+		if existing != nil {
+			if proj, _ := s.db.GetProject(existing.ProjectID); proj != nil {
+				wsID = proj.WorkspaceID
+			}
+		}
+		s.broadcastWorkspacesUpdated(wsID, "subproject_delete")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 

@@ -423,7 +423,8 @@ func InitDB(dbPath string) (*DB, error) {
 	);`)
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_host_load_metrics_bucket ON host_load_metrics(bucket_start);")
 	if err := migrateWorkspaceHierarchy(db); err != nil {
-		log.Printf("[InitDB] Warning: migrateWorkspaceHierarchy failed: %v", err)
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to migrate workspace hierarchy: %w", err)
 	}
 	d := &DB{db: db, path: dbPath, interruptedHeadlessIDs: interruptedIDs}
 	if _, err := d.PruneAllLegacyTasksOnce(); err != nil {
@@ -1132,6 +1133,15 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 		} else {
 			s.ExtraDirs = []string{}
 		}
+		if workspaceIDVal.Valid {
+			s.WorkspaceID = workspaceIDVal.String
+		}
+		if projectIDVal.Valid {
+			s.ProjectID = projectIDVal.String
+		}
+		if subprojectIDVal.Valid {
+			s.SubprojectID = subprojectIDVal.String
+		}
 
 		sessions = append(sessions, &s)
 	}
@@ -1401,6 +1411,15 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 			}
 		} else {
 			s.ExtraDirs = []string{}
+		}
+		if workspaceIDVal.Valid {
+			s.WorkspaceID = workspaceIDVal.String
+		}
+		if projectIDVal.Valid {
+			s.ProjectID = projectIDVal.String
+		}
+		if subprojectIDVal.Valid {
+			s.SubprojectID = subprojectIDVal.String
 		}
 
 		sessions = append(sessions, &s)

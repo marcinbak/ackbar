@@ -1794,6 +1794,26 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 
 	req.Agent = s.canonicalAgentName(req.Agent)
 
+	if req.NodePath == "" && req.RepoNodePath != "" {
+		req.NodePath = req.RepoNodePath
+	}
+	if req.NodePath == "" && (req.WorkspaceID != "" || req.ProjectID != "") && s.db != nil {
+		req.NodePath = s.db.ResolveHierarchyNodePath(req.WorkspaceID, req.ProjectID, req.SubprojectID)
+	}
+	if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
+		req.RepoNodePath = req.NodePath
+	}
+	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID)
+	if req.Agent == "" && resolvedAgent != "" {
+		req.Agent = resolvedAgent
+	}
+	if req.AccountID == "" && resolvedAccountID != "" {
+		req.AccountID = resolvedAccountID
+	}
+	if req.WorkspaceID == "" && resolvedWS != nil {
+		req.WorkspaceID = resolvedWS.ID
+	}
+
 	if req.Host == "" && req.TargetHost != "" {
 		req.Host = req.TargetHost
 	}
@@ -1844,25 +1864,6 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid permission_mode: must be 'bypassPermissions', 'auto', 'acceptEdits', 'dontAsk', or 'plan'", http.StatusBadRequest)
 			return
 		}
-	}
-
-	if req.NodePath == "" && req.RepoNodePath != "" {
-		req.NodePath = req.RepoNodePath
-	} else if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
-		req.RepoNodePath = req.NodePath
-	}
-	if req.NodePath == "" && (req.WorkspaceID != "" || req.ProjectID != "") && s.db != nil {
-		req.NodePath = s.db.ResolveHierarchyNodePath(req.WorkspaceID, req.ProjectID, req.SubprojectID)
-	}
-	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID)
-	if req.Agent == "" && resolvedAgent != "" {
-		req.Agent = resolvedAgent
-	}
-	if req.AccountID == "" && resolvedAccountID != "" {
-		req.AccountID = resolvedAccountID
-	}
-	if req.WorkspaceID == "" && resolvedWS != nil {
-		req.WorkspaceID = resolvedWS.ID
 	}
 
 	if req.IsSupervisor {

@@ -20,6 +20,7 @@ func TestWorkspaceMigration_DeterministicAcrossHostsAndBackfillsFKs(t *testing.T
 		defer db.Close()
 
 		stmts := []string{
+			`DELETE FROM settings WHERE key = 'workspace_hierarchy_migrated_v1';`,
 			`DELETE FROM subprojects;`,
 			`DELETE FROM projects;`,
 			`DELETE FROM workspaces;`,
@@ -125,6 +126,26 @@ func TestWorkspaceMigration_DeterministicAcrossHostsAndBackfillsFKs(t *testing.T
 	}
 	if hpWS != wsA[0].ID || hpProj != wsA[0].Projects[0].ID || hpSub == "" {
 		t.Fatalf("expected node_host_paths FKs backfilled, got ws=%q proj=%q sub=%q", hpWS, hpProj, hpSub)
+	}
+
+	// Verify ListSessionsFiltered preserves hierarchy FKs
+	listed, err := dbA.ListSessionsFiltered(true, true)
+	if err != nil || len(listed) != 1 || listed[0].WorkspaceID != wsA[0].ID || listed[0].ProjectID != wsA[0].Projects[0].ID {
+		t.Fatalf("ListSessionsFiltered dropped hierarchy FKs: %+v err=%v", listed, err)
+	}
+
+	// Verify deleting a workspace is NOT resurrected on daemon restart
+	if err := dbA.DeleteWorkspace(wsA[0].ID); err != nil {
+		t.Fatalf("DeleteWorkspace: %v", err)
+	}
+	_ = dbA.Close()
+	dbAReopened, err := InitDB(dbPathA)
+	if err != nil {
+		t.Fatalf("reopen dbA: %v", err)
+	}
+	defer dbAReopened.Close()
+	if afterRestart, _ := dbAReopened.ListWorkspaces(false); len(afterRestart) != 0 {
+		t.Fatalf("deleted workspace was resurrected on restart: %+v", afterRestart)
 	}
 }
 
