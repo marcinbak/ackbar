@@ -188,7 +188,7 @@ func (h *HeadlessRunner) finalizeTurnFromSpool(sess *Session, origSessionID stri
 					delete(h.activeSessions, id)
 					delete(h.activeTurns, id)
 					delete(h.activePrompts, id)
-					delete(h.blockedControlTurns, id)
+					h.clearBlockedControlTurnsLocked(id)
 				}
 			}
 		}

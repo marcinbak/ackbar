@@ -24,26 +24,44 @@ func (h *HeadlessRunner) setControlBlockState(ids ...string) {
 	h.syncSleepInhibitor()
 }
 
-func (h *HeadlessRunner) clearControlBlockState(ids ...string) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
+func (h *HeadlessRunner) clearBlockedControlTurnsLocked(ids ...string) {
 	for _, id := range ids {
 		if id == "" {
 			continue
 		}
 		delete(h.blockedControlTurns, id)
-		delete(h.interactiveBlocks, id)
 		if parts := strings.Split(id, ":"); len(parts) == 3 && parts[2] != "" {
 			nativeID := parts[2]
 			delete(h.blockedControlTurns, nativeID)
-			delete(h.interactiveBlocks, nativeID)
 			for k := range h.blockedControlTurns {
 				if strings.HasSuffix(k, ":"+nativeID) {
 					delete(h.blockedControlTurns, k)
 				}
 			}
+		} else if !strings.Contains(id, ":") {
+			for k := range h.blockedControlTurns {
+				if strings.HasSuffix(k, ":"+id) {
+					delete(h.blockedControlTurns, k)
+				}
+			}
+		}
+	}
+}
+
+func (h *HeadlessRunner) clearControlBlockState(ids ...string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.clearBlockedControlTurnsLocked(ids...)
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		delete(h.interactiveBlocks, id)
+		if parts := strings.Split(id, ":"); len(parts) == 3 && parts[2] != "" {
+			nativeID := parts[2]
+			delete(h.interactiveBlocks, nativeID)
 			for k := range h.interactiveBlocks {
 				if strings.HasSuffix(k, ":"+nativeID) {
 					delete(h.interactiveBlocks, k)

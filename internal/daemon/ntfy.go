@@ -360,19 +360,17 @@ func (s *Server) maybeNotifyTaskBlocked(oldSubstatus, oldQuestion string, task *
 }
 
 func (s *Server) buildSessionBlockedPayload(oldState State, sess *Session) *NtfyPayload {
-	if sess == nil || s.NtfyTopic() == "" || sess.State != StateBlocked || oldState == StateBlocked {
+	if sess == nil || s.NtfyTopic() == "" || sess.State != StateBlocked || oldState == StateBlocked || sess.Blocked == nil {
 		return nil
 	}
 
 	title := formatSessionDisplayName(sess, "")
 
 	detail := ""
-	if sess.Blocked != nil {
-		if sess.Blocked.Question != "" {
-			detail = sess.Blocked.Question
-		} else if sess.Blocked.Reason != "" {
-			detail = sess.Blocked.Reason
-		}
+	if sess.Blocked.Question != "" {
+		detail = sess.Blocked.Question
+	} else if sess.Blocked.Reason != "" {
+		detail = sess.Blocked.Reason
 	}
 	if detail == "" {
 		detail = sess.Activity
@@ -382,7 +380,7 @@ func (s *Server) buildSessionBlockedPayload(oldState State, sess *Session) *Ntfy
 	}
 
 	prefix := "❓ Question: "
-	if sess.Blocked != nil && sess.Blocked.Kind == BlockPermission {
+	if sess.Blocked.Kind == BlockPermission {
 		prefix = "🔒 Permission Needed: "
 	}
 

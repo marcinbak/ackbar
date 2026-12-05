@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -697,5 +698,217 @@ func TestHandleRespond_StaleRequestIDRejectsBeforeAuthBrokerCancel(t *testing.T)
 				t.Fatalf("expected authBroker.CancelSession to run after valid request_id")
 			}
 		})
+	}
+}
+
+func TestHeadless_ClearStaleBlockedControlTurns(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	db, err := InitDB(filepath.Join(t.TempDir(), "stale_ctrl.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv, err := NewServerWithPlugins(db, antigravity.New(), claude.New())
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+
+	nativeID := "dddddddd-4444-4444-8444-444444444444"
+	sessID := "claude-code:local:" + nativeID
+	suffixedID := "claude-code:remote:" + nativeID
+
+	t.Run("clearBlockedControlTurnsLocked clears full ID, bare nativeID, and suffixed keys", func(t *testing.T) {
+		srv.headless.setControlBlockState(sessID)
+		srv.headless.mu.Lock()
+		srv.headless.blockedControlTurns[suffixedID] = true
+		srv.headless.mu.Unlock()
+
+		if !srv.headless.IsBlockedControl(sessID) || !srv.headless.IsBlockedControl(nativeID) || !srv.headless.IsBlockedControl(suffixedID) {
+			t.Fatal("expected IsBlockedControl true before clear")
+		}
+
+		srv.headless.mu.Lock()
+		srv.headless.clearBlockedControlTurnsLocked(sessID)
+		srv.headless.mu.Unlock()
+
+		if srv.headless.IsBlockedControl(sessID) || srv.headless.IsBlockedControl(nativeID) || srv.headless.IsBlockedControl(suffixedID) {
+			t.Fatal("expected IsBlockedControl false after clearBlockedControlTurnsLocked")
+		}
+	})
+
+	t.Run("finalizeTurnFromSpool clears bare nativeID from blockedControlTurns", func(t *testing.T) {
+		runDir := t.TempDir()
+		turnID := "turn_finalize_clears_native"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		metaPath := filepath.Join(runDir, turnID+".meta.json")
+		w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_start", Text: "Hello", Timestamp: time.Now()})
+		_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_complete", Timestamp: time.Now()})
+		_ = w.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID: turnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code",
+			SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: time.Now(), Status: "completed",
+		}
+		_ = WriteTurnSpoolMeta(metaPath, meta)
+
+		sess := newTestHeadlessSession(sessID, nativeID, tmpHome, StateWorking)
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		srv.headless.setControlBlockState(sessID)
+		srv.headless.mu.Lock()
+		srv.headless.activeTurns[sessID] = true
+		srv.headless.sessionSpools[sessID] = meta
+		srv.headless.mu.Unlock()
+
+		srv.headless.finalizeTurnFromSpool(sess, sessID, meta, nil)
+
+		if srv.headless.IsBlockedControl(sessID) || srv.headless.IsBlockedControl(nativeID) {
+			t.Fatal("expected finalizeTurnFromSpool to clear both sessID and bare nativeID from blockedControlTurns")
+		}
+	})
+
+	t.Run("ClearInteractiveBlockAndWait rate-limit fast path clears blockedControlTurns", func(t *testing.T) {
+		rlNative := "eeeeeeee-5555-4555-8555-555555555555"
+		rlSessID := "claude-code:local:" + rlNative
+		sess := newTestHeadlessSession(rlSessID, rlNative, tmpHome, StateBlocked)
+		sess.Blocked = &Blocked{Kind: BlockRateLimit, Reason: "Rate limited", Since: time.Now()}
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		srv.headless.setControlBlockState(rlSessID)
+		srv.headless.setInteractiveBlock(rlSessID, sess.Blocked)
+		srv.headless.mu.Lock()
+		srv.headless.warmWorkers[rlSessID] = &warmWorkerHandle{SessionID: rlSessID, NativeID: rlNative}
+		srv.headless.mu.Unlock()
+
+		srv.headless.ClearInteractiveBlockAndWait(rlSessID, time.Second)
+
+		if srv.headless.IsBlockedControl(rlSessID) || srv.headless.IsBlockedControl(rlNative) {
+			t.Fatal("expected rate-limit fast path to clear blockedControlTurns for sessionID and nativeID")
+		}
+		if srv.headless.HasInteractiveBlock(rlSessID) {
+			t.Fatal("expected rate-limit fast path to clear interactiveBlocks")
+		}
+	})
+
+	t.Run("migrateSessionKey cleans old bare nativeID when nativeID changes", func(t *testing.T) {
+		oldNative := "ffffffff-6666-4666-8666-666666666666"
+		newNative := "99999999-7777-4777-8777-777777777777"
+		oldID := "claude-code:local:" + oldNative
+		newID := "claude-code:local:" + newNative
+
+		srv.headless.setControlBlockState(oldID)
+		srv.headless.MigrateSession(oldID, newID)
+
+		if srv.headless.IsBlockedControl(oldID) || srv.headless.IsBlockedControl(oldNative) {
+			t.Fatal("expected oldID and oldNative cleared after migration")
+		}
+		if !srv.headless.IsBlockedControl(newID) || !srv.headless.IsBlockedControl(newNative) {
+			t.Fatal("expected newID and newNative marked blocked after migration")
+		}
+		srv.headless.clearControlBlockState(newID)
+	})
+
+	t.Run("RunTurn clears stale blockedControlTurns before launching turn", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		installScriptMockClaude(t, `
+read -r turn1
+sleep 0.2
+echo '{"type":"result","result":"done","is_error":false}'
+`)
+		rtNative := "aaaaaaaa-9999-4999-8999-999999999999"
+		rtSessID := "claude-code:local:" + rtNative
+		sess := newTestHeadlessSession(rtSessID, rtNative, tmpDir, StateIdle)
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		defer srv.headless.ShutdownAllWorkers(time.Second)
+
+		srv.headless.setControlBlockState(rtSessID)
+		if !srv.headless.IsBlockedControl(rtSessID) || !srv.headless.IsBlockedControl(rtNative) {
+			t.Fatal("expected IsBlockedControl true before RunTurn")
+		}
+		if err := srv.headless.RunTurn(t.Context(), sess, "New turn"); err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if srv.headless.IsBlockedControl(rtSessID) || srv.headless.IsBlockedControl(rtNative) {
+			t.Fatal("expected RunTurn to clear stale blockedControlTurns immediately on turn start")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && srv.headless.IsRunning(rtSessID) {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+}
+
+func TestApplyHookStateTransition_StaleBlockedControlWithoutPayload(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	db, err := InitDB(filepath.Join(t.TempDir(), "hook_stale.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	var ntfyCount int
+	mockNtfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		ntfyCount++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockNtfy.Close()
+
+	srv, err := NewServerWithPlugins(db, antigravity.New(), claude.New())
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+	srv.SetNtfyConfig(mockNtfy.URL, "test-topic")
+
+	nativeID := "12121212-3434-4567-8901-232323232323"
+	sessID := "claude-code:local:" + nativeID
+	sess := newTestHeadlessSession(sessID, nativeID, tmpHome, StateWorking)
+	sess.Activity = "Thinking..."
+	sess.Blocked = nil
+	if err := db.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	srv.headless.setControlBlockState(sessID)
+	srv.headless.mu.Lock()
+	srv.headless.activeTurns[sessID] = true
+	srv.headless.mu.Unlock()
+
+	srv.processParsedHookEvent(&Event{
+		Agent:       "claude-code",
+		NativeID:    nativeID,
+		Cwd:         tmpHome,
+		EventName:   "PostToolUse",
+		ToolName:    "Read",
+		State:       StateWorking,
+		Activity:    "Reading file",
+		LastEventAt: time.Now(),
+	}, "PostToolUse", srv.HostName(), "", false)
+
+	got, err := db.GetSession(sessID)
+	if err != nil || got == nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.State != StateWorking {
+		t.Fatalf("expected session to stay StateWorking when Blocked and interactiveBlock are nil, got %v", got.State)
+	}
+	if got.Blocked != nil {
+		t.Fatalf("expected nil Blocked, got %+v", got.Blocked)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if ntfyCount != 0 {
+		t.Fatalf("expected 0 ntfy notifications for stale blockedControlTurns without payload, got %d", ntfyCount)
 	}
 }
