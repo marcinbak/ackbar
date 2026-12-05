@@ -971,6 +971,43 @@ async function spawnZeroInputSupervisor(agent = 'claude-code', hostName = '') {
   return data;
 }
 
+async function fetchNotes({ includeArchived = true, federated = false } = {}) {
+  const params = new URLSearchParams();
+  if (includeArchived) params.set('include_archived', 'true');
+  if (federated) params.set('federated', 'true');
+  const qs = params.toString();
+  const res = await fetch(`/v1/notes${qs ? `?${qs}` : ''}`);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function saveNote(note) {
+  const res = await fetch('/v1/notes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note)
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function deleteNote(id) {
+  const res = await fetch(`/v1/notes?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export {
   fetchProviders,
   fetchVersion,
@@ -1004,5 +1041,8 @@ export {
   syncSkillsRepo,
   getTargetHosts,
   fetchAllAgentStatuses,
-  provisionAllHosts
+  provisionAllHosts,
+  fetchNotes,
+  saveNote,
+  deleteNote
 };

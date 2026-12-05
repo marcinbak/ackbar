@@ -77,6 +77,11 @@ class AckbarBottomNav extends StatelessWidget {
               )
             : null,
       ),
+      _NavItemData(
+        label: 'Notes',
+        icon: Icons.sticky_note_2_outlined,
+        selectedIcon: Icons.sticky_note_2_rounded,
+      ),
     ];
 
     return Container(

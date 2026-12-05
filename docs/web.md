@@ -105,7 +105,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **Auto-Discovery of Installed Agents:** Dynamically detects and updates installed agent options (`Claude Code`, `Google Antigravity`, `OpenAI Codex`, `xAI Grok`) whenever the host dropdown changes.
 
 ### 📋 8. Work & Fleet Overview Kanban Board
-* **Dual View Modes:** Seamlessly switch between **`[💻 Workspace]`** (multi-tab terminals & agent chats) and **`[📋 Work Board]`** (cross-host agent Kanban dashboard).
+* **Dual View Modes:** Seamlessly switch between **`[💻 Workspace]`** (multi-tab terminals & agent chats), **`[📋 Work Board]`** (cross-host agent Kanban dashboard), and **`[📝 Notes]`** (Keep-style scratchpad & checklists in [`notes.js`](../web/js/notes.js) / [`notes-logic.js`](../web/js/notes-logic.js) using theme-aware `--note-bg-*` tokens across all 3 themes).
 * **Strict Explicit Task Creation & Pure MCP Telemetry:** Tasks are created exclusively via `ackbar mcp` (`create_task`, `propose_task`) or the Work Board **`[+ New Task]`** modal (`POST /v1/tasks`), eliminating ambient background scrapers.
 * **Canonical `tree_nodes` Scoping & Moves (`web/js/tasks-project.js`):** Tasks bind to canonical `tree_nodes` paths. Project filters match descendants. Clicking `.task-project-tag` opens `showMoveTaskModal` to move tasks.
 * **Unified Project Node Selector:** Modal pickers in New Task, Edit Task, and Move Task share canonical `tree_nodes` options (`buildProjectNodeSelectorHtml`).

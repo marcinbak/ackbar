@@ -89,11 +89,13 @@ import {
 import { updateStatusbar, resetStatusbar } from './statusbar.js';
 import { copyTextToClipboard } from './chat.js';
 import { initWorkBoard } from './tasks.js';
+import { initNotes } from './notes.js';
 
 
 async function init() {
   setupEventListeners();
   initWorkBoard();
+  initNotes();
   await fetchVersion();
   await fetchSettings();
   await fetchProviders();

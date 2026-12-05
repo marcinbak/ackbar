@@ -7,6 +7,7 @@ import '../models/subagent.dart';
 import '../models/transcript.dart';
 import '../models/tree_node.dart';
 import '../models/work_task.dart';
+import '../models/note.dart';
 
 class ApiHttpException implements Exception {
   final int statusCode;
@@ -660,6 +661,84 @@ class ApiClient {
             }),
           )
           .timeout(const Duration(seconds: 15));
+      return response.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// GET /v1/notes: Retrieve Keep-style notes
+  Future<List<Note>?> getNotes(
+    String hostUrl, {
+    bool includeArchived = true,
+    bool federated = true,
+    String? authToken,
+  }) async {
+    final clean = _cleanUrl(hostUrl);
+    final uri = Uri.parse('$clean/v1/notes').replace(queryParameters: {
+      'include_archived': includeArchived ? 'true' : 'false',
+      'federated': federated ? 'true' : 'false',
+    });
+    try {
+      final response = await _client
+          .get(uri, headers: _headers(authToken))
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is! List) return <Note>[];
+        return decoded
+            .whereType<Map<String, dynamic>>()
+            .map(Note.fromJson)
+            .toList();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// POST /v1/notes: Create or update a note (idempotent by UUIDv4 id)
+  Future<Note?> saveNote(
+    String hostUrl,
+    Note note, {
+    String? authToken,
+  }) async {
+    final clean = _cleanUrl(hostUrl);
+    final uri = Uri.parse('$clean/v1/notes');
+    try {
+      final response = await _client
+          .post(
+            uri,
+            headers: _headers(authToken, {'Content-Type': 'application/json'}),
+            body: jsonEncode(note.toJson()),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return Note.fromJson(decoded);
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// DELETE /v1/notes?id=<id>: Soft-delete a note
+  Future<bool> deleteNote(
+    String hostUrl,
+    String id, {
+    String? authToken,
+  }) async {
+    final clean = _cleanUrl(hostUrl);
+    final uri = Uri.parse('$clean/v1/notes').replace(queryParameters: {
+      'id': id,
+    });
+    try {
+      final response = await _client
+          .delete(uri, headers: _headers(authToken))
+          .timeout(const Duration(seconds: 8));
       return response.statusCode == 200;
     } catch (_) {
       return false;

@@ -200,6 +200,9 @@ func TestTOMLAndProvisionHelpers(t *testing.T) {
 	if !strings.Contains(string(raw), "### Host & Filesystem Safety") || !strings.Contains(string(raw), "~/Pictures") {
 		t.Fatalf("expected Host & Filesystem Safety section in rules block: %q", string(raw))
 	}
+	if !strings.Contains(string(raw), "### Context Hygiene") || !strings.Contains(string(raw), "read-only research/Explore subagent") {
+		t.Fatalf("expected Context Hygiene section in rules block: %q", string(raw))
+	}
 
 	skillDir := filepath.Join(t.TempDir(), "skill")
 	if err := InstallEmbeddedSkill(skillDir); err != nil {

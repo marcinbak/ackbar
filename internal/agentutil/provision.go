@@ -73,6 +73,10 @@ func BuildMarkdownRulesBlock(ver string) string {
 
 ### Host & Filesystem Safety
 - On macOS, never run unscoped recursive searches (`+"`find`"+`, `+"`rg`"+`, `+"`fd`"+`, `+"`mdfind`"+`) rooted at `+"`~`"+` or `+"`/Users/<user>`"+`; scope searches to the workspace, `+"`~/.claude`"+`, `+"`~/.gemini`"+`, or `+"`~/Work`"+` to prevent macOS TCC prompts on `+"`~/Pictures`"+`, `+"`~/Music`"+`, and `+"`~/Movies`"+`.
+
+### Context Hygiene
+- Delegate wide codebase surveys, log scans, and binary/bundle string searches (`+"`strings`"+`, multi-file `+"`grep`"+`) to a read-only research/Explore subagent so raw dumps stay out of the main context window.
+- Read files by targeted line ranges or filtered queries (`+"`head`"+`, `+"`--json`"+` fields); never dump multi-hundred-KB outputs into the main conversation.
 <!-- /ackbar-rules -->`, ver)
 }
 
