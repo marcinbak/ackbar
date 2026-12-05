@@ -74,7 +74,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/meta/resolve` | Derives host, agent, group, and existing session match from prompt via Jev AI / heuristics. |
 | `POST` | `/v1/hooks/{agent}` | Ingests agent lifecycle and tool hook events with in-place `/clear` rotation detection. |
 | `POST` | `/v1/sessions/control` | Executes control actions: `resume`, `restart`, `kill`, `move`, `rename`, `delete`, `handover`, `later`, `unlater`, `done`, `active`, `update_config`, `respond`. |
-| `POST` | `/v1/sessions/respond` | Dispatches interactive answers or permission decisions (accepts optional `request_id`; returns `409 Conflict` on stale or mismatched blocks). |
+| `POST` | `/v1/sessions/respond` | Dispatches interactive answers, permission decisions, or `dismiss` actions (accepts optional `request_id`; returns `409 Conflict` on stale or mismatched blocks). |
 | `PATCH` | `/v1/sessions/{id}/config` | Updates `model`, `effort`, `permission_mode`, `yolo_mode`, and `extra_dirs`; normalizes model labels and resets on `""`/`"default"`. |
 | `POST` | `/v1/sessions/{id}/shell` | Executes shell command in session CWD via `/bin/sh -c` (30s timeout, 128KB cap, `-pgid` kill). |
 | `POST` | `/v1/sessions/{id}/clear` | Rotates conversation context in-place to `Conv N+1` while preserving session configuration. |

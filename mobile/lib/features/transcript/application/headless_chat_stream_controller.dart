@@ -104,7 +104,10 @@ class HeadlessChatStreamController extends ChangeNotifier {
     final incomingKey = _blockIdentityKey(inFlight!.blocked!);
     if (_resolvedBlockKey == incomingKey) {
       return data.copyWith(
-        inFlightTurn: inFlight.copyWith(active: true, clearBlocked: true),
+        inFlightTurn: inFlight.copyWith(
+          active: _session.state == SessionState.working,
+          clearBlocked: true,
+        ),
       );
     }
     return data;
@@ -164,19 +167,21 @@ class HeadlessChatStreamController extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
-  void markBlockResolved([Blocked? resolvedBlock]) {
+  void markBlockResolved([Blocked? resolvedBlock, bool markWorking = true]) {
     final resolved = resolvedBlock ?? _activeBlockedSnapshot();
     final nextKey =
         resolved != null ? _blockIdentityKey(resolved) : _resolvedBlockKey;
     _resolvedBlockKey = nextKey;
     _streamResolvedBlock = nextKey != null;
-    _awaitingTurnCompletion = true;
-    _session =
-        _session.copyWith(state: SessionState.working, clearBlocked: true);
+    _awaitingTurnCompletion = markWorking;
+    _session = _session.copyWith(
+      state: markWorking ? SessionState.working : SessionState.idle,
+      clearBlocked: true,
+    );
     if (_transcriptData?.inFlightTurn != null) {
       _transcriptData = _transcriptData!.copyWith(
         inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
-          active: true,
+          active: markWorking,
           clearBlocked: true,
         ),
       );

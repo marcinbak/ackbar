@@ -489,9 +489,31 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     String? requestId,
     bool optimistic = true,
   }) async {
+    final res = await respondToSessionWithResult(
+      sessionId: sessionId,
+      session: session,
+      action: action,
+      value: value,
+      answerSummary: answerSummary,
+      requestId: requestId,
+      optimistic: optimistic,
+    );
+    return res.ok;
+  }
+
+  /// Real-time response action returning parsed daemon response metadata.
+  Future<SessionRespondResult> respondToSessionWithResult({
+    String? sessionId,
+    Session? session,
+    required String action,
+    String value = '',
+    String? answerSummary,
+    String? requestId,
+    bool optimistic = true,
+  }) async {
     final targetId = sessionId ?? session?.id ?? '';
     final targetSession = session ?? _findSession(targetId);
-    if (targetSession == null) return false;
+    if (targetSession == null) return const SessionRespondResult(ok: false);
 
     final isDismiss = action == 'dismiss';
     final original = targetSession;
@@ -539,9 +561,9 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final host = _getHostRecord(targetSession.host);
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
-    bool ok = false;
+    SessionRespondResult res = const SessionRespondResult(ok: false);
     try {
-      ok = await _apiClient.respondToSession(
+      res = await _apiClient.respondToSessionDetailed(
         hostUrl,
         id: targetSession.id,
         action: action,
@@ -550,10 +572,10 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
         authToken: host?.authToken,
       );
     } catch (_) {
-      ok = false;
+      res = const SessionRespondResult(ok: false);
     }
 
-    if (!ok) {
+    if (!res.ok) {
       if (optimistic && mounted) {
         final current = _findSession(original.id);
         if (identical(current, postState) ||
@@ -561,19 +583,35 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
           _upsertSession(original);
         }
       }
-      return false;
+      return const SessionRespondResult(ok: false);
     }
 
-    if (!optimistic && mounted) {
+    final resumesWorkingOnDismiss =
+        isDismiss && (res.mode == 'stdio_control' || res.state == 'working');
+    final Session resolvedPostState = resumesWorkingOnDismiss
+        ? postState.copyWith(
+            state: SessionState.working,
+            activity: 'Question dismissed',
+          )
+        : postState;
+
+    if (mounted) {
       final current = _findSession(original.id);
-      final supersededBySse = current != null &&
-          !identical(current, initialFleet) &&
-          (current.state != SessionState.blocked ||
-              current.blocked?.requestId != original.blocked?.requestId ||
-              current.blocked?.since != original.blocked?.since ||
-              current.blocked?.kind != original.blocked?.kind);
-      if (!supersededBySse) {
-        _upsertSession(postState);
+      if (!optimistic) {
+        final supersededBySse = current != null &&
+            !identical(current, initialFleet) &&
+            (current.state != SessionState.blocked ||
+                current.blocked?.requestId != original.blocked?.requestId ||
+                current.blocked?.since != original.blocked?.since ||
+                current.blocked?.kind != original.blocked?.kind);
+        if (!supersededBySse) {
+          _upsertSession(resolvedPostState);
+        }
+      } else if (resumesWorkingOnDismiss &&
+          (identical(current, postState) ||
+              (current != null &&
+                  current.lastEventAt == postState.lastEventAt))) {
+        _upsertSession(resolvedPostState);
       }
     }
 
@@ -587,7 +625,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
           summary: answerSummary ??
               (isDismiss ? 'Dismissed block' : '$action: $value'),
         );
-    return true;
+    return res;
   }
 
   /// Mark unread session state as read

@@ -1993,6 +1993,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       </div>
       <div class="interactive-card-actions">
         <button type="button" class="btn btn-primary btn-sm btn-submit-question">Submit Answer</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-dismiss-question">Dismiss</button>
       </div>
     `;
 
@@ -2016,6 +2017,22 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
     });
 
     const btnSubmit = card.querySelector('.btn-submit-question');
+    const btnDismiss = card.querySelector('.btn-dismiss-question');
+    const lockQuestionCard = (badgeHtml) => {
+      btnSubmit.disabled = true;
+      btnDismiss.disabled = true;
+      card.classList.add('answered');
+      card.querySelectorAll('.interactive-question-group').forEach(group => {
+        group.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
+          inp.disabled = true;
+          if (inp.classList.contains('interactive-other-input')) {
+            inp.readOnly = true;
+          }
+        });
+      });
+      card.querySelector('.interactive-card-actions').innerHTML = badgeHtml;
+    };
+
     btnSubmit.addEventListener('click', async () => {
       if (card.classList.contains('answered')) return;
       const answers = [];
@@ -2038,16 +2055,23 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       const finalAnswer = answers.join('; ');
       if (!finalAnswer) return;
 
-      btnSubmit.disabled = true;
-      card.classList.add('answered');
-      card.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
-        inp.disabled = true;
-        if (inp.classList.contains('interactive-other-input')) {
-          inp.readOnly = true;
-        }
-      });
-      card.querySelector('.interactive-card-actions').innerHTML = `<span class="interactive-answered-badge">✓ Answered: ${escapeHtml(finalAnswer)}</span>`;
+      lockQuestionCard(`<span class="interactive-answered-badge">✓ Answered: ${escapeHtml(finalAnswer)}</span>`);
       await submitSessionResponse(tabObj, 'answer', finalAnswer, requestId);
+    });
+
+    btnDismiss.addEventListener('click', async () => {
+      if (card.classList.contains('answered') || btnDismiss.disabled) return;
+      btnSubmit.disabled = true;
+      btnDismiss.disabled = true;
+      btnDismiss.textContent = 'Dismissing...';
+      const ok = await submitSessionResponse(tabObj, 'dismiss', '', requestId);
+      if (ok) {
+        lockQuestionCard('<span class="interactive-answered-badge">✕ Dismissed</span>');
+      } else if (!card.classList.contains('answered')) {
+        btnSubmit.disabled = false;
+        btnDismiss.disabled = false;
+        btnDismiss.textContent = 'Dismiss';
+      }
     });
   }
 
@@ -2056,24 +2080,28 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
 }
 
 async function submitSessionResponse(tabObj, action, value, requestId = null) {
-  if (!tabObj || !tabObj.session) return;
+  if (!tabObj || !tabObj.session) return false;
   const sessionId = tabObj.session.id;
   const baseUrl = getSessionBaseUrl(sessionId, tabObj.session);
   const effectiveRequestId = requestId !== null
     ? requestId
     : ((tabObj.session.blocked && tabObj.session.blocked.request_id) || '');
+  const isDismiss = action === 'dismiss';
+  const seqBefore = tabObj._chatStateSeq || 0;
 
-  tabObj.session.blocked = null;
-  tabObj.session.state = 1;
-
-  appendChatMessage(tabObj, {
-    role: 'user',
-    content: value,
-    rawPrompt: value,
-    timestamp: new Date().toISOString()
-  });
-
-  setChatSending(tabObj, true);
+  if (!isDismiss) {
+    tabObj.session.blocked = null;
+    tabObj.session.state = 1;
+    if (value) {
+      appendChatMessage(tabObj, {
+        role: 'user',
+        content: value,
+        rawPrompt: value,
+        timestamp: new Date().toISOString()
+      });
+    }
+    setChatSending(tabObj, true);
+  }
 
   try {
     const res = await fetch(`${baseUrl}/v1/sessions/respond`, {
@@ -2087,10 +2115,36 @@ async function submitSessionResponse(tabObj, action, value, requestId = null) {
       })
     });
     if (!res.ok) {
-      console.error('Failed to submit response:', await res.text());
+      const errText = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      console.error('Failed to submit response:', errText);
+      if (!isDismiss) {
+        setChatSending(tabObj, false);
+      }
+      return false;
     }
+    if (isDismiss) {
+      const data = typeof res.json === 'function' ? await res.json().catch(() => null) : null;
+      if ((tabObj._chatStateSeq || 0) === seqBefore) {
+        tabObj.session.blocked = null;
+        if (data && data.status === 'dismissed') {
+          tabObj.session.state = 3;
+          if (Array.isArray(state.sessions)) {
+            const match = state.sessions.find(s => s.id === sessionId || (tabObj.session.native_id && s.native_id === tabObj.session.native_id));
+            if (match) match.state = 3;
+          }
+          setChatSending(tabObj, false);
+        } else {
+          setChatSending(tabObj, true);
+        }
+      }
+    }
+    return true;
   } catch (err) {
     console.error('Error submitting response to daemon:', err);
+    if (!isDismiss) {
+      setChatSending(tabObj, false);
+    }
+    return false;
   }
 }
 
@@ -4939,6 +4993,7 @@ function hasRunningActiveTurnTool(tabObj, inFlightTurn) {
 // Toggle sending/working UI state on a chat tab
 function setChatSending(tabObj, isSending) {
   if (!tabObj) return;
+  tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
   tabObj.sending = Boolean(isSending);
   if (isSending) {
     if (tabObj.session) {
@@ -5876,6 +5931,7 @@ function handleChatStreamEvent(tabObj, evt) {
 
   switch (evt.type) {
     case 'interactive_block': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       flushActiveTurnStreamRender(tabObj);
       const activeMsg = tabObj.activeTurnMsgEl ||
         tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
@@ -5924,6 +5980,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'control_resolved': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj.chatMessagesEl?.querySelectorAll('.chat-interactive-card:not(.answered)').forEach(card => card.remove());
       if (!tabObj.session) tabObj.session = {};
       tabObj.session.blocked = null;
@@ -5964,6 +6021,7 @@ function handleChatStreamEvent(tabObj, evt) {
       break;
 
     case 'turn_start':
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6358,6 +6416,7 @@ function handleChatStreamEvent(tabObj, evt) {
 
     case 'done':
     case 'turn_complete': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6471,6 +6530,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'turn_cancelled': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6510,6 +6570,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'error': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6656,6 +6717,8 @@ function onSessionUpdated(updatedSess) {
       (tabObj.session.native_id && updatedSess.native_id && tabObj.session.native_id === updatedSess.native_id);
     if (!isMatch) continue;
 
+    const prevState = tabObj.session.state;
+    const prevBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
     tabObj.session = {
       ...tabObj.session,
       ...updatedSess,
@@ -6666,6 +6729,10 @@ function onSessionUpdated(updatedSess) {
       effort: updatedSess.effort || '',
       resolved_model: updatedSess.resolved_model || ''
     };
+    const nextBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
+    if (updatedSess.state !== prevState || nextBlockedReq !== prevBlockedReq) {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
+    }
 
     updateStatusPills(tabObj);
     if (tabObj.session.blocked && (tabObj.session.state === 2 || tabObj.session.state === 'blocked')) {

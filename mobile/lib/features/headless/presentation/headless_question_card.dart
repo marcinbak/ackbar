@@ -11,12 +11,14 @@ class HeadlessQuestionCard extends ConsumerStatefulWidget {
   final Session session;
   final Blocked blocked;
   final VoidCallback? onResolved;
+  final VoidCallback? onDismissedIdle;
 
   const HeadlessQuestionCard({
     super.key,
     required this.session,
     required this.blocked,
     this.onResolved,
+    this.onDismissedIdle,
   });
 
   @override
@@ -33,6 +35,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
   bool _showApprovalFeedback = false;
   bool _isBusy = false;
   bool _answered = false;
+  bool _dismissed = false;
   String? _errorMessage;
 
   List<BlockedQuestion> get _questions {
@@ -77,6 +80,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       _showApprovalFeedback = false;
       _isBusy = false;
       _answered = false;
+      _dismissed = false;
       _errorMessage = null;
       _initQuestionSelections();
     }
@@ -147,6 +151,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     if (_isBusy || _answered) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final onResolved = widget.onResolved;
+    final onDismissedIdle = widget.onDismissedIdle;
     final submittedSessionId = widget.session.id;
     final submittedKind = widget.blocked.kind;
     final submittedRequestId = widget.blocked.requestId;
@@ -158,7 +163,9 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       _errorMessage = null;
     });
 
-    final ok = await ref.read(fleetSessionsProvider.notifier).respondToSession(
+    final res = await ref
+        .read(fleetSessionsProvider.notifier)
+        .respondToSessionWithResult(
           sessionId: widget.session.id,
           session: widget.session,
           action: action,
@@ -174,13 +181,18 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
         widget.blocked.since == submittedSince &&
         widget.blocked.question == submittedQuestion &&
         widget.blocked.command == submittedCommand;
-    if (ok) {
+    if (res.ok) {
       if (!stillSameBlock) return;
       setState(() {
         _isBusy = false;
         _answered = true;
+        _dismissed = action == 'dismiss';
       });
-      onResolved?.call();
+      if (res.isDismissedIdle && onDismissedIdle != null) {
+        onDismissedIdle();
+      } else {
+        onResolved?.call();
+      }
       return;
     }
 
@@ -290,41 +302,68 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           _buildSingleQuestion(qIdx, questions[qIdx]),
         ],
         AppSpacing.gapH12,
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            key: const ValueKey('headless_question_submit_btn'),
-            onPressed: (_isBusy || _answered || !_canSubmitQuestions)
-                ? null
-                : () {
-                    final answers = <String>[];
-                    for (var i = 0; i < questions.length; i++) {
-                      answers.add(_questionAnswerFor(i, questions[i]));
-                    }
-                    final combined = answers.join('; ');
-                    _submitResponse(
-                      action: 'answer',
-                      value: combined,
-                      summary: 'Answered: $combined',
-                    );
-                  },
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.infoCyan,
-              foregroundColor: AppColors.terminalBlack,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const ValueKey('headless_question_submit_btn'),
+                onPressed: (_isBusy || _answered || !_canSubmitQuestions)
+                    ? null
+                    : () {
+                        final answers = <String>[];
+                        for (var i = 0; i < questions.length; i++) {
+                          answers.add(_questionAnswerFor(i, questions[i]));
+                        }
+                        final combined = answers.join('; ');
+                        _submitResponse(
+                          action: 'answer',
+                          value: combined,
+                          summary: 'Answered: $combined',
+                        );
+                      },
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.infoCyan,
+                  foregroundColor: AppColors.terminalBlack,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+                icon: _isBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.terminalBlack,
+                        ),
+                      )
+                    : const Icon(Icons.send_rounded, size: 16),
+                label: Text(
+                  (_answered && !_dismissed) ? 'Submitted' : 'Submit Answer',
+                ),
+              ),
             ),
-            icon: _isBusy
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.terminalBlack,
-                    ),
-                  )
-                : const Icon(Icons.send_rounded, size: 16),
-            label: Text(_answered ? 'Submitted' : 'Submit Answer'),
-          ),
+            AppSpacing.gapW8,
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('headless_question_dismiss_btn'),
+                onPressed: (_isBusy || _answered)
+                    ? null
+                    : () => _submitResponse(
+                          action: 'dismiss',
+                          value: '',
+                          summary: 'Dismissed question',
+                        ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textSecondary,
+                  side: const BorderSide(color: AppColors.outlineSubtle),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+                icon: const Icon(Icons.close_rounded, size: 16),
+                label: Text(_dismissed ? 'Dismissed' : 'Dismiss'),
+              ),
+            ),
+          ],
         ),
       ],
     );

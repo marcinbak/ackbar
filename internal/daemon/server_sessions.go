@@ -1127,29 +1127,7 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 			s.authBroker.CancelSession(sess.ID)
 		}
 		if actionLower == "dismiss" {
-			if s.headless != nil {
-				s.headless.ClearInteractiveBlockAndWait(sess.ID, 3*time.Second)
-				s.headless.SetQueuePaused(sess.ID, false)
-				s.headless.EmitQueueUpdate(sess.ID)
-			}
-			sess.Blocked = nil
-			sess.State = StateIdle
-			sess.Activity = "Authentication dismissed"
-			sess.LastEventAt = time.Now()
-			sess.IsUnread = false
-			if err := s.db.SaveSession(sess); err != nil {
-				http.Error(w, fmt.Sprintf("Failed to save session: %v", err), http.StatusInternalServerError)
-				return
-			}
-			s.broadcast(sess)
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":  "dismissed",
-				"id":      sess.ID,
-				"action":  actionLower,
-				"state":   sess.State.String(),
-				"session": sess,
-			})
+			s.dismissHeadlessBlock(w, sess, actionLower, "Authentication dismissed")
 			return
 		}
 		if actionLower == "retry" || actionLower == "approve" || actionLower == "answer" {
@@ -1276,6 +1254,14 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		if s.authBroker != nil {
 			s.authBroker.CancelSession(sess.ID)
 		}
+		if actionLower == "dismiss" {
+			activity := "Block dismissed"
+			if sess.Blocked != nil && sess.Blocked.Kind == BlockQuestion {
+				activity = "Question dismissed"
+			}
+			s.dismissHeadlessBlock(w, sess, actionLower, activity)
+			return
+		}
 		answerText := value
 		isApprovalBlock := sess.Blocked != nil && sess.Blocked.Kind == BlockApproval
 		if answerText == "" && isApprovalBlock && (actionLower == "allow" || actionLower == "yes" || actionLower == "1" || actionLower == "approve") {
@@ -1354,6 +1340,32 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		"id":      sess.ID,
 		"action":  actionLower,
 		"value":   value,
+		"state":   sess.State.String(),
+		"session": sess,
+	})
+}
+
+func (s *Server) dismissHeadlessBlock(w http.ResponseWriter, sess *Session, actionLower, activity string) {
+	if s.headless != nil {
+		s.headless.ClearInteractiveBlockAndWait(sess.ID, 3*time.Second)
+		s.headless.SetQueuePaused(sess.ID, false)
+		s.headless.EmitQueueUpdate(sess.ID)
+	}
+	sess.Blocked = nil
+	sess.State = StateIdle
+	sess.Activity = activity
+	sess.LastEventAt = time.Now()
+	sess.IsUnread = false
+	if err := s.db.SaveSession(sess); err != nil {
+		http.Error(w, fmt.Sprintf("Failed to save session: %v", err), http.StatusInternalServerError)
+		return
+	}
+	s.broadcast(sess)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "dismissed",
+		"id":      sess.ID,
+		"action":  actionLower,
 		"state":   sess.State.String(),
 		"session": sess,
 	})

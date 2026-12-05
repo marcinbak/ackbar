@@ -479,6 +479,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             state: SessionState.blocked,
                             blocked: effectiveBlocked),
                     blocked: effectiveBlocked,
+                    onDismissedIdle: () {
+                      final submittedBlocked = effectiveBlocked;
+                      _streamController.markBlockResolved(
+                          submittedBlocked, false);
+                      _streamController.refreshTranscriptSilently();
+                    },
                     onResolved: () {
                       final submittedBlocked = effectiveBlocked;
                       if (submittedBlocked.kind != BlockKind.rateLimit) {

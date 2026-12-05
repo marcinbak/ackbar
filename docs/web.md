@@ -168,7 +168,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
     * `/diff`: Displays Git working copy status, diffstat, and unified diff preview card.
     * `/rewind`: Lists prior human turns and rolls back conversation transcript to chosen checkpoint.
 * **Interactive Question, Plan Approval & Task Cards:**
-  * **`AskUserQuestion` / `ask_question` (`.chat-interactive-card`):** Renders single- and multi-question forms supporting radio buttons, `multi_select` checkboxes, and custom `"Other"` text answers, forwarding `request_id` to `POST /v1/sessions/respond`.
+  * **`AskUserQuestion` / `ask_question` (`.chat-interactive-card`):** Renders radio, `multi_select`, `"Other"` input, and **`[Dismiss]`** controls, forwarding `request_id` to `POST /v1/sessions/respond`.
   * **`ExitPlanMode` (`.card-approval`):** Renders the markdown plan preview with **`✓ Approve & Execute`** (auto-switching the session from `Plan Mode` to `Auto Mode`) and **`Request Changes`** feedback input.
   * **Inline Turn Checklists ([`chat-checklist.js`](../web/js/chat-checklist.js), `.chat-todo-card`):** Renders canonical `checklist` items (`pending`, `in_progress`, `done`, `skipped`, `failed`) in-place during streaming and reloads.
   * **OAuth Authentication (`.card-auth`, `web/js/chat-auth.js`):** Renders interactive cards with **`[Sign in]`**, remote callback paste, **`[↻ Retry]`**, **`[🏎️ Authenticate in Terminal]`**, and **`[Dismiss]`**.

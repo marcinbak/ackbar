@@ -4890,6 +4890,233 @@ test('loadChatTranscript advances activeTurnId and lastStreamSeq on newer blocke
   }
 });
 
+test('renderInteractiveBlockCard renders Dismiss button and handles non-control and stdio_control dismiss responses without empty user bubble', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevSessions = state.sessions;
+  const reqBodies = [];
+  let nextResp = { ok: true, status: 200, json: async () => ({ status: 'dismissed' }) };
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/v1/sessions/respond')) {
+      reqBodies.push(JSON.parse(opts.body));
+    }
+    return nextResp;
+  };
+
+  try {
+    // 1. Non-control headless BlockQuestion dismiss -> state = 3, sending = false, no user bubble
+    const container1 = new MockElement('div');
+    container1.className = 'chat-messages-container';
+    const tab1 = {
+      id: 'tab-q-dismiss-1',
+      viewMode: 'chat',
+      chatMessagesEl: container1,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-1',
+        agent: 'claude-code',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_web_dismiss_1', question: 'Choose DB', options: ['SQLite', 'Postgres'] }
+      }
+    };
+    state.sessions = [tab1.session];
+
+    renderInteractiveBlockCard(tab1, tab1.session.blocked);
+    const card1 = container1.querySelector('.chat-interactive-card');
+    const btnSubmit1 = card1.querySelector('.btn-submit-question');
+    const btnDismiss1 = card1.querySelector('.btn-dismiss-question');
+    assert.ok(btnDismiss1, 'Question card must render .btn-dismiss-question');
+
+    btnDismiss1.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 1);
+    assert.deepEqual(reqBodies[0], {
+      id: 'claude-code:local:sess-q-dismiss-1',
+      action: 'dismiss',
+      answer: '',
+      request_id: 'req_web_dismiss_1'
+    });
+    assert.ok(card1.classList.contains('answered'));
+    assert.equal(btnSubmit1.disabled, true);
+    assert.equal(btnDismiss1.disabled, true);
+    for (const inp of card1.querySelectorAll('input[type="radio"], input[type="checkbox"]')) {
+      assert.equal(inp.disabled, true);
+    }
+    const otherInput1 = card1.querySelector('.interactive-other-input');
+    assert.equal(otherInput1.disabled, true);
+    assert.equal(otherInput1.readOnly, true);
+    assert.ok(card1.querySelector('.interactive-answered-badge').textContent.includes('Dismissed'));
+    assert.equal(container1.querySelectorAll('.chat-msg.user-msg').length, 0, 'Dismiss must not append an empty user bubble');
+    assert.equal(tab1.session.blocked, null);
+    assert.equal(tab1.session.state, 3);
+    assert.equal(tab1.sending, false);
+
+    // Repeat click ignored after card answered
+    btnDismiss1.dispatchEvent({ type: 'click', target: btnDismiss1 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(reqBodies.length, 1);
+
+    // 2. stdio_control dismiss -> keeps sending = true and state = 1 until SSE completes
+    nextResp = { ok: true, status: 200, json: async () => ({ status: 'ok', mode: 'stdio_control' }) };
+    const container2 = new MockElement('div');
+    container2.className = 'chat-messages-container';
+    const tab2 = {
+      id: 'tab-q-dismiss-2',
+      viewMode: 'chat',
+      chatMessagesEl: container2,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-2',
+        agent: 'claude-code',
+        state: 2,
+        blocked: {
+          kind: 'question',
+          request_id: 'req_web_dismiss_2',
+          questions: [{ question: 'Pick checks', options: ['Lint'], multi_select: true }]
+        }
+      }
+    };
+    state.sessions = [tab2.session];
+
+    renderInteractiveBlockCard(tab2, tab2.session.blocked);
+    const card2 = container2.querySelector('.chat-interactive-card');
+    card2.querySelector('.btn-dismiss-question').click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 2);
+    assert.equal(reqBodies[1].action, 'dismiss');
+    assert.equal(reqBodies[1].answer, '');
+    assert.equal(reqBodies[1].request_id, 'req_web_dismiss_2');
+    assert.equal(container2.querySelectorAll('.chat-msg.user-msg').length, 0);
+    assert.equal(tab2.session.blocked, null);
+    assert.equal(tab2.session.state, 1);
+    assert.equal(tab2.sending, true);
+
+    // 3. Error response on dismiss (HTTP 409/500) preserves blocked state, does not mark answered, and re-enables buttons
+    nextResp = { ok: false, status: 409, text: async () => 'stale request' };
+    const container3 = new MockElement('div');
+    container3.className = 'chat-messages-container';
+    const origBlocked3 = { kind: 'question', request_id: 'req_web_dismiss_3', question: 'Keep going?', options: ['Yes'] };
+    const tab3 = {
+      id: 'tab-q-dismiss-3',
+      viewMode: 'chat',
+      chatMessagesEl: container3,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      session: { id: 'claude-code:local:sess-q-dismiss-3', agent: 'claude-code', state: 2, blocked: origBlocked3 }
+    };
+    renderInteractiveBlockCard(tab3, origBlocked3);
+    const card3 = container3.querySelector('.chat-interactive-card');
+    const btnSubmit3 = card3.querySelector('.btn-submit-question');
+    const btnDismiss3 = card3.querySelector('.btn-dismiss-question');
+    btnDismiss3.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(card3.classList.contains('answered'), false, 'Failed dismiss must not mark card answered');
+    assert.equal(btnSubmit3.disabled, false, 'Failed dismiss must re-enable Submit button');
+    assert.equal(btnDismiss3.disabled, false, 'Failed dismiss must re-enable Dismiss button');
+    assert.equal(btnDismiss3.textContent, 'Dismiss', 'Failed dismiss must restore Dismiss label');
+    assert.deepEqual(tab3.session.blocked, origBlocked3, 'Failed dismiss must keep session.blocked intact');
+    assert.equal(tab3.session.state, 2);
+    assert.equal(Boolean(tab3.sending), false);
+
+    // 4. Faster SSE control_resolved + turn_complete arriving while stdio_control dismiss fetch is pending must NOT be overwritten
+    let resolveDelayedFetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).includes('/v1/sessions/respond')) {
+        reqBodies.push(JSON.parse(opts.body));
+        return new Promise((resolve) => {
+          resolveDelayedFetch = resolve;
+        });
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const container4 = new MockElement('div');
+    container4.className = 'chat-messages-container';
+    const tab4 = {
+      id: 'tab-q-dismiss-4',
+      viewMode: 'chat',
+      chatMessagesEl: container4,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-4',
+        agent: 'claude-code',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_web_dismiss_4', question: 'Confirm?', options: ['OK'] }
+      }
+    };
+    state.sessions = [tab4.session];
+    renderInteractiveBlockCard(tab4, tab4.session.blocked);
+    const card4 = container4.querySelector('.chat-interactive-card');
+    const btnDismiss4 = card4.querySelector('.btn-dismiss-question');
+    btnDismiss4.click();
+    assert.equal(btnDismiss4.disabled, true);
+    assert.equal(btnDismiss4.textContent, 'Dismissing...');
+
+    // Simulate faster SSE arriving before fetch resolves
+    handleChatStreamEvent(tab4, { type: 'control_resolved', turn_id: 'turn-fast' });
+    handleChatStreamEvent(tab4, { type: 'turn_complete', turn_id: 'turn-fast', text: 'Done.' });
+    assert.equal(tab4.sending, false);
+    assert.equal(tab4.session.state, 3);
+
+    // Now resolve the delayed stdio_control dismiss fetch
+    resolveDelayedFetch({ ok: true, status: 200, json: async () => ({ status: 'ok', mode: 'stdio_control' }) });
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(tab4.sending, false, 'Delayed dismiss fetch resolution must NOT overwrite completed SSE turn back to sending=true');
+    assert.equal(tab4.session.state, 3, 'Delayed dismiss fetch resolution must keep session state=3');
+
+    // 5. turn_start arriving while dismiss fetch is in flight protects new turn from 200 dismissed or 409 error
+    let resolveTurnRaceFetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      reqBodies.push(JSON.parse(opts.body));
+      return new Promise((resolve) => {
+        resolveTurnRaceFetch = resolve;
+      });
+    };
+    const tab5 = {
+      id: 'tab-q-dismiss-5',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-5',
+        agent: 'claude-code',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_web_dismiss_5', question: 'Confirm?', options: ['OK'] }
+      }
+    };
+    state.sessions = [tab5.session];
+    const dismissRacePromise = chat.submitSessionResponse(tab5, 'dismiss', '', 'req_web_dismiss_5');
+    handleChatStreamEvent(tab5, { type: 'turn_start', turn_id: 'turn-queued', text: 'Next queued prompt' });
+    assert.equal(tab5.sending, true);
+    assert.equal(tab5.session.state, 1);
+
+    resolveTurnRaceFetch({ ok: false, status: 409, text: async () => 'stale request' });
+    const raceOk = await dismissRacePromise;
+    assert.equal(raceOk, false);
+    assert.equal(tab5.sending, true, '409 dismiss failure must NOT tear down a newer turn started via turn_start');
+    assert.equal(tab5.session.state, 1);
+  } finally {
+    state.sessions = prevSessions;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 
 
 
