@@ -46,6 +46,7 @@
         <div class="app-mode-switcher" id="appModeSwitcher">
           <button class="app-mode-btn active" id="btnModeWorkspace" title="Terminal & Chat Workspace">💻 Workspace</button>
           <button class="app-mode-btn" id="btnModeWorkBoard" title="Tasks & Fleet Overview">📋 Work Board</button>
+          <button class="app-mode-btn" id="btnModeNotes" title="Notes & Checklists">📝 Notes</button>
         </div>
       </div>
 
@@ -251,7 +252,99 @@
           </div>
         </div>
       </div>
+
+      <!-- Keep-Style Notes & Checklists View -->
+      <div class="notes-view" id="notesView" style="display: none;">
+        <div class="notes-shell">
+          <div class="notes-toolbar">
+            <div class="notes-search-wrap">
+              <input id="notesSearchInput" class="notes-search-input" type="search" placeholder="Search notes and checklists..." aria-label="Search notes" />
+              <button id="notesSearchClear" class="notes-search-clear" type="button" aria-label="Clear search" style="display: none;">✕</button>
+            </div>
+            <div class="notes-view-toggle" role="group" aria-label="Filter active or archived notes">
+              <button id="notesFilterActive" class="notes-view-pill" type="button" aria-pressed="true">Active (<span id="notesActiveCount">0</span>)</button>
+              <button id="notesFilterArchived" class="notes-view-pill" type="button" aria-pressed="false">Archived (<span id="notesArchivedCount">0</span>)</button>
+            </div>
+          </div>
+
+          <div id="notesErrorBanner" class="notes-banner notes-banner-error" role="alert" style="display: none;">
+            <span id="notesErrorText"></span>
+            <button id="notesRetryErrorBtn" class="btn btn-secondary btn-sm" type="button">Retry</button>
+          </div>
+          <div id="notesOfflineBanner" class="notes-banner notes-banner-offline" role="status" style="display: none;">
+            <span>Daemon offline — showing cached notes; edits resume when SSE reconnects.</span>
+            <button id="notesRetryOfflineBtn" class="btn btn-secondary btn-sm" type="button">Retry connection</button>
+          </div>
+
+          <section class="notes-capture-box" id="notesCaptureBox" data-color="" aria-label="Create note">
+            <div class="notes-capture-collapsed">
+              <button id="notesCaptureExpandBtn" class="notes-capture-trigger" type="button">Take a note...</button>
+              <button id="notesCaptureNewListBtn" class="note-icon-btn" type="button" aria-label="New checklist note">☑ List</button>
+            </div>
+            <div class="notes-capture-expanded">
+              <input id="notesCaptureTitle" class="notes-capture-title" type="text" maxlength="200" placeholder="Title" aria-label="Note title" />
+              <textarea id="notesCaptureBody" class="notes-capture-body" placeholder="Take a note..." aria-label="Note body"></textarea>
+              <div class="notes-capture-actions">
+                <div class="notes-icon-row">
+                  <button id="notesCaptureToggleKind" class="note-icon-btn" type="button" aria-label="Toggle checklist mode" aria-pressed="false" title="Toggle checklist">☑</button>
+                  <button id="notesCaptureTogglePin" class="note-icon-btn" type="button" aria-label="Pin note" aria-pressed="false" title="Pin note">📌</button>
+                  <div class="note-swatch-row" id="notesCaptureSwatches" role="group" aria-label="Note color"></div>
+                </div>
+                <div class="notes-icon-row">
+                  <button id="notesCaptureCancelBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
+                  <button id="notesCaptureSaveBtn" class="btn btn-primary btn-sm" type="button">Save</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="notes-skeleton-grid" id="notesSkeletonGrid" style="display: none;" aria-hidden="true">
+            <div class="notes-skeleton-card"><div class="notes-skel-line short"></div><div class="notes-skel-line"></div><div class="notes-skel-line med"></div></div>
+            <div class="notes-skeleton-card"><div class="notes-skel-line short"></div><div class="notes-skel-line med"></div><div class="notes-skel-line"></div></div>
+            <div class="notes-skeleton-card"><div class="notes-skel-line short"></div><div class="notes-skel-line"></div><div class="notes-skel-line short"></div></div>
+            <div class="notes-skeleton-card"><div class="notes-skel-line short"></div><div class="notes-skel-line med"></div><div class="notes-skel-line"></div></div>
+          </div>
+
+          <div class="notes-empty-state" id="notesEmptyState" style="display: none;">
+            <h2 id="notesEmptyTitle">No notes yet</h2>
+            <p id="notesEmptyDesc">Capture a quick thought or checklist above. Notes sync automatically across Ackbar hosts.</p>
+            <button id="notesEmptyActionBtn" class="btn btn-primary btn-sm" type="button">Take a note</button>
+          </div>
+
+          <div id="notesGridContent">
+            <div id="notesPinnedSection" style="display: none;">
+              <div class="notes-section-label">Pinned</div>
+              <div class="notes-masonry" id="notesPinnedGrid"></div>
+            </div>
+            <div>
+              <div class="notes-section-label" id="notesOthersLabel" style="display: none;">Others</div>
+              <div class="notes-masonry" id="notesOthersGrid"></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
+
+    <dialog class="note-edit-modal" id="noteEditModal" aria-label="Edit note">
+      <div class="note-edit-modal-inner">
+        <div id="noteModalError" class="notes-banner notes-banner-error" role="alert" style="display: none;"></div>
+        <input id="noteModalTitle" class="notes-capture-title" type="text" maxlength="200" placeholder="Title" aria-label="Edit note title" />
+        <textarea id="noteModalBody" class="notes-capture-body note-modal-textarea" rows="6" aria-label="Edit note body"></textarea>
+        <div id="noteModalChecklist" class="note-modal-checklist" style="display: none;"></div>
+        <div class="notes-capture-actions">
+          <div class="notes-icon-row">
+            <button id="noteModalPinBtn" class="note-icon-btn" type="button" aria-label="Pin or unpin note" title="Pin">📌</button>
+            <button id="noteModalKindBtn" class="note-icon-btn" type="button" aria-label="Convert between text and checklist" title="Toggle checklist">☑</button>
+            <button id="noteModalArchiveBtn" class="btn btn-secondary btn-sm" type="button">Archive</button>
+            <button id="noteModalDeleteBtn" class="btn btn-secondary btn-sm" type="button">Delete</button>
+          </div>
+          <div class="notes-icon-row">
+            <button id="noteModalDoneBtn" class="btn btn-primary btn-sm" type="button">Done</button>
+          </div>
+        </div>
+        <div class="note-swatch-row" id="noteModalSwatches" role="group" aria-label="Change note color"></div>
+      </div>
+    </dialog>
 
     <!-- Modal Dialogs -->
     <div class="modal-overlay" id="modalOverlay" style="display: none;">

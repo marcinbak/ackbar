@@ -223,6 +223,20 @@ CREATE TABLE IF NOT EXISTS speech_summaries (
 	PRIMARY KEY (session_id, message_index)
 );
 
+CREATE TABLE IF NOT EXISTS notes (
+	id TEXT PRIMARY KEY,
+	title TEXT DEFAULT '',
+	kind TEXT DEFAULT 'text',
+	body TEXT DEFAULT '',
+	items_json TEXT DEFAULT '[]',
+	color TEXT DEFAULT '',
+	pinned INTEGER DEFAULT 0,
+	archived INTEGER DEFAULT 0,
+	created_at TIMESTAMP,
+	updated_at TIMESTAMP,
+	deleted_at TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_group_project ON tasks(group_name, project_name);
 CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_updated_at ON tasks(updated_at);
@@ -231,6 +245,7 @@ CREATE INDEX IF NOT EXISTS idx_task_workstreams_task ON task_workstreams(task_id
 CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_id ON task_deliverables(task_id);
 CREATE INDEX IF NOT EXISTS idx_node_host_paths_node_path ON node_host_paths(node_path);
 CREATE INDEX IF NOT EXISTS idx_sessions_native_id ON sessions(native_id);
+CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
 `
 
 func InitDB(dbPath string) (*DB, error) {
@@ -3555,6 +3570,7 @@ type SyncStatePayload struct {
 	Tasks         []Task            `json:"tasks,omitempty"`
 	Workstreams   []TaskWorkstream  `json:"workstreams,omitempty"`
 	Deliverables  []TaskDeliverable `json:"deliverables,omitempty"`
+	Notes         []Note            `json:"notes,omitempty"`
 }
 
 func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePayload, error) {
@@ -3687,6 +3703,11 @@ func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePa
 		delRows.Close()
 	}
 
+	// 5. Notes (including soft-deleted tombstones)
+	if syncNotes, err := d.listNotesForSync(since); err == nil && len(syncNotes) > 0 {
+		payload.Notes = syncNotes
+	}
+
 	return payload, nil
 }
 
@@ -3802,6 +3823,11 @@ func (d *DB) ApplySyncState(payload *SyncStatePayload) ([]*Session, error) {
 				_ = tx.Commit()
 			}
 		}
+	}
+
+	// 6. Reconcile Notes via LWW
+	if len(payload.Notes) > 0 {
+		d.applySyncedNotes(payload.Notes)
 	}
 
 	return updatedSessions, nil

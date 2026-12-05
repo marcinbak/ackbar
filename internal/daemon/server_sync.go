@@ -60,6 +60,9 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 	for _, sess := range updatedSessions {
 		s.broadcast(sess)
 	}
+	if len(payload.Notes) > 0 {
+		s.broadcastNotesChanged("", "sync")
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -270,6 +273,9 @@ func (s *Server) PullFromPeer(ctx context.Context, host *HostRecord) error {
 	}
 	for _, sess := range updatedSessions {
 		s.broadcast(sess)
+	}
+	if len(state.Notes) > 0 {
+		s.broadcastNotesChanged("", "sync")
 	}
 
 	if !state.Timestamp.IsZero() {

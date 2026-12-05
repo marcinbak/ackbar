@@ -17,6 +17,16 @@ import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
 import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetChatComposer, hideInStreamActivity, onSessionUpdated } from './chat.js';
 import { getAppMode, refreshWorkBoard } from './tasks.js';
+import { refreshNotes, setNotesOffline } from './notes.js';
+
+let notesRefreshTimer = null;
+function triggerNotesRefresh() {
+  if (getAppMode() !== 'notes') return;
+  if (notesRefreshTimer) clearTimeout(notesRefreshTimer);
+  notesRefreshTimer = setTimeout(() => {
+    refreshNotes();
+  }, 200);
+}
 
 let taskRefreshTimer = null;
 function triggerTaskBoardRefresh() {
@@ -51,6 +61,16 @@ function connectSSE() {
     try {
       const sse = new EventSource(sseUrl);
       activeEventSources.set(h.name, sse);
+
+      sse.onopen = () => {
+        if (isLocalHost(h.name)) {
+          setNotesOffline(false);
+        }
+      };
+
+      sse.addEventListener('notes_changed', () => {
+        triggerNotesRefresh();
+      });
 
       sse.onmessage = (event) => {
         try {
@@ -128,6 +148,9 @@ function connectSSE() {
       sse.onerror = () => {
         try { sse.close(); } catch (e) {}
         activeEventSources.delete(h.name);
+        if (isLocalHost(h.name)) {
+          setNotesOffline(true);
+        }
       };
     } catch (e) {
       console.warn(`[SSE ${h.name}] failed to connect:`, e);
