@@ -5076,6 +5076,41 @@ test('renderInteractiveBlockCard renders Dismiss button and handles non-control 
 
     assert.equal(tab4.sending, false, 'Delayed dismiss fetch resolution must NOT overwrite completed SSE turn back to sending=true');
     assert.equal(tab4.session.state, 3, 'Delayed dismiss fetch resolution must keep session state=3');
+
+    // 5. turn_start arriving while dismiss fetch is in flight protects new turn from 200 dismissed or 409 error
+    let resolveTurnRaceFetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      reqBodies.push(JSON.parse(opts.body));
+      return new Promise((resolve) => {
+        resolveTurnRaceFetch = resolve;
+      });
+    };
+    const tab5 = {
+      id: 'tab-q-dismiss-5',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-5',
+        agent: 'claude-code',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_web_dismiss_5', question: 'Confirm?', options: ['OK'] }
+      }
+    };
+    state.sessions = [tab5.session];
+    const dismissRacePromise = chat.submitSessionResponse(tab5, 'dismiss', '', 'req_web_dismiss_5');
+    handleChatStreamEvent(tab5, { type: 'turn_start', turn_id: 'turn-queued', text: 'Next queued prompt' });
+    assert.equal(tab5.sending, true);
+    assert.equal(tab5.session.state, 1);
+
+    resolveTurnRaceFetch({ ok: false, status: 409, text: async () => 'stale request' });
+    const raceOk = await dismissRacePromise;
+    assert.equal(raceOk, false);
+    assert.equal(tab5.sending, true, '409 dismiss failure must NOT tear down a newer turn started via turn_start');
+    assert.equal(tab5.session.state, 1);
   } finally {
     state.sessions = prevSessions;
     globalThis.fetch = prevFetch;

@@ -2117,7 +2117,7 @@ async function submitSessionResponse(tabObj, action, value, requestId = null) {
     if (!res.ok) {
       const errText = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
       console.error('Failed to submit response:', errText);
-      if (!isDismiss || ((tabObj._chatStateSeq || 0) === seqBefore && tabObj.sending)) {
+      if (!isDismiss) {
         setChatSending(tabObj, false);
       }
       return false;
@@ -2141,7 +2141,7 @@ async function submitSessionResponse(tabObj, action, value, requestId = null) {
     return true;
   } catch (err) {
     console.error('Error submitting response to daemon:', err);
-    if (!isDismiss || ((tabObj._chatStateSeq || 0) === seqBefore && tabObj.sending)) {
+    if (!isDismiss) {
       setChatSending(tabObj, false);
     }
     return false;
@@ -4993,6 +4993,7 @@ function hasRunningActiveTurnTool(tabObj, inFlightTurn) {
 // Toggle sending/working UI state on a chat tab
 function setChatSending(tabObj, isSending) {
   if (!tabObj) return;
+  tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
   tabObj.sending = Boolean(isSending);
   if (isSending) {
     if (tabObj.session) {
@@ -6020,6 +6021,7 @@ function handleChatStreamEvent(tabObj, evt) {
       break;
 
     case 'turn_start':
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6715,6 +6717,8 @@ function onSessionUpdated(updatedSess) {
       (tabObj.session.native_id && updatedSess.native_id && tabObj.session.native_id === updatedSess.native_id);
     if (!isMatch) continue;
 
+    const prevState = tabObj.session.state;
+    const prevBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
     tabObj.session = {
       ...tabObj.session,
       ...updatedSess,
@@ -6725,6 +6729,10 @@ function onSessionUpdated(updatedSess) {
       effort: updatedSess.effort || '',
       resolved_model: updatedSess.resolved_model || ''
     };
+    const nextBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
+    if (updatedSess.state !== prevState || nextBlockedReq !== prevBlockedReq) {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
+    }
 
     updateStatusPills(tabObj);
     if (tabObj.session.blocked && (tabObj.session.state === 2 || tabObj.session.state === 'blocked')) {
