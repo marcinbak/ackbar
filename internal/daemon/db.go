@@ -422,6 +422,10 @@ func InitDB(dbPath string) (*DB, error) {
 		PRIMARY KEY (host, bucket_start, bucket_sec)
 	);`)
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_host_load_metrics_bucket ON host_load_metrics(bucket_start);")
+	if err := migrateWorkspaceHierarchy(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to migrate workspace hierarchy: %w", err)
+	}
 	d := &DB{db: db, path: dbPath, interruptedHeadlessIDs: interruptedIDs}
 	if _, err := d.PruneAllLegacyTasksOnce(); err != nil {
 		log.Printf("[InitDB] Warning: PruneAllLegacyTasksOnce failed: %v", err)
@@ -482,6 +486,15 @@ func (d *DB) SaveSession(s *Session) error {
 		if s.MetadataUpdatedAt.IsZero() {
 			if s.NodePath == "" && existing.NodePath != "" {
 				s.NodePath = existing.NodePath
+			}
+			if s.WorkspaceID == "" && existing.WorkspaceID != "" {
+				s.WorkspaceID = existing.WorkspaceID
+			}
+			if s.ProjectID == "" && existing.ProjectID != "" {
+				s.ProjectID = existing.ProjectID
+			}
+			if s.SubprojectID == "" && existing.SubprojectID != "" {
+				s.SubprojectID = existing.SubprojectID
 			}
 			if !s.IsSupervisor && existing.IsSupervisor {
 				s.IsSupervisor = existing.IsSupervisor
@@ -574,8 +587,8 @@ func (d *DB) SaveSession(s *Session) error {
 		id, agent, host, native_id, cwd, roots, project_key, state, 
 		blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity, 
 		started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
-		custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id, model, effort, permission_mode, yolo_mode, extra_dirs
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id, model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		cwd=excluded.cwd,
 		roots=excluded.roots,
@@ -621,7 +634,10 @@ func (d *DB) SaveSession(s *Session) error {
 		effort=excluded.effort,
 		permission_mode=excluded.permission_mode,
 		yolo_mode=excluded.yolo_mode,
-		extra_dirs=excluded.extra_dirs;
+		extra_dirs=excluded.extra_dirs,
+		workspace_id=excluded.workspace_id,
+		project_id=excluded.project_id,
+		subproject_id=excluded.subproject_id;
 	`
 
 	managedInt := 0
@@ -679,7 +695,7 @@ func (d *DB) SaveSession(s *Session) error {
 		blockedKind, blockedReason, blockedSince, blockedQuestion, blockedOptions, blockedQuestions, blockedResetAt, blockedMeta, s.Activity,
 		s.StartedAt, s.LastEventAt, managedInt, s.TmuxName, s.PID, archivedInt, nodePath, sessName, entrypointVal, kindVal, versionVal, s.ContextPct, gitBranchVal,
 		customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, isUnreadInt, lastStateChangeAt, isDoneInt, isLaterInt, accountIDVal, engineType, oldIDVal, s.MetadataUpdatedAt, isSupervisorInt, currentTaskIDVal,
-		modelVal, effortVal, permModeVal, yoloModeInt, extraDirsVal,
+		modelVal, effortVal, permModeVal, yoloModeInt, extraDirsVal, s.WorkspaceID, s.ProjectID, s.SubprojectID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save session: %w", err)
@@ -695,7 +711,7 @@ type sessionRowScanner interface {
 func scanSingleSessionRow(row sessionRowScanner) (*Session, error) {
 	var s Session
 	var rootsStr, blockedKind, blockedReason, blockedQuestion, blockedOptions, blockedQuestions, blockedMetaVal, nodePath, sessName, entrypointVal, kindVal, versionVal, gitBranchVal sql.NullString
-	var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal sql.NullString
+	var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal, workspaceIDVal, projectIDVal, subprojectIDVal sql.NullString
 	var ctxPct, isSupervisorVal, yoloModeVal sql.NullInt64
 	var blockedSince, blockedResetAt, lastStateChangeAt, metadataUpdatedAt sql.NullTime
 	var managedInt, archivedInt, isUnreadInt, isDoneInt, isLaterInt int
@@ -705,7 +721,7 @@ func scanSingleSessionRow(row sessionRowScanner) (*Session, error) {
 		&blockedKind, &blockedReason, &blockedSince, &blockedQuestion, &blockedOptions, &blockedQuestions, &blockedResetAt, &blockedMetaVal, &s.Activity,
 		&s.StartedAt, &s.LastEventAt, &managedInt, &s.TmuxName, &s.PID, &archivedInt, &nodePath, &sessName, &entrypointVal, &kindVal, &versionVal, &ctxPct, &gitBranchVal,
 		&customTitleVal, &aiTitleVal, &aiDescVal, &firstPromptVal, &lastPromptVal, &isUnreadInt, &lastStateChangeAt, &isDoneInt, &isLaterInt, &accountIDVal, &engineTypeVal, &oldIDVal, &metadataUpdatedAt, &isSupervisorVal, &currentTaskIDVal,
-		&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal,
+		&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal, &workspaceIDVal, &projectIDVal, &subprojectIDVal,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -831,6 +847,15 @@ func scanSingleSessionRow(row sessionRowScanner) (*Session, error) {
 	} else {
 		s.ExtraDirs = []string{}
 	}
+	if workspaceIDVal.Valid {
+		s.WorkspaceID = workspaceIDVal.String
+	}
+	if projectIDVal.Valid {
+		s.ProjectID = projectIDVal.String
+	}
+	if subprojectIDVal.Valid {
+		s.SubprojectID = subprojectIDVal.String
+	}
 
 	return &s, nil
 }
@@ -845,7 +870,7 @@ func (d *DB) GetSession(id string) (*Session, error) {
 	       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 	       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 	       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-	       model, effort, permission_mode, yolo_mode, extra_dirs
+	       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	FROM sessions WHERE id = ? OR native_id = ? OR native_id = ?;
 	`
 
@@ -867,7 +892,7 @@ func (d *DB) GetSessionByAlias(sessionID string) (*Session, error) {
 	       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 	       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 	       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-	       model, effort, permission_mode, yolo_mode, extra_dirs
+	       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	FROM sessions WHERE old_id = ? COLLATE NOCASE OR native_id = ? OR id = ? COLLATE NOCASE LIMIT 1;
 	`
 	sess, err := scanSingleSessionRow(d.db.QueryRow(query, sessionID, sessionID, sessionID))
@@ -891,7 +916,7 @@ func (d *DB) GetSessionByAlias(sessionID string) (*Session, error) {
 			       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 			       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 			       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-			       model, effort, permission_mode, yolo_mode, extra_dirs
+			       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 			FROM sessions WHERE native_id = ? OR native_id LIKE ? OR id LIKE ? OR old_id = ? COLLATE NOCASE OR old_id LIKE ? OR old_id LIKE ? LIMIT 1;
 			`
 			sess, err = scanSingleSessionRow(d.db.QueryRow(q, candidate, "%"+candidate, "%"+candidate, candidate, "%:"+candidate, "%-"+candidate))
@@ -913,7 +938,7 @@ func (d *DB) GetSessionByOldID(oldID string) (*Session, error) {
 	       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 	       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 	       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-	       model, effort, permission_mode, yolo_mode, extra_dirs
+	       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	FROM sessions WHERE old_id = ? COLLATE NOCASE LIMIT 1;
 	`
 	return scanSingleSessionRow(d.db.QueryRow(query, oldID))
@@ -961,7 +986,7 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 	       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 	       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 	       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-	       model, effort, permission_mode, yolo_mode, extra_dirs
+	       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	FROM sessions
 	%sORDER BY last_event_at DESC;
 	`, whereClause)
@@ -976,7 +1001,7 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 	for rows.Next() {
 		var s Session
 		var rootsStr, blockedKind, blockedReason, blockedQuestion, blockedOptions, blockedQuestions, blockedMetaVal, nodePath, sessName, entrypointVal, kindVal, versionVal, gitBranchVal sql.NullString
-		var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal sql.NullString
+		var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal, workspaceIDVal, projectIDVal, subprojectIDVal sql.NullString
 		var ctxPct, isSupervisorVal, yoloModeVal sql.NullInt64
 		var blockedSince, blockedResetAt, lastStateChangeAt, metadataUpdatedAt sql.NullTime
 		var managedInt, archivedInt, isUnreadInt, isDoneInt, isLaterInt int
@@ -986,7 +1011,7 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 			&blockedKind, &blockedReason, &blockedSince, &blockedQuestion, &blockedOptions, &blockedQuestions, &blockedResetAt, &blockedMetaVal, &s.Activity,
 			&s.StartedAt, &s.LastEventAt, &managedInt, &s.TmuxName, &s.PID, &archivedInt, &nodePath, &sessName, &entrypointVal, &kindVal, &versionVal, &ctxPct, &gitBranchVal,
 			&customTitleVal, &aiTitleVal, &aiDescVal, &firstPromptVal, &lastPromptVal, &isUnreadInt, &lastStateChangeAt, &isDoneInt, &isLaterInt, &accountIDVal, &engineTypeVal, &oldIDVal, &metadataUpdatedAt, &isSupervisorVal, &currentTaskIDVal,
-			&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal,
+			&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal, &workspaceIDVal, &projectIDVal, &subprojectIDVal,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan session in list: %w", err)
@@ -1107,6 +1132,15 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 			}
 		} else {
 			s.ExtraDirs = []string{}
+		}
+		if workspaceIDVal.Valid {
+			s.WorkspaceID = workspaceIDVal.String
+		}
+		if projectIDVal.Valid {
+			s.ProjectID = projectIDVal.String
+		}
+		if subprojectIDVal.Valid {
+			s.SubprojectID = subprojectIDVal.String
 		}
 
 		sessions = append(sessions, &s)
@@ -1230,7 +1264,7 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 	       blocked_kind, blocked_reason, blocked_since, blocked_question, blocked_options, blocked_questions, blocked_reset_at, blocked_meta, activity,
 	       started_at, last_event_at, managed, tmux_name, pid, archived, node_path, name, entrypoint, kind, version, context_pct, git_branch,
 	       custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id,
-	       model, effort, permission_mode, yolo_mode, extra_dirs
+	       model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	FROM sessions
 	WHERE state != ?
 	ORDER BY last_event_at DESC;
@@ -1246,7 +1280,7 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 	for rows.Next() {
 		var s Session
 		var rootsStr, blockedKind, blockedReason, blockedQuestion, blockedOptions, blockedQuestions, blockedMetaVal, nodePath, sessName, entrypointVal, kindVal, versionVal, gitBranchVal sql.NullString
-		var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal sql.NullString
+		var customTitleVal, aiTitleVal, aiDescVal, firstPromptVal, lastPromptVal, accountIDVal, engineTypeVal, oldIDVal, currentTaskIDVal, modelVal, effortVal, permModeVal, extraDirsVal, workspaceIDVal, projectIDVal, subprojectIDVal sql.NullString
 		var ctxPct, isSupervisorVal, yoloModeVal sql.NullInt64
 		var blockedSince, blockedResetAt, lastStateChangeAt, metadataUpdatedAt sql.NullTime
 		var managedInt, archivedInt, isUnreadInt, isDoneInt, isLaterInt int
@@ -1256,7 +1290,7 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 			&blockedKind, &blockedReason, &blockedSince, &blockedQuestion, &blockedOptions, &blockedQuestions, &blockedResetAt, &blockedMetaVal, &s.Activity,
 			&s.StartedAt, &s.LastEventAt, &managedInt, &s.TmuxName, &s.PID, &archivedInt, &nodePath, &sessName, &entrypointVal, &kindVal, &versionVal, &ctxPct, &gitBranchVal,
 			&customTitleVal, &aiTitleVal, &aiDescVal, &firstPromptVal, &lastPromptVal, &isUnreadInt, &lastStateChangeAt, &isDoneInt, &isLaterInt, &accountIDVal, &engineTypeVal, &oldIDVal, &metadataUpdatedAt, &isSupervisorVal, &currentTaskIDVal,
-			&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal,
+			&modelVal, &effortVal, &permModeVal, &yoloModeVal, &extraDirsVal, &workspaceIDVal, &projectIDVal, &subprojectIDVal,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan active session in list: %w", err)
@@ -1378,6 +1412,15 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 		} else {
 			s.ExtraDirs = []string{}
 		}
+		if workspaceIDVal.Valid {
+			s.WorkspaceID = workspaceIDVal.String
+		}
+		if projectIDVal.Valid {
+			s.ProjectID = projectIDVal.String
+		}
+		if subprojectIDVal.Valid {
+			s.SubprojectID = subprojectIDVal.String
+		}
 
 		sessions = append(sessions, &s)
 	}
@@ -1412,6 +1455,13 @@ func (d *DB) SaveNode(node *TreeNode) error {
 	_, err := d.db.Exec(query, node.Path, node.ProjectDir, node.GitURL, node.CreatedAt, node.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to save node: %w", err)
+	}
+	if tx, txErr := d.db.Begin(); txErr == nil {
+		if _, _, _, mErr := ensureMigratedPathTx(tx, node.Path, node.ProjectDir, node.GitURL, node.CreatedAt, node.UpdatedAt); mErr == nil {
+			_ = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
 	}
 	return nil
 }
@@ -2254,6 +2304,9 @@ type Task struct {
 	GroupName       string            `json:"group_name"`
 	ProjectName     string            `json:"project_name"`
 	SubprojectName  string            `json:"subproject_name,omitempty"`
+	WorkspaceID     string            `json:"workspace_id,omitempty"`
+	ProjectID       string            `json:"project_id,omitempty"`
+	SubprojectID    string            `json:"subproject_id,omitempty"`
 	Status          string            `json:"status"`
 	Substatus       string            `json:"substatus"`
 	Notes           string            `json:"notes,omitempty"`
@@ -3566,6 +3619,9 @@ type SyncStatePayload struct {
 	SourceHost    string            `json:"source_host"`
 	Timestamp     time.Time         `json:"timestamp"`
 	Nodes         []TreeNode        `json:"nodes,omitempty"`
+	Workspaces    []Workspace       `json:"workspaces,omitempty"`
+	Projects      []Project         `json:"projects,omitempty"`
+	Subprojects   []Subproject      `json:"subprojects,omitempty"`
 	NodeHostPaths []NodeHostPath    `json:"node_host_paths,omitempty"`
 	Tasks         []Task            `json:"tasks,omitempty"`
 	Workstreams   []TaskWorkstream  `json:"workstreams,omitempty"`
@@ -3708,6 +3764,12 @@ func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePa
 		payload.Notes = syncNotes
 	}
 
+	// 6. 3-level hierarchy (workspaces, projects, subprojects)
+	ws, prjs, subs := d.exportHierarchyForSync(since)
+	payload.Workspaces = ws
+	payload.Projects = prjs
+	payload.Subprojects = subs
+
 	return payload, nil
 }
 
@@ -3717,6 +3779,9 @@ func (d *DB) ApplySyncState(payload *SyncStatePayload) ([]*Session, error) {
 	}
 
 	var updatedSessions []*Session
+
+	// 0. Reconcile 3-level hierarchy via LWW
+	d.applyHierarchySync(payload.Workspaces, payload.Projects, payload.Subprojects)
 
 	// 1. Reconcile Nodes via LWW
 	for _, incoming := range payload.Nodes {

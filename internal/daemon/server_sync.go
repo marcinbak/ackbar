@@ -63,6 +63,9 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 	if len(payload.Notes) > 0 {
 		s.broadcastNotesChanged("", "sync")
 	}
+	if len(payload.Workspaces) > 0 || len(payload.Projects) > 0 || len(payload.Subprojects) > 0 {
+		s.broadcastWorkspacesUpdated("", "sync")
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -276,6 +279,9 @@ func (s *Server) PullFromPeer(ctx context.Context, host *HostRecord) error {
 	}
 	if len(state.Notes) > 0 {
 		s.broadcastNotesChanged("", "sync")
+	}
+	if len(state.Workspaces) > 0 || len(state.Projects) > 0 || len(state.Subprojects) > 0 {
+		s.broadcastWorkspacesUpdated("", "sync")
 	}
 
 	if !state.Timestamp.IsZero() {
