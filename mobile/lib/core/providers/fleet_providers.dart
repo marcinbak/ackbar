@@ -10,6 +10,8 @@ import '../models/plan.dart';
 import '../models/session.dart';
 import '../models/tree_node.dart';
 import '../models/work_task.dart';
+import '../models/workspace.dart';
+import 'workspace_providers.dart';
 import '../network/api_client.dart';
 import '../network/sse_client.dart';
 import '../services/audio_companion_service.dart';
@@ -1294,16 +1296,32 @@ final fleetTreeProvider = Provider<List<FleetTreeFolderNode>>((ref) {
   final filteredSessions = ref.watch(filteredSessionsProvider);
   final nodes = ref.watch(fleetNodesProvider);
   final viewMode = ref.watch(fleetViewModeProvider);
+  final activeWs = ref.watch(activeWorkspaceProvider);
 
   // 1. Group sessions by resolved node path
   final sessionsByPath = <String, List<Session>>{};
   final unassigned = <Session>[];
 
   for (final s in filteredSessions) {
-    final resolved = resolveSessionNodePath(s, nodes, s.host);
+    var resolved = resolveSessionNodePath(s, nodes, s.host);
+    if (activeWs != null) {
+      final candidate = resolved.isNotEmpty && s.nodePath.isEmpty
+          ? s.copyWith(nodePath: resolved)
+          : s;
+      if (!sessionMatchesWorkspace(candidate, activeWs)) {
+        continue;
+      }
+      if (resolved.isNotEmpty &&
+          !nodePathMatchesWorkspace(resolved, activeWs)) {
+        final parts = resolved.split('/');
+        resolved = parts.length > 1
+            ? '${activeWs.name}/${parts.sublist(1).join('/')}'
+            : activeWs.name;
+      }
+    }
     if (resolved.isNotEmpty) {
       sessionsByPath.putIfAbsent(resolved, () => []).add(s);
-    } else {
+    } else if (activeWs == null) {
       unassigned.add(s);
     }
   }
@@ -1313,9 +1331,26 @@ final fleetTreeProvider = Provider<List<FleetTreeFolderNode>>((ref) {
   if (viewMode != FleetViewMode.supervisors) {
     for (final node in nodes) {
       if (node.path.isNotEmpty) {
+        if (activeWs != null &&
+            !nodePathMatchesWorkspace(node.path, activeWs)) {
+          continue;
+        }
         final parts = node.path.split('/');
         for (int i = 1; i <= parts.length; i++) {
           allGroupPaths.add(parts.sublist(0, i).join('/'));
+        }
+      }
+    }
+    if (activeWs != null) {
+      allGroupPaths.add(activeWs.name);
+      for (final p in activeWs.projects) {
+        if (p.name.isEmpty) continue;
+        final projPath = '${activeWs.name}/${p.name}';
+        allGroupPaths.add(projPath);
+        for (final sp in p.subprojects) {
+          if (sp.name.isNotEmpty) {
+            allGroupPaths.add('$projPath/${sp.name}');
+          }
         }
       }
     }
@@ -1387,9 +1422,21 @@ final fleetTreeProvider = Provider<List<FleetTreeFolderNode>>((ref) {
     );
   }
 
-  // Build root nodes (paths without '/')
-  final sortedRootPaths = allGroupPaths.where((p) => !p.contains('/')).toList()
-    ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  // Build root nodes (promote depth-2 Projects when a Workspace is active)
+  final List<String> sortedRootPaths;
+  if (activeWs != null) {
+    final prefix = '${activeWs.name.toLowerCase()}/';
+    sortedRootPaths = allGroupPaths.where((p) {
+      final lower = p.toLowerCase();
+      if (!lower.startsWith(prefix)) return false;
+      final rel = p.substring(prefix.length);
+      return rel.isNotEmpty && !rel.contains('/');
+    }).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  } else {
+    sortedRootPaths = allGroupPaths.where((p) => !p.contains('/')).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
 
   final rootFolders = <FleetTreeFolderNode>[];
   for (final rootPath in sortedRootPaths) {
@@ -1619,8 +1666,12 @@ final discoveredTaskGroupsProvider = Provider<List<String>>((ref) {
 final pillarTasksProvider = Provider<Map<String, List<WorkTask>>>((ref) {
   final allTasks = ref.watch(tasksProvider);
   final groupFilter = ref.watch(taskGroupFilterProvider);
+  final activeWs = ref.watch(activeWorkspaceProvider);
 
   final filtered = allTasks.where((t) {
+    if (activeWs != null) {
+      return taskMatchesWorkspace(t, activeWs);
+    }
     if (groupFilter != 'all') {
       if (t.groupName.toLowerCase() != groupFilter.toLowerCase()) {
         return false;
@@ -1658,20 +1709,27 @@ final audioCompanionServiceProvider =
 
 final attentionPendingSessionsProvider = Provider<List<Session>>((ref) {
   final sessions = ref.watch(fleetSessionsProvider);
-  return sessions
-      .where((s) => !s.deleted && !s.archived && !s.isDone && s.isBlocked)
-      .toList();
+  final activeWs = ref.watch(activeWorkspaceProvider);
+  return sessions.where((s) {
+    if (s.deleted || s.archived || s.isDone || !s.isBlocked) return false;
+    if (activeWs != null && !sessionMatchesWorkspace(s, activeWs)) return false;
+    return true;
+  }).toList();
 });
 
 final inProgressSessionsProvider = Provider<List<Session>>((ref) {
   final sessions = ref.watch(fleetSessionsProvider);
-  return sessions
-      .where((s) =>
-          !s.deleted &&
-          !s.archived &&
-          !s.isDone &&
-          s.state == SessionState.working)
-      .toList();
+  final activeWs = ref.watch(activeWorkspaceProvider);
+  return sessions.where((s) {
+    if (s.deleted ||
+        s.archived ||
+        s.isDone ||
+        s.state != SessionState.working) {
+      return false;
+    }
+    if (activeWs != null && !sessionMatchesWorkspace(s, activeWs)) return false;
+    return true;
+  }).toList();
 });
 
 final attentionBadgeCountProvider = Provider<int>((ref) {

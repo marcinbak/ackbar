@@ -6,6 +6,7 @@ import '../core/models/plan.dart';
 import '../core/models/session.dart';
 import '../core/models/work_task.dart';
 import '../core/providers/fleet_providers.dart';
+import '../core/providers/workspace_providers.dart';
 import '../core/providers/tablet_workspace_provider.dart';
 import '../core/services/app_lifecycle_sync_observer.dart';
 import '../core/theme/app_colors.dart';
@@ -55,10 +56,19 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       refreshHosts: () => ref.read(hostsListProvider.notifier).refreshHosts(),
       refreshSessions: () =>
           ref.read(fleetSessionsProvider.notifier).refreshSessions(),
-      refreshNodes: () => ref.read(fleetNodesProvider.notifier).refreshNodes(),
+      refreshNodes: () async {
+        await Future.wait([
+          ref.read(fleetNodesProvider.notifier).refreshNodes(),
+          ref.read(workspacesProvider.notifier).refreshWorkspaces(),
+        ]);
+      },
       getHosts: () => ref.read(hostsListProvider),
     );
     _lifecycleObserver!.start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(workspacesProvider.notifier).refreshWorkspaces();
+    });
     if (widget.initialRoute != null &&
         widget.initialRoute!.isNotEmpty &&
         widget.initialRoute != '/') {

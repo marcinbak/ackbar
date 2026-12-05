@@ -23,6 +23,7 @@ class AckbarAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String version;
   final bool showVersion;
   final List<HostStatusIndicator>? hosts;
+  final Widget? titleTrailing;
   final List<Widget>? actions;
   final bool showBackButton;
   final VoidCallback? onBackPressed;
@@ -34,6 +35,7 @@ class AckbarAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.version = AppVersion.displayVersion,
     this.showVersion = false,
     this.hosts,
+    this.titleTrailing,
     this.actions,
     this.showBackButton = false,
     this.onBackPressed,
@@ -106,6 +108,10 @@ class AckbarAppBar extends StatelessWidget implements PreferredSizeWidget {
                 ),
               ),
             ),
+          ],
+          if (titleTrailing != null) ...[
+            const SizedBox(width: 8),
+            titleTrailing!,
           ],
         ],
       ),

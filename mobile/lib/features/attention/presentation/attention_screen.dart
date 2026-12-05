@@ -10,6 +10,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/ackbar_app_bar.dart';
+import '../../../core/widgets/workspace_dropdown.dart';
 import '../../../core/widgets/agent_logo.dart';
 import '../../../core/widgets/glass_card.dart';
 import '../../../core/widgets/segmented_filter_tabs.dart';
@@ -93,7 +94,10 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
     if (ResponsiveBreakpoints.isAttentionSplit(context)) {
       return const Scaffold(
         backgroundColor: AppColors.background,
-        appBar: AckbarAppBar(title: 'ATTENTION CONTROL'),
+        appBar: AckbarAppBar(
+          title: 'ATTENTION CONTROL',
+          titleTrailing: WorkspaceDropdown(),
+        ),
         body: TabletAttentionView(),
       );
     }
@@ -124,6 +128,7 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
       backgroundColor: AppColors.background,
       appBar: const AckbarAppBar(
         title: 'ATTENTION CONTROL',
+        titleTrailing: WorkspaceDropdown(),
       ),
       body: Column(
         children: [

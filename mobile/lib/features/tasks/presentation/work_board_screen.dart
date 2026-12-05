@@ -7,6 +7,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/ackbar_app_bar.dart';
+import '../../../core/widgets/workspace_dropdown.dart';
 import '../../../core/widgets/segmented_filter_tabs.dart';
 import '../../plans/presentation/plans_screen.dart';
 import 'tablet_work_board_kanban.dart';
@@ -79,6 +80,7 @@ class _WorkBoardScreenState extends ConsumerState<WorkBoardScreen> {
 
     final appBar = AckbarAppBar(
       title: 'WORK BOARD',
+      titleTrailing: const WorkspaceDropdown(),
       actions: [
         TextButton.icon(
           onPressed: () {

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/models/session.dart';
 import '../../../core/navigation/session_navigator.dart';
 import '../../../core/providers/fleet_providers.dart';
+import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
@@ -56,6 +57,7 @@ class _FleetTreePaneState extends ConsumerState<FleetTreePane> {
         ref.read(hostsListProvider.notifier).refreshHosts(),
         ref.read(fleetSessionsProvider.notifier).refreshSessions(),
         ref.read(fleetNodesProvider.notifier).refreshNodes(),
+        ref.read(workspacesProvider.notifier).refreshWorkspaces(),
       ]),
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(
