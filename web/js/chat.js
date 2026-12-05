@@ -2060,9 +2060,18 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
     });
 
     btnDismiss.addEventListener('click', async () => {
-      if (card.classList.contains('answered')) return;
-      lockQuestionCard('<span class="interactive-answered-badge">✕ Dismissed</span>');
-      await submitSessionResponse(tabObj, 'dismiss', '', requestId);
+      if (card.classList.contains('answered') || btnDismiss.disabled) return;
+      btnSubmit.disabled = true;
+      btnDismiss.disabled = true;
+      btnDismiss.textContent = 'Dismissing...';
+      const ok = await submitSessionResponse(tabObj, 'dismiss', '', requestId);
+      if (ok) {
+        lockQuestionCard('<span class="interactive-answered-badge">✕ Dismissed</span>');
+      } else if (!card.classList.contains('answered')) {
+        btnSubmit.disabled = false;
+        btnDismiss.disabled = false;
+        btnDismiss.textContent = 'Dismiss';
+      }
     });
   }
 
@@ -2071,16 +2080,17 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
 }
 
 async function submitSessionResponse(tabObj, action, value, requestId = null) {
-  if (!tabObj || !tabObj.session) return;
+  if (!tabObj || !tabObj.session) return false;
   const sessionId = tabObj.session.id;
   const baseUrl = getSessionBaseUrl(sessionId, tabObj.session);
   const effectiveRequestId = requestId !== null
     ? requestId
     : ((tabObj.session.blocked && tabObj.session.blocked.request_id) || '');
   const isDismiss = action === 'dismiss';
+  const seqBefore = tabObj._chatStateSeq || 0;
 
-  tabObj.session.blocked = null;
   if (!isDismiss) {
+    tabObj.session.blocked = null;
     tabObj.session.state = 1;
     if (value) {
       appendChatMessage(tabObj, {
@@ -2107,25 +2117,34 @@ async function submitSessionResponse(tabObj, action, value, requestId = null) {
     if (!res.ok) {
       const errText = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
       console.error('Failed to submit response:', errText);
-      setChatSending(tabObj, false);
-      return;
+      if (!isDismiss || ((tabObj._chatStateSeq || 0) === seqBefore && tabObj.sending)) {
+        setChatSending(tabObj, false);
+      }
+      return false;
     }
     if (isDismiss) {
       const data = typeof res.json === 'function' ? await res.json().catch(() => null) : null;
-      if (data && data.status === 'dismissed') {
-        tabObj.session.state = 3;
-        if (Array.isArray(state.sessions)) {
-          const match = state.sessions.find(s => s.id === sessionId || (tabObj.session.native_id && s.native_id === tabObj.session.native_id));
-          if (match) match.state = 3;
+      if ((tabObj._chatStateSeq || 0) === seqBefore) {
+        tabObj.session.blocked = null;
+        if (data && data.status === 'dismissed') {
+          tabObj.session.state = 3;
+          if (Array.isArray(state.sessions)) {
+            const match = state.sessions.find(s => s.id === sessionId || (tabObj.session.native_id && s.native_id === tabObj.session.native_id));
+            if (match) match.state = 3;
+          }
+          setChatSending(tabObj, false);
+        } else {
+          setChatSending(tabObj, true);
         }
-        setChatSending(tabObj, false);
-      } else {
-        setChatSending(tabObj, true);
       }
     }
+    return true;
   } catch (err) {
     console.error('Error submitting response to daemon:', err);
-    setChatSending(tabObj, false);
+    if (!isDismiss || ((tabObj._chatStateSeq || 0) === seqBefore && tabObj.sending)) {
+      setChatSending(tabObj, false);
+    }
+    return false;
   }
 }
 
@@ -5911,6 +5930,7 @@ function handleChatStreamEvent(tabObj, evt) {
 
   switch (evt.type) {
     case 'interactive_block': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       flushActiveTurnStreamRender(tabObj);
       const activeMsg = tabObj.activeTurnMsgEl ||
         tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
@@ -5959,6 +5979,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'control_resolved': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj.chatMessagesEl?.querySelectorAll('.chat-interactive-card:not(.answered)').forEach(card => card.remove());
       if (!tabObj.session) tabObj.session = {};
       tabObj.session.blocked = null;
@@ -6393,6 +6414,7 @@ function handleChatStreamEvent(tabObj, evt) {
 
     case 'done':
     case 'turn_complete': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6506,6 +6528,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'turn_cancelled': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);
@@ -6545,6 +6568,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'error': {
+      tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
       tabObj._lastPromptDispatchedAt = 0;
       if (tabObj._idleReconcileTimer) {
         clearTimeout(tabObj._idleReconcileTimer);

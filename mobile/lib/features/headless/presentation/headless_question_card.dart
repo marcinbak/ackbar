@@ -11,12 +11,14 @@ class HeadlessQuestionCard extends ConsumerStatefulWidget {
   final Session session;
   final Blocked blocked;
   final VoidCallback? onResolved;
+  final VoidCallback? onDismissedIdle;
 
   const HeadlessQuestionCard({
     super.key,
     required this.session,
     required this.blocked,
     this.onResolved,
+    this.onDismissedIdle,
   });
 
   @override
@@ -149,6 +151,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     if (_isBusy || _answered) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final onResolved = widget.onResolved;
+    final onDismissedIdle = widget.onDismissedIdle;
     final submittedSessionId = widget.session.id;
     final submittedKind = widget.blocked.kind;
     final submittedRequestId = widget.blocked.requestId;
@@ -160,7 +163,9 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       _errorMessage = null;
     });
 
-    final ok = await ref.read(fleetSessionsProvider.notifier).respondToSession(
+    final res = await ref
+        .read(fleetSessionsProvider.notifier)
+        .respondToSessionWithResult(
           sessionId: widget.session.id,
           session: widget.session,
           action: action,
@@ -176,14 +181,18 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
         widget.blocked.since == submittedSince &&
         widget.blocked.question == submittedQuestion &&
         widget.blocked.command == submittedCommand;
-    if (ok) {
+    if (res.ok) {
       if (!stillSameBlock) return;
       setState(() {
         _isBusy = false;
         _answered = true;
         _dismissed = action == 'dismiss';
       });
-      onResolved?.call();
+      if (res.isDismissedIdle && onDismissedIdle != null) {
+        onDismissedIdle();
+      } else {
+        onResolved?.call();
+      }
       return;
     }
 

@@ -18,6 +18,23 @@ class ApiHttpException implements Exception {
   String toString() => 'ApiHttpException($statusCode): $message';
 }
 
+class SessionRespondResult {
+  final bool ok;
+  final String status;
+  final String mode;
+  final String state;
+
+  const SessionRespondResult({
+    required this.ok,
+    this.status = '',
+    this.mode = '',
+    this.state = '',
+  });
+
+  bool get isDismissedIdle =>
+      status == 'dismissed' || (mode != 'stdio_control' && state == 'idle');
+}
+
 /// HTTP Client communicating with ackbard daemon control plane endpoints.
 class ApiClient {
   final http.Client _client;
@@ -147,6 +164,24 @@ class ApiClient {
     required String value,
     String? requestId,
     String? authToken,
+  }) =>
+      respondToSessionDetailed(
+        hostUrl,
+        id: id,
+        action: action,
+        value: value,
+        requestId: requestId,
+        authToken: authToken,
+      ).then((r) => r.ok);
+
+  /// POST /v1/sessions/respond returning daemon response metadata.
+  Future<SessionRespondResult> respondToSessionDetailed(
+    String hostUrl, {
+    required String id,
+    required String action,
+    required String value,
+    String? requestId,
+    String? authToken,
   }) async {
     final clean = _cleanUrl(hostUrl);
     final uri = Uri.parse('$clean/v1/sessions/respond');
@@ -165,9 +200,30 @@ class ApiClient {
             }),
           )
           .timeout(const Duration(seconds: 5));
-      return response.statusCode == 200;
+      if (response.statusCode != 200) {
+        return const SessionRespondResult(ok: false);
+      }
+      var status = '';
+      var mode = '';
+      var state = '';
+      if (response.body.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            status = decoded['status']?.toString() ?? '';
+            mode = decoded['mode']?.toString() ?? '';
+            state = decoded['state']?.toString() ?? '';
+          }
+        } catch (_) {}
+      }
+      return SessionRespondResult(
+        ok: true,
+        status: status,
+        mode: mode,
+        state: state,
+      );
     } catch (_) {
-      return false;
+      return const SessionRespondResult(ok: false);
     }
   }
 

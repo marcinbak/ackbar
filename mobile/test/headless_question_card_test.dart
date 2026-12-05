@@ -684,6 +684,161 @@ void main() {
           findsOneWidget);
       expect(find.text('Working...'), findsNothing);
     });
+
+    testWidgets(
+        'dismissing non-control question returns ChatScreen to idle while stdio_control dismiss keeps working state',
+        (tester) async {
+      final responded = <Map<String, dynamic>>[];
+      var respondBody = '{"status":"dismissed","state":"idle"}';
+      final qSession = _makeBlockedSession(
+        kind: BlockKind.question,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          requestId: 'req_chat_dismiss_1',
+          reason: 'Need input',
+          question: 'Pick engine?',
+          options: const ['SQLite', 'Postgres'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+      );
+      var activeBlocked = qSession.blocked!;
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': qSession.id,
+              'messages': const [],
+              'in_flight_turn': {
+                'turn_id': 'turn-q-dismiss',
+                'last_seq': 2,
+                'active': false,
+                'blocked': activeBlocked.toJson(),
+              },
+            }),
+            200,
+          );
+        }
+        if (req.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (req.url.path == '/v1/sessions/respond') {
+          responded.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response(respondBody, 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final container1 = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
+          sseClientProvider.overrideWithValue(_EmptySSEClient()),
+          hostsListProvider.overrideWith((_) => _FakeHostsNotifier([
+                HostRecord(
+                  name: 'local',
+                  url: 'http://127.0.0.1:7777',
+                  online: true,
+                  createdAt: DateTime.utc(2026, 12, 4),
+                ),
+              ])),
+        ],
+      );
+      addTearDown(container1.dispose);
+      container1.read(fleetSessionsProvider.notifier).setSessions([qSession]);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container1,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ChatScreen(session: qSession),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(responded, hasLength(1));
+      expect(responded.first['action'], 'dismiss');
+      expect(
+          find.byKey(const ValueKey('headless_question_card')), findsNothing);
+      expect(find.text('Working...'), findsNothing);
+      expect(find.byIcon(Icons.stop_circle_rounded), findsNothing);
+      expect(
+        container1
+            .read(fleetSessionsProvider)
+            .firstWhere((s) => s.id == qSession.id)
+            .state,
+        SessionState.idle,
+      );
+
+      // stdio_control dismiss keeps working state and cancel button
+      respondBody = '{"status":"ok","mode":"stdio_control","state":"working"}';
+      final ctrlSession = _makeBlockedSession(
+        kind: BlockKind.question,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          requestId: 'req_chat_dismiss_2',
+          reason: 'Need input',
+          question: 'Pick engine?',
+          options: const ['SQLite', 'Postgres'],
+          since: DateTime.utc(2026, 12, 4),
+        ),
+      );
+      activeBlocked = ctrlSession.blocked!;
+      final container2 = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
+          sseClientProvider.overrideWithValue(_EmptySSEClient()),
+          hostsListProvider.overrideWith((_) => _FakeHostsNotifier([
+                HostRecord(
+                  name: 'local',
+                  url: 'http://127.0.0.1:7777',
+                  online: true,
+                  createdAt: DateTime.utc(2026, 12, 4),
+                ),
+              ])),
+        ],
+      );
+      addTearDown(container2.dispose);
+      container2
+          .read(fleetSessionsProvider.notifier)
+          .setSessions([ctrlSession]);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container2,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: ChatScreen(session: ctrlSession),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(responded, hasLength(2));
+      expect(
+          find.byKey(const ValueKey('headless_question_card')), findsNothing);
+      expect(find.text('Working...'), findsOneWidget);
+      expect(find.byIcon(Icons.stop_circle_rounded), findsOneWidget);
+      expect(
+        container2
+            .read(fleetSessionsProvider)
+            .firstWhere((s) => s.id == ctrlSession.id)
+            .state,
+        SessionState.working,
+      );
+    });
   });
 
   group('HeadlessQuestionCard In-Flight Supersession Tests', () {
