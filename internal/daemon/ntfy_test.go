@@ -244,6 +244,18 @@ func TestNtfy_SessionBlockedPayload(t *testing.T) {
 	if dupPayload != nil {
 		t.Errorf("expected duplicate suppression, got non-nil payload: %+v", dupPayload)
 	}
+
+	// 4. Nil Blocked payload must never emit a notification
+	sessNilBlocked := &Session{
+		ID:       "claude-code:local:sess_nil_blocked",
+		Name:     "Working Session",
+		State:    StateBlocked,
+		Activity: "Thinking...",
+		Blocked:  nil,
+	}
+	if p := s.buildSessionBlockedPayload(StateWorking, sessNilBlocked); p != nil {
+		t.Errorf("expected nil payload when sess.Blocked is nil, got %+v", p)
+	}
 }
 
 func TestNtfy_DuplicateSuppression(t *testing.T) {

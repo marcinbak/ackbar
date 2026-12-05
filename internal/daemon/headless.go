@@ -282,7 +282,9 @@ func (h *HeadlessRunner) ClearInteractiveBlockAndWait(sessionID string, timeout 
 				}
 			}
 		}
+		h.clearBlockedControlTurnsLocked(sessionID, nativeID)
 		h.mu.Unlock()
+		h.syncSleepInhibitor()
 		return
 	}
 
@@ -294,17 +296,16 @@ func (h *HeadlessRunner) ClearInteractiveBlockAndWait(sessionID string, timeout 
 		delete(h.warmWorkers, nativeID)
 	}
 	delete(h.interactiveBlocks, sessionID)
-	delete(h.blockedControlTurns, sessionID)
 	delete(h.activePrompts, sessionID)
 	delete(h.activeTurns, sessionID)
 	h.respondedWhileStopping[sessionID] = true
 	if nativeID != "" {
 		delete(h.interactiveBlocks, nativeID)
-		delete(h.blockedControlTurns, nativeID)
 		delete(h.activePrompts, nativeID)
 		delete(h.activeTurns, nativeID)
 		h.respondedWhileStopping[nativeID] = true
 	}
+	h.clearBlockedControlTurnsLocked(sessionID, nativeID)
 
 	cmd := h.processes[sessionID]
 	if cmd == nil && nativeID != "" {
@@ -712,10 +713,32 @@ func (h *HeadlessRunner) MigrateSession(oldID, newID string) {
 		delete(h.runtimeModels, oldID)
 		h.runtimeModels[newID] = m
 	}
+	var oldNative, newNative string
+	if parts := strings.Split(oldID, ":"); len(parts) == 3 {
+		oldNative = parts[2]
+	}
+	if parts := strings.Split(newID, ":"); len(parts) == 3 {
+		newNative = parts[2]
+	}
+	migratedBlocked := false
 	if blocked, exists := h.blockedControlTurns[oldID]; exists {
 		delete(h.blockedControlTurns, oldID)
 		if blocked {
-			h.blockedControlTurns[newID] = true
+			migratedBlocked = true
+		}
+	}
+	if oldNative != "" && oldNative != newNative {
+		if blocked, exists := h.blockedControlTurns[oldNative]; exists {
+			delete(h.blockedControlTurns, oldNative)
+			if blocked {
+				migratedBlocked = true
+			}
+		}
+	}
+	if migratedBlocked {
+		h.blockedControlTurns[newID] = true
+		if newNative != "" {
+			h.blockedControlTurns[newNative] = true
 		}
 	}
 	if cnt, exists := h.bgTaskCounts[oldID]; exists {
