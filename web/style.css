@@ -344,6 +344,28 @@ body, html {
 }
 
 /* Mode Switcher (Workspace vs Work Board) */
+.workspace-select {
+  height: 28px;
+  max-width: 180px;
+  padding: 0 24px 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-bright);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+  outline: none;
+}
+.workspace-select:hover {
+  background: var(--bg-card-hover);
+}
+.workspace-select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
 .app-mode-switcher {
   display: flex;
   align-items: center;

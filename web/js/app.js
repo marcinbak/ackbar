@@ -1,5 +1,6 @@
 // Ackbar GUI Application Main Entrypoint (ES Module)
 import { state, el, saveCollapsedGroups } from './state.js';
+import { getActiveWorkspace, saveStoredWorkspaceId, registerWorkspaceSelectorRenderer } from './workspaces.js';
 import './auth.js';
 import {
   configureMarked,
@@ -17,6 +18,7 @@ import {
   fetchHosts,
   renderHosts,
   fetchTreeNodes,
+  fetchWorkspaces,
   fetchSessions,
   fetchSettings,
   fetchProviders,
@@ -88,9 +90,31 @@ import {
 } from './modals.js';
 import { updateStatusbar, resetStatusbar } from './statusbar.js';
 import { copyTextToClipboard } from './chat.js';
-import { initWorkBoard } from './tasks.js';
+import { initWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { initNotes } from './notes.js';
 
+
+function renderWorkspaceSelector() {
+  const select = el.workspaceSelect || document.getElementById('workspaceSelect');
+  if (!select) return;
+  const list = Array.isArray(state.workspaces) ? state.workspaces : [];
+  if (list.length === 0) {
+    select.style.display = 'none';
+    select.innerHTML = '';
+    return;
+  }
+  const active = getActiveWorkspace(state);
+  if (active && state.activeWorkspaceId !== active.id) {
+    state.activeWorkspaceId = active.id;
+    saveStoredWorkspaceId(active.id);
+  }
+  select.innerHTML = list.map(ws => {
+    const selected = active && ws.id === active.id ? 'selected' : '';
+    return `<option value="${escapeHtml(ws.id)}" ${selected}>${escapeHtml(ws.name)}</option>`;
+  }).join('');
+  select.style.display = '';
+}
+registerWorkspaceSelectorRenderer(renderWorkspaceSelector);
 
 async function init() {
   setupEventListeners();
@@ -100,8 +124,11 @@ async function init() {
   await fetchSettings();
   await fetchProviders();
   await fetchHosts();
+  await fetchWorkspaces();
+  renderWorkspaceSelector();
   await fetchTreeNodes();
   await fetchSessions();
+  syncWorkBoardToActiveWorkspace();
   restorePersistedTabs();
   connectSSE();
   setupResizer();
@@ -126,6 +153,17 @@ async function init() {
 }
 
 function setupEventListeners() {
+  const wsSelect = el.workspaceSelect || document.getElementById('workspaceSelect');
+  if (wsSelect) {
+    wsSelect.addEventListener('change', () => {
+      const nextId = wsSelect.value || '';
+      state.activeWorkspaceId = nextId;
+      saveStoredWorkspaceId(nextId);
+      renderTree();
+      syncWorkBoardToActiveWorkspace();
+    });
+  }
+
   // Dismiss context menus on outside click or escape
   document.addEventListener('click', () => {
     hideContextMenu();

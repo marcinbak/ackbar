@@ -15,6 +15,7 @@ import { updateOpenTabsState, applyTabStripVisibility } from './tabs.js';
 import { showModal, hideModal, showHostSummaryModal, showUpdateModal } from './modals.js';
 import { isFleetUpdateBadgeActive, syncNavbarUpdateBadge, configureFleetUpdateUI, runSingleHostUpdate } from './fleet-update.js';
 import { applyTheme, getStoredThemeId } from './theme.js';
+import { resolveActiveWorkspace, saveStoredWorkspaceId } from './workspaces.js';
 
 // Fetch Providers
 async function fetchProviders() {
@@ -242,6 +243,51 @@ function renderHosts() {
     span.addEventListener('click', () => showHostSummaryModal(h));
     el.hostList.appendChild(span);
   });
+}
+
+async function fetchWorkspaces() {
+  try {
+    const res = await fetch('/v1/workspaces?include_tree=true');
+    if (!res.ok) return state.workspaces || [];
+    const list = (await res.json()) || [];
+    state.workspaces = Array.isArray(list) ? list : [];
+    const active = resolveActiveWorkspace(state.workspaces, state.activeWorkspaceId);
+    const nextId = active ? active.id : '';
+    if (nextId !== state.activeWorkspaceId) {
+      state.activeWorkspaceId = nextId;
+      saveStoredWorkspaceId(nextId);
+    }
+    return state.workspaces;
+  } catch (err) {
+    console.warn('Failed to fetch workspaces:', err);
+    return state.workspaces || [];
+  }
+}
+
+async function createWorkspace(payload) {
+  const res = await fetch('/v1/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function updateWorkspace(id, payload) {
+  const res = await fetch(`/v1/workspaces/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 // Fetch Tree Nodes across all available hosts
@@ -1014,6 +1060,9 @@ export {
   fetchHosts,
   renderHosts,
   fetchTreeNodes,
+  fetchWorkspaces,
+  createWorkspace,
+  updateWorkspace,
   lastReconnectAttempt,
   fetchSessions,
   fetchSettings,

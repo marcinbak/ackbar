@@ -30,7 +30,8 @@ import {
   showContextMenu,
   showGroupContextMenu
 } from './context-menu.js';
-import { showNewSessionModal, openHandoverModal } from './modals.js';
+import { showNewSessionModal, openHandoverModal, showNewGroupModal } from './modals.js';
+import { getActiveWorkspace, sessionMatchesWorkspace, nodePathMatchesWorkspace, rewritePathForWorkspace } from './workspaces.js';
 
 
 function getSessionTimestamp(s) {
@@ -443,17 +444,31 @@ function renderTree() {
 
   const query = state.searchQuery.toLowerCase().trim();
   const supervisorsOnly = state.sidebarViewMode === 'supervisors';
+  const activeWorkspace = getActiveWorkspace(state);
 
-  // Pre-discover known group paths from registered tree nodes
   const knownGroupPaths = new Set();
   state.treeNodes.forEach(node => {
     if (node.path) {
+      if (activeWorkspace && !nodePathMatchesWorkspace(node.path, activeWorkspace)) return;
       const parts = node.path.split('/');
       for (let i = 1; i <= parts.length; i++) {
         knownGroupPaths.add(parts.slice(0, i).join('/'));
       }
     }
   });
+  if (activeWorkspace && Array.isArray(activeWorkspace.projects)) {
+    knownGroupPaths.add(activeWorkspace.name);
+    activeWorkspace.projects.forEach(p => {
+      if (!p || !p.name) return;
+      const projPath = `${activeWorkspace.name}/${p.name}`;
+      knownGroupPaths.add(projPath);
+      if (Array.isArray(p.subprojects)) {
+        p.subprojects.forEach(sp => {
+          if (sp && sp.name) knownGroupPaths.add(`${projPath}/${sp.name}`);
+        });
+      }
+    });
+  }
 
   // 1. Group sessions by exact logical node path
   const sessionsByPath = new Map();
@@ -514,11 +529,17 @@ function renderTree() {
     }
 
     if (assignedPath) {
+      if (activeWorkspace && !sessionMatchesWorkspace({ ...sess, node_path: assignedPath }, activeWorkspace)) {
+        return;
+      }
+      if (activeWorkspace && sess.workspace_id === activeWorkspace.id && !nodePathMatchesWorkspace(assignedPath, activeWorkspace)) {
+        assignedPath = rewritePathForWorkspace(assignedPath, activeWorkspace.name);
+      }
       if (!sessionsByPath.has(assignedPath)) {
         sessionsByPath.set(assignedPath, []);
       }
       sessionsByPath.get(assignedPath).push(sess);
-    } else {
+    } else if (!activeWorkspace || (supervisorsOnly && (!sess.workspace_id || sess.workspace_id === activeWorkspace.id))) {
       unassigned.push(sess);
     }
   });
@@ -527,14 +548,7 @@ function renderTree() {
   const allGroupPaths = new Set();
 
   if (!supervisorsOnly) {
-    state.treeNodes.forEach(node => {
-      if (node.path) {
-        const parts = node.path.split('/');
-        for (let i = 1; i <= parts.length; i++) {
-          allGroupPaths.add(parts.slice(0, i).join('/'));
-        }
-      }
-    });
+    knownGroupPaths.forEach(gp => allGroupPaths.add(gp));
   }
 
   sessionsByPath.forEach((sessList, path) => {
@@ -626,7 +640,7 @@ function renderTree() {
 
     const title = document.createElement('span');
     title.className = 'tree-group-title';
-    title.textContent = indentLevel === 0 ? path : leafName;
+    title.textContent = leafName;
 
     headerEl.appendChild(chevron);
     headerEl.appendChild(title);
@@ -689,12 +703,48 @@ function renderTree() {
     return groupEl;
   }
 
-  // 4. Render Root Groups (paths without "/")
-  sortedGroupPaths.forEach(path => {
-    if (!path.includes('/')) {
-      el.treeContainer.appendChild(renderGroupBranch(path, 0));
+  if (activeWorkspace) {
+    const wsPrefix = activeWorkspace.name + '/';
+    const projectPaths = sortedGroupPaths.filter(path => {
+      if (!path.toLowerCase().startsWith(wsPrefix.toLowerCase())) return false;
+      const rel = path.slice(wsPrefix.length);
+      return rel.length > 0 && !rel.includes('/');
+    });
+    const directWsSessions = [];
+    sessionsByPath.forEach((list, key) => {
+      if (key && key.toLowerCase() === activeWorkspace.name.toLowerCase()) {
+        directWsSessions.push(...list);
+      }
+    });
+
+    if (projectPaths.length === 0 && directWsSessions.length === 0 && !supervisorsOnly) {
+      const emptyBox = document.createElement('div');
+      emptyBox.className = 'tree-group-empty-hint';
+      emptyBox.style.padding = '16px 12px';
+      emptyBox.style.textAlign = 'center';
+      emptyBox.innerHTML = `<div style="margin-bottom:8px;">No projects in <strong>${escapeHtml(activeWorkspace.name)}</strong></div>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-secondary btn-sm';
+      btn.textContent = '+ New Project';
+      btn.addEventListener('click', () => showNewGroupModal(`${activeWorkspace.name}/`));
+      emptyBox.appendChild(btn);
+      el.treeContainer.appendChild(emptyBox);
+    } else {
+      if (directWsSessions.length > 0) {
+        appendCategorizedActiveSessions(el.treeContainer, activeWorkspace.name, sortSessionsByInteraction(directWsSessions));
+      }
+      projectPaths.forEach(path => {
+        el.treeContainer.appendChild(renderGroupBranch(path, 0));
+      });
     }
-  });
+  } else {
+    sortedGroupPaths.forEach(path => {
+      if (!path.includes('/')) {
+        el.treeContainer.appendChild(renderGroupBranch(path, 0));
+      }
+    });
+  }
 
   // 5. Render Unassigned Group if non-empty (sorted by newest/active interaction first)
   if (unassigned.length > 0) {

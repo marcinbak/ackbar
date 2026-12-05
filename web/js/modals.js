@@ -19,6 +19,9 @@ import {
   fetchHosts,
   fetchSessions,
   fetchTreeNodes,
+  fetchWorkspaces,
+  createWorkspace,
+  updateWorkspace,
   fetchSettings,
   updateSettings,
   handleReconnectHost,
@@ -33,6 +36,8 @@ import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
 import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
+import { getActiveWorkspace, resolveWorkspaceSpawnDefaultsUI, saveStoredWorkspaceId, notifyWorkspaceSelectorRender } from './workspaces.js';
+import { syncWorkBoardToActiveWorkspace } from './tasks.js';
 
 
 function showSettingsModal() {
@@ -262,6 +267,33 @@ function showSettingsModal() {
         </div>
       </div>
 
+      <div class="settings-section" id="settingsWorkspaceSection">
+        <div class="settings-section-title"><span>🗂️</span> Active Workspace Defaults</div>
+        <div class="settings-section-desc">Configure default agent and per-agent account profile for the selected workspace, or create a new workspace.</div>
+        <div id="settingsWorkspaceBody" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <input type="text" id="settingWsName" class="form-input" placeholder="Workspace name" maxlength="64" style="flex: 1; min-width: 140px;" />
+            <select id="settingWsDefaultAgent" class="form-input" style="flex: 1; min-width: 140px;">
+              <option value="">No default agent</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="codex">OpenAI Codex</option>
+              <option value="grok">xAI Grok</option>
+              <option value="opencode">OpenCode</option>
+            </select>
+            <select id="settingWsDefaultAccount" class="form-input" style="flex: 1; min-width: 150px;">
+              <option value="">Host default profile</option>
+            </select>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button class="btn btn-secondary btn-sm" id="btnSaveWorkspaceDefaults" type="button">Save Workspace Defaults</button>
+            <input type="text" id="settingNewWsName" class="form-input" placeholder="New workspace name..." maxlength="64" style="width: 180px;" />
+            <button class="btn btn-secondary btn-sm" id="btnCreateWorkspace" type="button">＋ New Workspace</button>
+            <span id="wsSettingsStatus" style="font-size: 11px; color: var(--text-muted);"></span>
+          </div>
+        </div>
+      </div>
+
       <div class="settings-section">
         <div class="settings-section-title"><span>🤖</span> Agent Tools &amp; Skills Setup</div>
         <div class="settings-section-desc">Provision the Ackbar Tasks MCP server and workflow skills across your coding agents (Claude Code, Antigravity, OpenAI Codex, etc.).</div>
@@ -364,6 +396,124 @@ function showSettingsModal() {
     }
   }
   renderSettingsAccountsList();
+
+  (async function initWorkspaceDefaultsSettings() {
+    const wsNameEl = document.getElementById('settingWsName');
+    const wsAgentEl = document.getElementById('settingWsDefaultAgent');
+    const wsAccEl = document.getElementById('settingWsDefaultAccount');
+    const wsStatusEl = document.getElementById('wsSettingsStatus');
+    const btnSaveWs = document.getElementById('btnSaveWorkspaceDefaults');
+    const newWsInput = document.getElementById('settingNewWsName');
+    const btnCreateWs = document.getElementById('btnCreateWorkspace');
+    if (!wsNameEl || !wsAgentEl || !wsAccEl) return;
+
+    let allAccounts = [];
+    try {
+      const res = await fetch('/v1/accounts');
+      if (res.ok) allAccounts = (await res.json()) || [];
+    } catch (_) {}
+
+    const activeWs = getActiveWorkspace(state);
+    const populateWsAccountOptions = (agentKey, selectedAcc) => {
+      wsAccEl.innerHTML = '<option value="">Host default profile</option>';
+      if (!agentKey) return;
+      allAccounts
+        .filter(a => a && a.agent === agentKey)
+        .forEach(a => {
+          const opt = document.createElement('option');
+          opt.value = a.id;
+          opt.textContent = a.display_name || a.name;
+          if (selectedAcc && (a.id === selectedAcc || a.name === selectedAcc)) {
+            opt.selected = true;
+          }
+          wsAccEl.appendChild(opt);
+        });
+    };
+
+    const syncWorkspaceForm = (ws) => {
+      if (ws) {
+        wsNameEl.disabled = false;
+        wsAgentEl.disabled = false;
+        wsAccEl.disabled = false;
+        if (btnSaveWs) btnSaveWs.disabled = false;
+        wsNameEl.value = ws.name || '';
+        wsAgentEl.value = ws.default_agent || '';
+        const mappedAcc = (ws.agent_accounts && ws.default_agent)
+          ? ws.agent_accounts[ws.default_agent] || ''
+          : '';
+        populateWsAccountOptions(wsAgentEl.value, mappedAcc);
+      } else {
+        wsNameEl.disabled = true;
+        wsAgentEl.disabled = true;
+        wsAccEl.disabled = true;
+        if (btnSaveWs) btnSaveWs.disabled = true;
+      }
+    };
+    syncWorkspaceForm(activeWs);
+
+    wsAgentEl.addEventListener('change', () => {
+      const curWs = getActiveWorkspace(state);
+      const mapped = (curWs && curWs.agent_accounts && wsAgentEl.value)
+        ? curWs.agent_accounts[wsAgentEl.value] || ''
+        : '';
+      populateWsAccountOptions(wsAgentEl.value, mapped);
+    });
+
+    if (btnSaveWs) {
+      btnSaveWs.addEventListener('click', async () => {
+        const curWs = getActiveWorkspace(state);
+        if (!curWs) return;
+        btnSaveWs.disabled = true;
+        if (wsStatusEl) wsStatusEl.textContent = 'Saving...';
+        try {
+          const nextAccounts = { ...(curWs.agent_accounts || {}) };
+          if (wsAgentEl.value) {
+            if (wsAccEl.value) nextAccounts[wsAgentEl.value] = wsAccEl.value;
+            else delete nextAccounts[wsAgentEl.value];
+          }
+          await updateWorkspace(curWs.id, {
+            name: wsNameEl.value.trim() || curWs.name,
+            default_agent: wsAgentEl.value,
+            agent_accounts: nextAccounts,
+          });
+          await fetchWorkspaces();
+          notifyWorkspaceSelectorRender();
+          renderTree();
+          syncWorkBoardToActiveWorkspace();
+          if (wsStatusEl) wsStatusEl.textContent = 'Saved';
+        } catch (err) {
+          if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
+        } finally {
+          btnSaveWs.disabled = false;
+        }
+      });
+    }
+
+    if (btnCreateWs && newWsInput) {
+      btnCreateWs.addEventListener('click', async () => {
+        const name = newWsInput.value.trim();
+        if (!name) return;
+        btnCreateWs.disabled = true;
+        if (wsStatusEl) wsStatusEl.textContent = 'Creating...';
+        try {
+          const created = await createWorkspace({ name });
+          state.activeWorkspaceId = created.id;
+          saveStoredWorkspaceId(created.id);
+          await fetchWorkspaces();
+          syncWorkspaceForm(getActiveWorkspace(state));
+          notifyWorkspaceSelectorRender();
+          renderTree();
+          syncWorkBoardToActiveWorkspace();
+          newWsInput.value = '';
+          if (wsStatusEl) wsStatusEl.textContent = `Created "${created.name}"`;
+        } catch (err) {
+          if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
+        } finally {
+          btnCreateWs.disabled = false;
+        }
+      });
+    }
+  })();
 
   const btnAddAcc = document.getElementById('btnAddNewAccount');
   if (btnAddAcc) {
@@ -851,8 +1001,11 @@ async function showNewSessionModal(prefillGroup = '') {
       if (selectedGroup && groupPrefs.preferredPath) {
         folderInput.value = groupPrefs.preferredPath;
       }
-      updateAgentOptions(newHost, groupPrefs.preferredAgent).then(() => {
-        updateAccountOptions(newHost, agentSelect ? agentSelect.value : 'claude-code', groupPrefs.preferredAccount);
+      const hostWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
+      updateAgentOptions(newHost, groupPrefs.preferredAgent || hostWsDefaults.agent).then(() => {
+        const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+        const accDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), chosenAgent);
+        updateAccountOptions(newHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
       });
     };
   }
@@ -921,7 +1074,8 @@ async function showNewSessionModal(prefillGroup = '') {
       const selAgent = agentSelect.value;
       const curGroup = groupSelect ? groupSelect.value : '';
       const prefs = getGroupPreferences(curGroup, currentSelectedHost);
-      updateAccountOptions(currentSelectedHost, selAgent, prefs.preferredAccount);
+      const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), selAgent);
+      updateAccountOptions(currentSelectedHost, selAgent, prefs.preferredAccount || wsDefaults.accountId);
       updateEngineOptions(selAgent);
     };
   }
@@ -985,9 +1139,11 @@ async function showNewSessionModal(prefillGroup = '') {
         }
       }
 
-      // Update agent and account options with group's preferences
-      updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent).then(() => {
-        updateAccountOptions(currentSelectedHost, agentSelect ? agentSelect.value : 'claude-code', groupPrefs.preferredAccount);
+      const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
+      updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent || wsDefaults.agent).then(() => {
+        const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+        const accDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), chosenAgent);
+        updateAccountOptions(currentSelectedHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
       });
     };
   }
@@ -1030,9 +1186,11 @@ async function showNewSessionModal(prefillGroup = '') {
     if (folderInput) folderInput.focus();
   }, 50);
 
-  // Initial agent discovery & account options for selected host
-  await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent);
-  await updateAccountOptions(currentSelectedHost, agentSelect ? agentSelect.value : 'claude-code', initialGroupPrefs.preferredAccount);
+  const initWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initialGroupPrefs.preferredAgent || '');
+  await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent || initWsDefaults.agent);
+  const initChosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+  const initAccDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initChosenAgent);
+  await updateAccountOptions(currentSelectedHost, initChosenAgent, initialGroupPrefs.preferredAccount || initAccDefaults.accountId);
   updateEngineOptions(agentSelect ? agentSelect.value : '');
 }
 
@@ -1075,10 +1233,19 @@ async function handleSpawnNewSession() {
   }
 
   try {
+    const activeWs = getActiveWorkspace(state);
     const res = await fetch('/v1/sessions/spawn', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ host, agent, cwd, node_path: targetGroup, account_id, engine_type })
+      body: JSON.stringify({
+        host,
+        agent,
+        cwd,
+        node_path: targetGroup,
+        workspace_id: activeWs ? activeWs.id : '',
+        account_id,
+        engine_type
+      })
     });
 
     if (!res.ok) {
@@ -1295,7 +1462,7 @@ function showNewGroupModal(prefillPath = '') {
   const body = `
     <div class="form-group">
       <label>Logical Group Path</label>
-      <input type="text" id="mGroupPath" placeholder="e.g. Modemobile or Modemobile/NGL" value="${prefillPath}" />
+      <input type="text" id="mGroupPath" placeholder="e.g. Modemobile or Modemobile/NGL" value="${escapeHtml(prefillPath)}" />
       <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
         💡 <strong>Top-Level Group:</strong> Enter a single name without slashes (e.g. <code>Modemobile</code>, <code>Work</code>, <code>Personal</code>).<br>
         📁 <strong>Nested Subgroup:</strong> Use forward slashes (e.g. <code>Modemobile/NGL</code>, <code>Modemobile/ngl-android</code>).
