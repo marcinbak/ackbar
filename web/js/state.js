@@ -238,6 +238,7 @@ export const el = {
   btnSettings: document.getElementById('btnSettings'),
   btnDiscovery: document.getElementById('btnDiscovery'),
   btnToggleArchived: document.getElementById('btnToggleArchived'),
+  btnSidebarNewProject: document.getElementById('btnSidebarNewProject'),
   btnCollapseAll: document.getElementById('btnCollapseAll'),
   btnExpandAll: document.getElementById('btnExpandAll'),
   btnSidebarModeAll: document.getElementById('btnSidebarModeAll'),
