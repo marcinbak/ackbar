@@ -701,19 +701,21 @@ void main() {
           since: DateTime.utc(2026, 12, 4),
         ),
       );
-      var activeBlocked = qSession.blocked!;
+      Blocked? activeBlocked = qSession.blocked!;
       final mockClient = MockClient((req) async {
         if (req.url.path == '/v1/sessions/transcript') {
           return http.Response(
             jsonEncode({
               'session_id': qSession.id,
               'messages': const [],
-              'in_flight_turn': {
-                'turn_id': 'turn-q-dismiss',
-                'last_seq': 2,
-                'active': false,
-                'blocked': activeBlocked.toJson(),
-              },
+              'in_flight_turn': activeBlocked == null
+                  ? null
+                  : {
+                      'turn_id': 'turn-q-dismiss',
+                      'last_seq': 2,
+                      'active': false,
+                      'blocked': activeBlocked!.toJson(),
+                    },
             }),
             200,
           );
@@ -723,6 +725,7 @@ void main() {
         }
         if (req.url.path == '/v1/sessions/respond') {
           responded.add(jsonDecode(req.body) as Map<String, dynamic>);
+          activeBlocked = null;
           return http.Response(respondBody, 200);
         }
         return http.Response('[]', 200);
@@ -750,7 +753,10 @@ void main() {
           container: container1,
           child: MaterialApp(
             theme: AppTheme.darkTheme,
-            home: ChatScreen(session: qSession),
+            home: ChatScreen(
+              key: const ValueKey('chat_dismiss_idle'),
+              session: qSession,
+            ),
           ),
         ),
       );
@@ -814,7 +820,10 @@ void main() {
           container: container2,
           child: MaterialApp(
             theme: AppTheme.darkTheme,
-            home: ChatScreen(session: ctrlSession),
+            home: ChatScreen(
+              key: const ValueKey('chat_dismiss_ctrl'),
+              session: ctrlSession,
+            ),
           ),
         ),
       );
