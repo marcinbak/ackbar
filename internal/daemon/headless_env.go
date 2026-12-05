@@ -1,9 +1,10 @@
 package daemon
 
 import (
-	"os"
 	"sort"
 	"strings"
+
+	"ackbar/internal/agentutil"
 )
 
 var (
@@ -45,34 +46,6 @@ func isClaudeAgentName(agentName string) bool {
 	return strings.EqualFold(trimmed, "claude-code") || strings.EqualFold(trimmed, "claude")
 }
 
-func isTruthyEnvValue(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
-func isFalsyEnvValue(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "0", "false", "no", "off":
-		return true
-	default:
-		return false
-	}
-}
-
-func isClaudeArtifactDisabledInProcessEnv() bool {
-	if isTruthyEnvValue(os.Getenv("CLAUDE_CODE_DISABLE_ARTIFACT")) {
-		return true
-	}
-	if v := strings.TrimSpace(os.Getenv("CLAUDE_CODE_ARTIFACT")); v != "" && isFalsyEnvValue(v) {
-		return true
-	}
-	return false
-}
-
 func stripEnvKey(env []string, key string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(env))
@@ -91,6 +64,13 @@ func upsertEnv(env []string, key, value string) []string {
 	return append(out, key+"="+value)
 }
 
+func applyClaudeArtifactDecisionToSlice(env []string, dec agentutil.ClaudeArtifactDecision) []string {
+	if dec.DisabledByFlag {
+		return upsertEnv(stripEnvKey(env, "CLAUDE_CODE_ARTIFACT"), "CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+	}
+	return upsertEnv(stripEnvKey(env, "CLAUDE_CODE_DISABLE_ARTIFACT"), "CLAUDE_CODE_ARTIFACT", dec.ArtifactValue)
+}
+
 func applyAccountEnvMap(env []string, vars map[string]string, skipKeys ...string) []string {
 	if len(vars) == 0 {
 		return env
@@ -100,75 +80,33 @@ func applyAccountEnvMap(env []string, vars map[string]string, skipKeys ...string
 		skip[k] = true
 	}
 	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		if !skip[k] {
-			keys = append(keys, k)
+	for k, v := range vars {
+		if skip[k] {
+			continue
 		}
+		// Blank account artifact entries have no opinion and must not clobber host settings.
+		if (k == "CLAUDE_CODE_ARTIFACT" || k == "CLAUDE_CODE_DISABLE_ARTIFACT") && strings.TrimSpace(v) == "" {
+			continue
+		}
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
 		env = upsertEnv(env, k, vars[k])
 	}
-	nonEmptyArt := strings.TrimSpace(vars["CLAUDE_CODE_ARTIFACT"]) != ""
-	truthyDis := isTruthyEnvValue(vars["CLAUDE_CODE_DISABLE_ARTIFACT"])
-	if truthyDis && !nonEmptyArt {
-		env = stripEnvKey(env, "CLAUDE_CODE_ARTIFACT")
-	}
-	if nonEmptyArt && !truthyDis {
-		env = stripEnvKey(env, "CLAUDE_CODE_DISABLE_ARTIFACT")
+	if dec, ok := agentutil.EvalClaudeArtifactMap(vars); ok {
+		env = applyClaudeArtifactDecisionToSlice(env, dec)
 	}
 	return env
 }
 
-func scanClaudeArtifactEnv(env []string) (lastArtIdx, artCount int, lastArtVal string, lastDisIdx int, lastDisVal string) {
-	lastArtIdx, lastDisIdx = -1, -1
-	for i, e := range env {
-		k, v, ok := strings.Cut(e, "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "CLAUDE_CODE_ARTIFACT":
-			artCount++
-			if strings.TrimSpace(v) != "" {
-				lastArtIdx = i
-				lastArtVal = v
-			} else {
-				lastArtIdx = -1
-				lastArtVal = ""
-			}
-		case "CLAUDE_CODE_DISABLE_ARTIFACT":
-			lastDisIdx = i
-			lastDisVal = v
-		}
-	}
-	return lastArtIdx, artCount, lastArtVal, lastDisIdx, lastDisVal
-}
-
 func hasExplicitClaudeArtifactSetting(env []string) bool {
-	lastArtIdx, _, _, _, lastDisVal := scanClaudeArtifactEnv(env)
-	return lastArtIdx >= 0 || isTruthyEnvValue(lastDisVal)
+	_, ok := agentutil.EvalClaudeArtifactSlice(env)
+	return ok
 }
 
 func applyClaudeArtifactDefault(env []string) []string {
-	lastArtIdx, artCount, lastArtVal, lastDisIdx, lastDisVal := scanClaudeArtifactEnv(env)
-	if isTruthyEnvValue(lastDisVal) {
-		if lastArtIdx > lastDisIdx {
-			out := stripEnvKey(env, "CLAUDE_CODE_DISABLE_ARTIFACT")
-			return upsertEnv(out, "CLAUDE_CODE_ARTIFACT", lastArtVal)
-		}
-		if artCount > 0 {
-			return stripEnvKey(env, "CLAUDE_CODE_ARTIFACT")
-		}
-		return env
-	}
-	if lastArtIdx >= 0 {
-		if artCount > 1 {
-			return upsertEnv(env, "CLAUDE_CODE_ARTIFACT", lastArtVal)
-		}
-		return env
-	}
-	return upsertEnv(env, "CLAUDE_CODE_ARTIFACT", "1")
+	return applyClaudeArtifactDecisionToSlice(env, agentutil.ResolveClaudeArtifactEnv(nil, env))
 }
 
 func mergeWorkerExtraEnv(cleanEnv, extraEnv []string) []string {

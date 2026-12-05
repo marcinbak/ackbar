@@ -216,13 +216,21 @@ sleep 30
 	shellCmd := scrubArgs[3]
 	wantUnset := "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS; "
 	unsetIdx := strings.Index(shellCmd, wantUnset)
+	unsetDisableIdx := strings.Index(shellCmd, "unset CLAUDE_CODE_DISABLE_ARTIFACT; ")
 	exportArtifactIdx := strings.Index(shellCmd, "export CLAUDE_CODE_ARTIFACT='1';")
 	exportOverrideIdx := strings.Index(shellCmd, "export CLAUDE_CODE_ENTRYPOINT='explicit-override';")
-	if unsetIdx < 0 || exportArtifactIdx < 0 || exportOverrideIdx < 0 {
+	if unsetIdx < 0 || unsetDisableIdx < 0 || exportArtifactIdx < 0 || exportOverrideIdx < 0 {
 		t.Fatalf("expected unset and exports in shellCmd: %q", shellCmd)
 	}
-	if unsetIdx >= exportArtifactIdx || unsetIdx >= exportOverrideIdx {
-		t.Fatalf("expected unset before exports in shellCmd: %q", shellCmd)
+	if unsetIdx >= unsetDisableIdx || unsetDisableIdx >= exportArtifactIdx || unsetIdx >= exportOverrideIdx {
+		t.Fatalf("expected parent unset then disable unset before exports in shellCmd: %q", shellCmd)
+	}
+
+	disableArgs := buildPaneShellArgs("/tmp/work", "claude", map[string]string{
+		"CLAUDE_CODE_DISABLE_ARTIFACT": "1",
+	})
+	if len(disableArgs) != 4 || !strings.Contains(disableArgs[3], "unset CLAUDE_CODE_ARTIFACT; export CLAUDE_CODE_DISABLE_ARTIFACT='1';") {
+		t.Fatalf("expected unset CLAUDE_CODE_ARTIFACT before disable export, got %v", disableArgs)
 	}
 }
 
@@ -399,10 +407,14 @@ func TestTmuxSpawnWithEnv_ScrubsParentClaudeMarkersAndAppliesOverrides(t *testin
 			_ = exec.CommandContext(context.Background(), "tmux", "set-environment", "-gu", key).Run()
 		}(k)
 	}
+	_ = exec.CommandContext(ctx, "tmux", "set-environment", "-g", "CLAUDE_CODE_DISABLE_ARTIFACT", "1").Run()
+	defer func() {
+		_ = exec.CommandContext(context.Background(), "tmux", "set-environment", "-gu", "CLAUDE_CODE_DISABLE_ARTIFACT").Run()
+	}()
 
 	tmpDir := t.TempDir()
 	envOutFile := tmpDir + "/scrub_env.txt"
-	cmd := "printf '%s|%s|%s|%s|%s|%s|%s|%s' \"$CLAUDECODE\" \"$CLAUDE_CODE_ENTRYPOINT\" \"$CLAUDE_CODE_CHILD_SESSION\" \"$CLAUDE_CODE_SESSION_ATTENDED\" \"$CLAUDE_CODE_SESSION_ID\" \"$CLAUDE_PID\" \"$CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS\" \"$CLAUDE_CODE_ARTIFACT\" > " + shellSingleQuote(envOutFile) + "; sleep 30"
+	cmd := "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \"$CLAUDECODE\" \"$CLAUDE_CODE_ENTRYPOINT\" \"$CLAUDE_CODE_CHILD_SESSION\" \"$CLAUDE_CODE_SESSION_ATTENDED\" \"$CLAUDE_CODE_SESSION_ID\" \"$CLAUDE_PID\" \"$CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS\" \"$CLAUDE_CODE_ARTIFACT\" \"$CLAUDE_CODE_DISABLE_ARTIFACT\" > " + shellSingleQuote(envOutFile) + "; sleep 30"
 
 	if err := SpawnWithEnv(ctx, sessionName, tmpDir, cmd, map[string]string{
 		"CLAUDE_CODE_ARTIFACT":   "1",
@@ -420,7 +432,7 @@ func TestTmuxSpawnWithEnv_ScrubsParentClaudeMarkersAndAppliesOverrides(t *testin
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	want := "|explicit-override||||||1"
+	want := "|explicit-override||||||1|"
 	if got != want {
 		t.Fatalf("expected spawned pane env %q, got %q", want, got)
 	}

@@ -292,6 +292,9 @@ func TestBuildRemotePTYAttachArgs_ClaudeArtifactAndNoSecretLeak(t *testing.T) {
 	if !strings.Contains(script, tmux.ClaudeParentSessionUnset) {
 		t.Fatalf("expected ClaudeParentSessionUnset in remote script: %q", script)
 	}
+	if !strings.Contains(script, "unset CLAUDE_CODE_DISABLE_ARTIFACT;") {
+		t.Fatalf("expected unset CLAUDE_CODE_DISABLE_ARTIFACT in remote script: %q", script)
+	}
 	if !strings.Contains(script, "export CLAUDE_CODE_ARTIFACT='\\''1'\\'';") {
 		t.Fatalf("expected CLAUDE_CODE_ARTIFACT='1' in inner bash command: %q", script)
 	}
@@ -299,26 +302,37 @@ func TestBuildRemotePTYAttachArgs_ClaudeArtifactAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("expected ACKBAR_SESSION_ID export in inner bash command: %q", script)
 	}
 
-	// Explicit opt-out CLAUDE_CODE_ARTIFACT=0 emits '0'.
+	// Explicit opt-out CLAUDE_CODE_ARTIFACT=0 emits unset disable + '0'.
 	optOutArgs := buildRemotePTYAttachArgs("devbox", "ackbar-claude-2", "/repo", "claude --resume 222", buildRemotePTYAttachOptions(sess, map[string]string{
 		"CLAUDE_CODE_ARTIFACT": "0",
 	}))
-	if !strings.Contains(optOutArgs[3], "export CLAUDE_CODE_ARTIFACT='\\''0'\\'';") {
-		t.Fatalf("expected CLAUDE_CODE_ARTIFACT='0' for opt-out: %q", optOutArgs[3])
+	if !strings.Contains(optOutArgs[3], "unset CLAUDE_CODE_DISABLE_ARTIFACT;") || !strings.Contains(optOutArgs[3], "export CLAUDE_CODE_ARTIFACT='\\''0'\\'';") {
+		t.Fatalf("expected unset CLAUDE_CODE_DISABLE_ARTIFACT and CLAUDE_CODE_ARTIFACT='0' for opt-out: %q", optOutArgs[3])
 	}
 
-	// CLAUDE_CODE_DISABLE_ARTIFACT=1 omits CLAUDE_CODE_ARTIFACT export.
+	// CLAUDE_CODE_DISABLE_ARTIFACT=1 (even with CLAUDE_CODE_ARTIFACT=1 in same map) emits unset artifact + export disable='1'.
 	disabledArgs := buildRemotePTYAttachArgs("devbox", "ackbar-claude-3", "/repo", "claude --resume 333", buildRemotePTYAttachOptions(sess, map[string]string{
+		"CLAUDE_CODE_ARTIFACT":         "1",
 		"CLAUDE_CODE_DISABLE_ARTIFACT": "1",
 	}))
-	if strings.Contains(disabledArgs[3], "CLAUDE_CODE_ARTIFACT") {
-		t.Fatalf("expected CLAUDE_CODE_ARTIFACT omitted when disabled: %q", disabledArgs[3])
+	if !strings.Contains(disabledArgs[3], "unset CLAUDE_CODE_ARTIFACT;") || !strings.Contains(disabledArgs[3], "export CLAUDE_CODE_DISABLE_ARTIFACT='\\''1'\\'';") {
+		t.Fatalf("expected unset CLAUDE_CODE_ARTIFACT and export CLAUDE_CODE_DISABLE_ARTIFACT='1': %q", disabledArgs[3])
 	}
+
+	// sessEnv CLAUDE_CODE_DISABLE_ARTIFACT=0 overrides process CLAUDE_CODE_DISABLE_ARTIFACT=1.
+	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+	reenableArgs := buildRemotePTYAttachArgs("devbox", "ackbar-claude-4", "/repo", "claude --resume 444", buildRemotePTYAttachOptions(sess, map[string]string{
+		"CLAUDE_CODE_DISABLE_ARTIFACT": "0",
+	}))
+	if !strings.Contains(reenableArgs[3], "unset CLAUDE_CODE_DISABLE_ARTIFACT;") || !strings.Contains(reenableArgs[3], "export CLAUDE_CODE_ARTIFACT='\\''1'\\'';") {
+		t.Fatalf("expected disable=0 override to emit unset disable + artifact=1: %q", reenableArgs[3])
+	}
+	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
 
 	// Non-Claude agent must not receive CLAUDE_CODE_ARTIFACT, and unsafe session ID must be ignored.
 	otherSess := &Session{ID: "bad$(whoami)", Agent: "antigravity"}
 	otherArgs := buildRemotePTYAttachArgs("devbox", "ackbar-agy-1", "/repo", "agy --resume 1", buildRemotePTYAttachOptions(otherSess, map[string]string{}))
-	if strings.Contains(otherArgs[3], "CLAUDE_CODE_ARTIFACT") || strings.Contains(otherArgs[3], "ACKBAR_SESSION_ID") {
+	if strings.Contains(otherArgs[3], "CLAUDE_CODE_ARTIFACT") || strings.Contains(otherArgs[3], "CLAUDE_CODE_DISABLE_ARTIFACT") || strings.Contains(otherArgs[3], "ACKBAR_SESSION_ID") {
 		t.Fatalf("unexpected Claude/unsafe exports for non-Claude session: %q", otherArgs[3])
 	}
 }

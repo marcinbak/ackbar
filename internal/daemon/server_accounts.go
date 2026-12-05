@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"ackbar/internal/agentutil"
 	"ackbar/internal/tmux"
 )
 
@@ -144,14 +145,13 @@ func (s *Server) resolveAccountEnv(agent, accountID, home string, fallbackToDefa
 		if envVars == nil {
 			envVars = make(map[string]string)
 		}
-		hasExplicitArtifact := strings.TrimSpace(envVars["CLAUDE_CODE_ARTIFACT"]) != ""
-		disabledByMap := isTruthyEnvValue(envVars["CLAUDE_CODE_DISABLE_ARTIFACT"])
-		if !hasExplicitArtifact {
-			if disabledByMap || isClaudeArtifactDisabledInProcessEnv() {
-				delete(envVars, "CLAUDE_CODE_ARTIFACT")
-			} else {
-				envVars["CLAUDE_CODE_ARTIFACT"] = "1"
-			}
+		dec := agentutil.ResolveClaudeArtifactEnv(envVars, os.Environ())
+		if dec.DisabledByFlag {
+			delete(envVars, "CLAUDE_CODE_ARTIFACT")
+			envVars["CLAUDE_CODE_DISABLE_ARTIFACT"] = "1"
+		} else {
+			delete(envVars, "CLAUDE_CODE_DISABLE_ARTIFACT")
+			envVars["CLAUDE_CODE_ARTIFACT"] = dec.ArtifactValue
 		}
 	}
 	return resolvedID, envVars

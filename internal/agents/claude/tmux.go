@@ -39,14 +39,13 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 	for k, v := range in.Env {
 		env[k] = v
 	}
-	hasExplicitArtifact := strings.TrimSpace(env["CLAUDE_CODE_ARTIFACT"]) != ""
-	disabledByEnvMap := isTruthyEnvFlag(env["CLAUDE_CODE_DISABLE_ARTIFACT"])
-	if !hasExplicitArtifact {
-		if disabledByEnvMap || isArtifactDisabledByProcessEnv() {
-			delete(env, "CLAUDE_CODE_ARTIFACT")
-		} else {
-			env["CLAUDE_CODE_ARTIFACT"] = "1"
-		}
+	dec := agentutil.ResolveClaudeArtifactEnv(env, os.Environ())
+	if dec.DisabledByFlag {
+		delete(env, "CLAUDE_CODE_ARTIFACT")
+		env["CLAUDE_CODE_DISABLE_ARTIFACT"] = "1"
+	} else {
+		delete(env, "CLAUDE_CODE_DISABLE_ARTIFACT")
+		env["CLAUDE_CODE_ARTIFACT"] = dec.ArtifactValue
 	}
 	cmdLine := baseCmd
 	promptInCmd := false
@@ -65,26 +64,6 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 		Env:             env,
 		PromptInCommand: promptInCmd,
 	}, nil
-}
-
-func isTruthyEnvFlag(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
-func isArtifactDisabledByProcessEnv() bool {
-	if isTruthyEnvFlag(os.Getenv("CLAUDE_CODE_DISABLE_ARTIFACT")) {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLAUDE_CODE_ARTIFACT"))) {
-	case "0", "false", "no", "off":
-		return true
-	}
-	return false
 }
 
 func (*Plugin) ResetCommand() string { return "/clear" }

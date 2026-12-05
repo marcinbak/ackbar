@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"ackbar/internal/agentutil"
 	"ackbar/internal/tmux"
 	"github.com/creack/pty"
 	"golang.org/x/net/websocket"
@@ -187,8 +188,9 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 }
 
 type remotePTYAttachOptions struct {
-	SessionID         string
-	ClaudeArtifactVal string
+	SessionID            string
+	ClaudeArtifactVal    string
+	ClaudeDisableArtFlag bool
 }
 
 func isSafeAckbarSessionID(id string) bool {
@@ -217,13 +219,12 @@ func buildRemotePTYAttachOptions(sess *Session, sessEnv map[string]string) remot
 		opts.SessionID = sess.ID
 	}
 	if isClaudeAgentName(sess.Agent) {
-		if v := strings.TrimSpace(sessEnv["CLAUDE_CODE_ARTIFACT"]); v != "" {
-			if isFalsyEnvValue(v) {
-				opts.ClaudeArtifactVal = "0"
-			} else {
-				opts.ClaudeArtifactVal = "1"
-			}
-		} else if !isTruthyEnvValue(sessEnv["CLAUDE_CODE_DISABLE_ARTIFACT"]) && !isClaudeArtifactDisabledInProcessEnv() {
+		dec := agentutil.ResolveClaudeArtifactEnv(sessEnv, os.Environ())
+		if dec.DisabledByFlag {
+			opts.ClaudeDisableArtFlag = true
+		} else if agentutil.IsFalsyEnv(dec.ArtifactValue) {
+			opts.ClaudeArtifactVal = "0"
+		} else {
 			opts.ClaudeArtifactVal = "1"
 		}
 	}
@@ -237,17 +238,22 @@ func buildRemotePTYAttachArgs(sshTarget, tmuxName, cwd, resumeCmd string, opts .
 	if len(opts) > 0 {
 		attachOpts = opts[0]
 	}
+	var artifactUnset string
 	var envExports string
 	if attachOpts.SessionID != "" && isSafeAckbarSessionID(attachOpts.SessionID) {
 		envExports += fmt.Sprintf("export ACKBAR_SESSION_ID=%s; ", shellSingleQuote(attachOpts.SessionID))
 	}
-	if attachOpts.ClaudeArtifactVal == "0" || attachOpts.ClaudeArtifactVal == "1" {
+	if attachOpts.ClaudeDisableArtFlag {
+		artifactUnset = "unset CLAUDE_CODE_ARTIFACT; "
+		envExports += "export CLAUDE_CODE_DISABLE_ARTIFACT='1'; "
+	} else if attachOpts.ClaudeArtifactVal == "0" || attachOpts.ClaudeArtifactVal == "1" {
+		artifactUnset = "unset CLAUDE_CODE_DISABLE_ARTIFACT; "
 		envExports += fmt.Sprintf("export CLAUDE_CODE_ARTIFACT=%s; ", shellSingleQuote(attachOpts.ClaudeArtifactVal))
 	}
 	var newSessCmd string
 	if resumeCmd != "" {
-		innerBash := fmt.Sprintf("cd %s 2>/dev/null || true; export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s%s; exec bash -l",
-			shellSingleQuote(cwd), tmux.ClaudeParentSessionUnset, envExports, resumeCmd)
+		innerBash := fmt.Sprintf("cd %s 2>/dev/null || true; export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s%s%s; exec bash -l",
+			shellSingleQuote(cwd), tmux.ClaudeParentSessionUnset, artifactUnset, envExports, resumeCmd)
 		newSessCmd = fmt.Sprintf("tmux new-session -d -s %s -c %s bash -l -c %s",
 			shellSingleQuote(tmuxName), shellSingleQuote(cwd), shellSingleQuote(innerBash))
 	} else {
