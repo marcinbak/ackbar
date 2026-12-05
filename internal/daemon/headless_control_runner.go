@@ -24,33 +24,45 @@ func (h *HeadlessRunner) setControlBlockState(ids ...string) {
 	h.syncSleepInhibitor()
 }
 
+func clearSessionKeyMapLocked[V any](m map[string]V, ids ...string) {
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		delete(m, id)
+		if parts := strings.Split(id, ":"); len(parts) == 3 && parts[2] != "" {
+			nativeID := parts[2]
+			delete(m, nativeID)
+			for k := range m {
+				if strings.HasSuffix(k, ":"+nativeID) {
+					delete(m, k)
+				}
+			}
+		} else if !strings.Contains(id, ":") {
+			for k := range m {
+				if strings.HasSuffix(k, ":"+id) {
+					delete(m, k)
+				}
+			}
+		}
+	}
+}
+
+func (h *HeadlessRunner) clearBlockedControlTurnsLocked(ids ...string) {
+	clearSessionKeyMapLocked(h.blockedControlTurns, ids...)
+}
+
+func (h *HeadlessRunner) clearInteractiveBlocksLocked(ids ...string) {
+	clearSessionKeyMapLocked(h.interactiveBlocks, ids...)
+}
+
 func (h *HeadlessRunner) clearControlBlockState(ids ...string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		delete(h.blockedControlTurns, id)
-		delete(h.interactiveBlocks, id)
-		if parts := strings.Split(id, ":"); len(parts) == 3 && parts[2] != "" {
-			nativeID := parts[2]
-			delete(h.blockedControlTurns, nativeID)
-			delete(h.interactiveBlocks, nativeID)
-			for k := range h.blockedControlTurns {
-				if strings.HasSuffix(k, ":"+nativeID) {
-					delete(h.blockedControlTurns, k)
-				}
-			}
-			for k := range h.interactiveBlocks {
-				if strings.HasSuffix(k, ":"+nativeID) {
-					delete(h.interactiveBlocks, k)
-				}
-			}
-		}
-	}
+	h.clearBlockedControlTurnsLocked(ids...)
+	h.clearInteractiveBlocksLocked(ids...)
 	h.mu.Unlock()
 	h.syncSleepInhibitor()
 }

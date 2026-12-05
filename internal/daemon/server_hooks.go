@@ -655,12 +655,20 @@ func (s *Server) applyHookStateTransition(sess *Session, event *Event, sessionID
 		}
 	}
 
-	if isPureHeadless && s.headless != nil && (s.headless.IsBlockedControl(sess.ID) || s.headless.HasInteractiveBlock(sess.ID)) && evtLower != "sessionend" {
+	var activeBlock *Blocked
+	if isPureHeadless && s.headless != nil && evtLower != "sessionend" {
+		if b := s.headless.GetInteractiveBlock(sess.ID); b != nil {
+			activeBlock = b
+		} else if s.headless.IsBlockedControl(sess.ID) && sess.State == StateBlocked && sess.Blocked != nil {
+			activeBlock = sess.Blocked
+		}
+	}
+	if activeBlock != nil {
 		event.State = StateBlocked
 		if sess.Blocked != nil {
 			event.Blocked = sess.Blocked
-		} else if b := s.headless.GetInteractiveBlock(sess.ID); b != nil {
-			event.Blocked = b
+		} else {
+			event.Blocked = activeBlock
 		}
 		if sess.Activity != "" {
 			event.Activity = sess.Activity
