@@ -362,6 +362,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		if state, err := s.db.GetSyncStateSince(before, s.HostName()); err == nil && state != nil {
 			s.pushSyncPayload(state)
 		}
+		s.broadcastWorkspacesUpdated("", "delete")
 
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))

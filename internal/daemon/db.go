@@ -1551,6 +1551,7 @@ func (d *DB) DeleteNode(path string) error {
 	}
 	_, _ = d.db.Exec("UPDATE sessions SET node_path = '', metadata_updated_at = ? WHERE (node_path = ? OR SUBSTR(node_path, 1, LENGTH(?) + 1) = ? || '/');", now, path, path, path)
 	_, _ = d.db.Exec("DELETE FROM node_host_paths WHERE node_path = ? OR SUBSTR(node_path, 1, LENGTH(?) + 1) = ? || '/';", path, path, path)
+	_ = d.DeleteHierarchyByPath(path)
 	return nil
 }
 

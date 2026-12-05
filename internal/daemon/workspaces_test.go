@@ -355,3 +355,44 @@ func TestResolveWorkspaceSpawnDefaults(t *testing.T) {
 		t.Fatalf("expected empty account fallback for missing profile, got %q", accID)
 	}
 }
+
+func TestDeleteNode_ScopedToSingleWorkspace(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "delete_scoped.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	for _, p := range []string{
+		"Personal/github.com",
+		"Modemobile/github.com",
+		"EnuiaLabs/github.com",
+	} {
+		if err := db.SaveNode(&TreeNode{Path: p}); err != nil {
+			t.Fatalf("SaveNode(%s): %v", p, err)
+		}
+	}
+
+	// Deleting Personal/github.com must NOT affect Modemobile/github.com or EnuiaLabs/github.com
+	if err := db.DeleteNode("Personal/github.com"); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+
+	wsPersonal, _ := db.GetWorkspaceByName("Personal")
+	wsMode, _ := db.GetWorkspaceByName("Modemobile")
+	wsEnuia, _ := db.GetWorkspaceByName("EnuiaLabs")
+
+	pPersonal, _ := db.ListProjects(wsPersonal.ID, false)
+	pMode, _ := db.ListProjects(wsMode.ID, false)
+	pEnuia, _ := db.ListProjects(wsEnuia.ID, false)
+
+	if len(pPersonal) != 0 {
+		t.Fatalf("expected Personal/github.com deleted, got %+v", pPersonal)
+	}
+	if len(pMode) != 1 || pMode[0].Name != "github.com" {
+		t.Fatalf("expected Modemobile/github.com preserved, got %+v", pMode)
+	}
+	if len(pEnuia) != 1 || pEnuia[0].Name != "github.com" {
+		t.Fatalf("expected EnuiaLabs/github.com preserved, got %+v", pEnuia)
+	}
+}

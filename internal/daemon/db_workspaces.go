@@ -877,6 +877,42 @@ func (d *DB) DeleteSubproject(id string) error {
 	return tx.Commit()
 }
 
+// DeleteHierarchyByPath soft-deletes the exact scoped Workspace, Project, or Subproject
+// matching rawPath without affecting identically named projects/subprojects in other workspaces.
+func (d *DB) DeleteHierarchyByPath(rawPath string) error {
+	wsName, projName, subName := splitLegacyPath(rawPath)
+	if wsName == "" {
+		return nil
+	}
+	ws, err := d.GetWorkspaceByName(wsName)
+	if err != nil || ws == nil {
+		return err
+	}
+	if projName == "" {
+		return d.DeleteWorkspace(ws.ID)
+	}
+	var projID string
+	err = d.db.QueryRow(`SELECT id FROM projects WHERE workspace_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1;`, ws.ID, projName).Scan(&projID)
+	if err == sql.ErrNoRows || projID == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if subName == "" {
+		return d.DeleteProject(projID)
+	}
+	var subID string
+	err = d.db.QueryRow(`SELECT id FROM subprojects WHERE project_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1;`, projID, subName).Scan(&subID)
+	if err == sql.ErrNoRows || subID == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return d.DeleteSubproject(subID)
+}
+
 // ResolveHierarchyNodePath computes the display slash path for a (workspaceID, projectID, subprojectID) tuple.
 func (d *DB) ResolveHierarchyNodePath(workspaceID, projectID, subprojectID string) string {
 	if workspaceID == "" && projectID != "" {
