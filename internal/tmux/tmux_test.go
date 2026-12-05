@@ -205,6 +205,33 @@ sleep 30
 	if emptyArgs := buildPaneShellArgs("/tmp", " \t\r\n; ", nil); emptyArgs != nil {
 		t.Fatalf("expected nil args for whitespace/semicolon-only command, got %v", emptyArgs)
 	}
+
+	scrubArgs := buildPaneShellArgs("/tmp/work", "claude", map[string]string{
+		"CLAUDE_CODE_ARTIFACT":   "1",
+		"CLAUDE_CODE_ENTRYPOINT": "explicit-override",
+	})
+	if len(scrubArgs) != 4 {
+		t.Fatalf("expected 4 args, got %d: %v", len(scrubArgs), scrubArgs)
+	}
+	shellCmd := scrubArgs[3]
+	wantUnset := "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS; "
+	unsetIdx := strings.Index(shellCmd, wantUnset)
+	unsetDisableIdx := strings.Index(shellCmd, "unset CLAUDE_CODE_DISABLE_ARTIFACT; ")
+	exportArtifactIdx := strings.Index(shellCmd, "export CLAUDE_CODE_ARTIFACT='1';")
+	exportOverrideIdx := strings.Index(shellCmd, "export CLAUDE_CODE_ENTRYPOINT='explicit-override';")
+	if unsetIdx < 0 || unsetDisableIdx < 0 || exportArtifactIdx < 0 || exportOverrideIdx < 0 {
+		t.Fatalf("expected unset and exports in shellCmd: %q", shellCmd)
+	}
+	if unsetIdx >= unsetDisableIdx || unsetDisableIdx >= exportArtifactIdx || unsetIdx >= exportOverrideIdx {
+		t.Fatalf("expected parent unset then disable unset before exports in shellCmd: %q", shellCmd)
+	}
+
+	disableArgs := buildPaneShellArgs("/tmp/work", "claude", map[string]string{
+		"CLAUDE_CODE_DISABLE_ARTIFACT": "1",
+	})
+	if len(disableArgs) != 4 || !strings.Contains(disableArgs[3], "unset CLAUDE_CODE_ARTIFACT; export CLAUDE_CODE_DISABLE_ARTIFACT='1';") {
+		t.Fatalf("expected unset CLAUDE_CODE_ARTIFACT before disable export, got %v", disableArgs)
+	}
 }
 
 func TestEnsureHyperlinksFeature_Unit(t *testing.T) {
@@ -340,5 +367,73 @@ func TestEnsureHyperlinksFeature_Integration(t *testing.T) {
 				t.Fatalf("expected hyperlinks terminal-feature on %s, got:\n%s", verStr, string(out2))
 			}
 		}
+	}
+}
+
+func TestTmuxSpawnWithEnv_ScrubsParentClaudeMarkersAndAppliesOverrides(t *testing.T) {
+	if !IsTmuxInstalled() {
+		t.Skip("tmux not installed on host, skipping test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	bootstrapName := "ackbar-test-scrub-bootstrap"
+	sessionName := "ackbar-test-scrub-env"
+	_ = Kill(ctx, bootstrapName)
+	_ = Kill(ctx, sessionName)
+	defer Kill(ctx, bootstrapName)
+	defer Kill(ctx, sessionName)
+
+	// Start tmux server first so global environment markers can be seeded and later cleared.
+	if err := Spawn(ctx, bootstrapName, os.TempDir(), "sleep 30"); err != nil {
+		if strings.Contains(err.Error(), "Operation not permitted") {
+			t.Skip("tmux socket creation blocked by sandbox environment, skipping test")
+		}
+		t.Fatalf("bootstrap Spawn failed: %v", err)
+	}
+
+	markers := []string{
+		"CLAUDECODE",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"CLAUDE_CODE_CHILD_SESSION",
+		"CLAUDE_CODE_SESSION_ATTENDED",
+		"CLAUDE_CODE_SESSION_ID",
+		"CLAUDE_PID",
+		"CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+	}
+	for _, k := range markers {
+		_ = exec.CommandContext(ctx, "tmux", "set-environment", "-g", k, "stale-parent-val").Run()
+		defer func(key string) {
+			_ = exec.CommandContext(context.Background(), "tmux", "set-environment", "-gu", key).Run()
+		}(k)
+	}
+	_ = exec.CommandContext(ctx, "tmux", "set-environment", "-g", "CLAUDE_CODE_DISABLE_ARTIFACT", "1").Run()
+	defer func() {
+		_ = exec.CommandContext(context.Background(), "tmux", "set-environment", "-gu", "CLAUDE_CODE_DISABLE_ARTIFACT").Run()
+	}()
+
+	tmpDir := t.TempDir()
+	envOutFile := tmpDir + "/scrub_env.txt"
+	cmd := "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \"$CLAUDECODE\" \"$CLAUDE_CODE_ENTRYPOINT\" \"$CLAUDE_CODE_CHILD_SESSION\" \"$CLAUDE_CODE_SESSION_ATTENDED\" \"$CLAUDE_CODE_SESSION_ID\" \"$CLAUDE_PID\" \"$CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS\" \"$CLAUDE_CODE_ARTIFACT\" \"$CLAUDE_CODE_DISABLE_ARTIFACT\" > " + shellSingleQuote(envOutFile) + "; sleep 30"
+
+	if err := SpawnWithEnv(ctx, sessionName, tmpDir, cmd, map[string]string{
+		"CLAUDE_CODE_ARTIFACT":   "1",
+		"CLAUDE_CODE_ENTRYPOINT": "explicit-override",
+	}); err != nil {
+		t.Fatalf("SpawnWithEnv failed: %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	var got string
+	for time.Now().Before(deadline) {
+		if data, rErr := os.ReadFile(envOutFile); rErr == nil && len(data) > 0 {
+			got = string(data)
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	want := "|explicit-override||||||1|"
+	if got != want {
+		t.Fatalf("expected spawned pane env %q, got %q", want, got)
 	}
 }

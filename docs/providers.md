@@ -21,6 +21,9 @@ Ackbar supports the major agent ecosystems:
 * **In-Place Stdio Control Gates:** Handles `control_request` (`can_use_tool`) for `ExitPlanMode`, `AskUserQuestion`, and permissions via `control_response` without restarting child.
 * **Headless Model Switching:** Sends stdin `control_request` (`set_model`) without restarting child; cold resume passes `--model default` to clear pinned model.
 * **CLI Flags & Directory Access:** Passes `--add-dir <dir>` and `--effort`; appends `--allow-dangerously-skip-permissions` alongside `plan`, `auto`, `acceptEdits`, and `dontAsk` permission modes.
+* **Artifact Env ([`claude_env.go`](../internal/agentutil/claude_env.go)):** Sets `CLAUDE_CODE_ARTIFACT=1` across headless, tmux, handover, and remote PTY sessions unless `CLAUDE_CODE_ARTIFACT` or `CLAUDE_CODE_DISABLE_ARTIFACT` overrides.
+* **Parent Env Scrubbing ([`headless_env.go`](../internal/daemon/headless_env.go), [`tmux.go`](../internal/tmux/tmux.go)):** `StripBilledCredentials` and tmux launches unset parent `CLAUDECODE` and `CLAUDE_CODE_*` markers to block child mode.
+* **Artifact `plan` Mode Limit:** Claude Code `plan` mode withholds `upload_asset` consent until the session switches to an execution mode.
 * **Hook Registration ([`provision.go`](../internal/agents/claude/provision.go), [`accounts.go`](../internal/agents/claude/accounts.go), [`main.go`](../cmd/ackbar/main.go)):** `ackbar setup-hooks` and `SetupProfileDir` register `SubagentStart` and `SubagentStop` HTTP hooks via `InstallHooks` (legacy `agent_claude.go` fallback).
 * **Non-Interactive Inspection & Compaction:** Uses `claude plugin list --json`, `claude agents --json`, and `claude doctor` to prevent interactive TUI hangs. Executes native `/compact` turns in-session.
 * **Transcript Rewind:** Clones `.jsonl` transcript up to chosen turn boundary, updates `"sessionId"`, and sets `0600` file permissions.
