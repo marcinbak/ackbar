@@ -659,7 +659,7 @@ func (s *Server) applyHookStateTransition(sess *Session, event *Event, sessionID
 	if isPureHeadless && s.headless != nil && evtLower != "sessionend" {
 		if b := s.headless.GetInteractiveBlock(sess.ID); b != nil {
 			activeBlock = b
-		} else if s.headless.IsBlockedControl(sess.ID) && sess.Blocked != nil {
+		} else if s.headless.IsBlockedControl(sess.ID) && sess.State == StateBlocked && sess.Blocked != nil {
 			activeBlock = sess.Blocked
 		}
 	}

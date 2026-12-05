@@ -225,7 +225,14 @@ func (h *HeadlessRunner) finalizeTurnFromSpool(sess *Session, origSessionID stri
 		return false
 	}
 
+	clearEarlyInteractiveBlocks := func() {
+		h.mu.Lock()
+		h.clearInteractiveBlocksLocked(origSessionID, sess.ID, sess.NativeID)
+		h.mu.Unlock()
+	}
+
 	if responded {
+		clearEarlyInteractiveBlocks()
 		markFinalized()
 		clearActiveTurn()
 		checkDrain()
@@ -234,17 +241,20 @@ func (h *HeadlessRunner) finalizeTurnFromSpool(sess *Session, origSessionID stri
 	if h.db != nil {
 		currentSess, err := h.db.GetSession(sess.ID)
 		if err != nil || currentSess == nil {
+			clearEarlyInteractiveBlocks()
 			clearActiveTurn()
 			checkDrain()
 			return
 		}
 		if currentSess.Deleted {
+			clearEarlyInteractiveBlocks()
 			removeTurnSpoolFiles(meta.MetaPath, meta)
 			clearActiveTurn()
 			checkDrain()
 			return
 		}
 		if currentSess.IsDone {
+			clearEarlyInteractiveBlocks()
 			currentSess.State = StateEnded
 			currentSess.PID = 0
 			currentSess.Blocked = nil
@@ -267,8 +277,10 @@ func (h *HeadlessRunner) finalizeTurnFromSpool(sess *Session, origSessionID stri
 
 	snap, _ := SynthesizeInFlightTurn(meta, sess.Agent)
 	interactiveBlock := h.takeInteractiveBlock(sess.ID)
-	if interactiveBlock == nil && origSessionID != sess.ID {
-		interactiveBlock = h.takeInteractiveBlock(origSessionID)
+	if origSessionID != "" && origSessionID != sess.ID {
+		if origBlk := h.takeInteractiveBlock(origSessionID); interactiveBlock == nil {
+			interactiveBlock = origBlk
+		}
 	}
 	if interactiveBlock == nil && snap != nil {
 		interactiveBlock = snap.Blocked

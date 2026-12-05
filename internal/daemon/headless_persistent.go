@@ -227,6 +227,7 @@ func (h *HeadlessRunner) RunTurn(ctx context.Context, sess *Session, prompt stri
 		delete(h.respondedWhileStopping, sess.OldID)
 	}
 	h.clearBlockedControlTurnsLocked(sess.ID, sess.OldID, sess.NativeID)
+	h.clearInteractiveBlocksLocked(sess.ID, sess.OldID, sess.NativeID)
 	if sess.NativeID == "" {
 		sess.NativeID = generateUUID()
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -833,18 +834,115 @@ echo '{"type":"result","result":"done","is_error":false}'
 		defer srv.headless.ShutdownAllWorkers(time.Second)
 
 		srv.headless.setControlBlockState(rtSessID)
-		if !srv.headless.IsBlockedControl(rtSessID) || !srv.headless.IsBlockedControl(rtNative) {
-			t.Fatal("expected IsBlockedControl true before RunTurn")
+		srv.headless.setInteractiveBlock(rtSessID, &Blocked{Kind: BlockQuestion, Question: "Stale?", Since: time.Now()})
+		if !srv.headless.IsBlockedControl(rtSessID) || !srv.headless.IsBlockedControl(rtNative) || !srv.headless.HasInteractiveBlock(rtSessID) {
+			t.Fatal("expected IsBlockedControl and HasInteractiveBlock true before RunTurn")
 		}
 		if err := srv.headless.RunTurn(t.Context(), sess, "New turn"); err != nil {
 			t.Fatalf("RunTurn: %v", err)
 		}
-		if srv.headless.IsBlockedControl(rtSessID) || srv.headless.IsBlockedControl(rtNative) {
-			t.Fatal("expected RunTurn to clear stale blockedControlTurns immediately on turn start")
+		if srv.headless.IsBlockedControl(rtSessID) || srv.headless.IsBlockedControl(rtNative) || srv.headless.HasInteractiveBlock(rtSessID) {
+			t.Fatal("expected RunTurn to clear stale blockedControlTurns and interactiveBlocks immediately on turn start")
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) && srv.headless.IsRunning(rtSessID) {
 			time.Sleep(20 * time.Millisecond)
+		}
+	})
+
+	t.Run("finalizeCrashedTurnSpool clears blockedControlTurns and interactiveBlocks after spool replay", func(t *testing.T) {
+		runDir := t.TempDir()
+		crashNative := "bbbbbbbb-8888-4888-8888-888888888888"
+		crashSessID := "claude-code:local:" + crashNative
+		origID := "claude-code:local:orig-" + crashNative
+		turnID := "turn_crashed_block"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		metaPath := filepath.Join(runDir, turnID+".meta.json")
+		w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: crashSessID, TurnID: turnID, Type: "turn_start", Text: "Crash", Timestamp: time.Now()})
+		_, _ = w.Append(ChatStreamEvent{
+			SessionID: crashSessID,
+			TurnID:    turnID,
+			Type:      "interactive_block",
+			Blocked:   &Blocked{Kind: BlockPermission, Reason: "Allow?", Since: time.Now()},
+			Timestamp: time.Now(),
+		})
+		_ = w.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID: turnID, SessionID: crashSessID, OrigSessionID: origID, NativeID: crashNative,
+			Agent: "claude-code", SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: time.Now(), Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(metaPath, meta)
+		sess := newTestHeadlessSession(crashSessID, crashNative, tmpHome, StateWorking)
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		srv.headless.finalizeCrashedTurnSpool(sess, meta, func(*Session, *TurnSpoolMeta) {})
+
+		if srv.headless.IsBlockedControl(crashSessID) || srv.headless.IsBlockedControl(origID) || srv.headless.IsBlockedControl(crashNative) {
+			t.Fatal("expected finalizeCrashedTurnSpool to clear blockedControlTurns for session, origID, and nativeID")
+		}
+		if srv.headless.HasInteractiveBlock(crashSessID) || srv.headless.HasInteractiveBlock(origID) {
+			t.Fatal("expected finalizeCrashedTurnSpool to clear interactiveBlocks for session and origID")
+		}
+	})
+
+	t.Run("finalizeTurnFromSpool clears interactiveBlocks on IsDone early exit and drains origSessionID on normal exit", func(t *testing.T) {
+		runDir := t.TempDir()
+		doneNative := "cccccccc-7777-4777-8777-777777777777"
+		doneSessID := "claude-code:local:" + doneNative
+		doneOrigID := "claude-code:local:orig-" + doneNative
+		meta := &TurnSpoolMeta{
+			TurnID: "turn_done_early", SessionID: doneSessID, OrigSessionID: doneOrigID, NativeID: doneNative,
+			Agent: "claude-code", SpoolPath: filepath.Join(runDir, "done.ndjson"), MetaPath: filepath.Join(runDir, "done.meta.json"),
+			StartedAt: time.Now(), Status: "completed",
+		}
+		doneSess := newTestHeadlessSession(doneSessID, doneNative, tmpHome, StateWorking)
+		doneSess.IsDone = true
+		if err := db.SaveSession(doneSess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		srv.headless.setInteractiveBlock(doneSessID, &Blocked{Kind: BlockQuestion, Question: "Done?", Since: time.Now()})
+		srv.headless.setInteractiveBlock(doneOrigID, &Blocked{Kind: BlockQuestion, Question: "Done?", Since: time.Now()})
+
+		srv.headless.finalizeTurnFromSpool(doneSess, doneOrigID, meta, nil)
+
+		if srv.headless.HasInteractiveBlock(doneSessID) || srv.headless.HasInteractiveBlock(doneOrigID) {
+			t.Fatal("expected IsDone early exit to clear interactiveBlocks")
+		}
+
+		normNative := "cdcdcdcd-6666-4666-8666-666666666666"
+		normSessID := "claude-code:local:" + normNative
+		normOrigID := "claude-code:local:orig-" + normNative
+		normSpool := filepath.Join(runDir, "norm.ndjson")
+		normMetaPath := filepath.Join(runDir, "norm.meta.json")
+		w, err := OpenTurnSpoolWriter(normSpool, "turn_norm_drain")
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = w.Append(ChatStreamEvent{SessionID: normSessID, TurnID: "turn_norm_drain", Type: "turn_start", Text: "Hi", Timestamp: time.Now()})
+		_ = w.Close()
+		normMeta := &TurnSpoolMeta{
+			TurnID: "turn_norm_drain", SessionID: normSessID, OrigSessionID: normOrigID, NativeID: normNative,
+			Agent: "claude-code", SpoolPath: normSpool, MetaPath: normMetaPath, StartedAt: time.Now(), Status: "completed",
+		}
+		_ = WriteTurnSpoolMeta(normMetaPath, normMeta)
+		normSess := newTestHeadlessSession(normSessID, normNative, tmpHome, StateWorking)
+		if err := db.SaveSession(normSess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		srv.headless.setInteractiveBlock(normSessID, &Blocked{Kind: BlockQuestion, Question: "Primary?", Since: time.Now()})
+		srv.headless.setInteractiveBlock(normOrigID, &Blocked{Kind: BlockQuestion, Question: "Orig?", Since: time.Now()})
+
+		srv.headless.finalizeTurnFromSpool(normSess, normOrigID, normMeta, nil)
+
+		if srv.headless.HasInteractiveBlock(normSessID) || srv.headless.HasInteractiveBlock(normOrigID) {
+			t.Fatal("expected normal completion to drain both sessID and origSessionID from interactiveBlocks")
 		}
 	})
 }
@@ -858,10 +956,10 @@ func TestApplyHookStateTransition_StaleBlockedControlWithoutPayload(t *testing.T
 	}
 	defer db.Close()
 
-	var ntfyCount int
+	var ntfyCount atomic.Int32
 	mockNtfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		ntfyCount++
+		ntfyCount.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer mockNtfy.Close()
@@ -908,7 +1006,7 @@ func TestApplyHookStateTransition_StaleBlockedControlWithoutPayload(t *testing.T
 		t.Fatalf("expected nil Blocked, got %+v", got.Blocked)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if ntfyCount != 0 {
-		t.Fatalf("expected 0 ntfy notifications for stale blockedControlTurns without payload, got %d", ntfyCount)
+	if gotCount := ntfyCount.Load(); gotCount != 0 {
+		t.Fatalf("expected 0 ntfy notifications for stale blockedControlTurns without payload, got %d", gotCount)
 	}
 }

@@ -339,7 +339,7 @@ func (h *HeadlessRunner) finalizeCrashedTurnSpool(sess *Session, meta *TurnSpool
 			h.applyWorkerEvent(sess, meta.OrigSessionID, meta, evt, false)
 		}
 	}
-	_ = h.takeInteractiveBlock(sess.ID)
+	h.clearControlBlockState(sess.ID, meta.OrigSessionID, meta.NativeID)
 
 	h.mu.Lock()
 	h.sessionSpools[sess.ID] = meta
