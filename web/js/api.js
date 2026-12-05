@@ -290,6 +290,17 @@ async function updateWorkspace(id, payload) {
   return res.json();
 }
 
+async function deleteWorkspace(id) {
+  const res = await fetch(`/v1/workspaces/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 // Fetch Tree Nodes across all available hosts
 
 async function fetchTreeNodes() {
@@ -1063,6 +1074,7 @@ export {
   fetchWorkspaces,
   createWorkspace,
   updateWorkspace,
+  deleteWorkspace,
   lastReconnectAttempt,
   fetchSessions,
   fetchSettings,

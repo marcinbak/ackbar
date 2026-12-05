@@ -646,8 +646,12 @@ function setupEventListeners() {
         renderTree();
 
         await fetch(`/v1/nodes?path=${encodeURIComponent(groupPath)}`, { method: 'DELETE' });
+        await fetchWorkspaces();
+        renderWorkspaceSelector();
         await fetchTreeNodes();
         await fetchSessions();
+        renderTree();
+        syncWorkBoardToActiveWorkspace();
       }
     });
   }

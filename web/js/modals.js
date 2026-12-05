@@ -22,6 +22,7 @@ import {
   fetchWorkspaces,
   createWorkspace,
   updateWorkspace,
+  deleteWorkspace,
   fetchSettings,
   updateSettings,
   handleReconnectHost,
@@ -287,6 +288,7 @@ function showSettingsModal() {
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <button class="btn btn-secondary btn-sm" id="btnSaveWorkspaceDefaults" type="button">Save Workspace Defaults</button>
+            <button class="btn btn-secondary btn-sm" id="btnDeleteWorkspace" type="button" style="color: #ff5555;">Delete Workspace</button>
             <input type="text" id="settingNewWsName" class="form-input" placeholder="New workspace name..." maxlength="64" style="width: 180px;" />
             <button class="btn btn-secondary btn-sm" id="btnCreateWorkspace" type="button">＋ New Workspace</button>
             <span id="wsSettingsStatus" style="font-size: 11px; color: var(--text-muted);"></span>
@@ -403,6 +405,7 @@ function showSettingsModal() {
     const wsAccEl = document.getElementById('settingWsDefaultAccount');
     const wsStatusEl = document.getElementById('wsSettingsStatus');
     const btnSaveWs = document.getElementById('btnSaveWorkspaceDefaults');
+    const btnDeleteWs = document.getElementById('btnDeleteWorkspace');
     const newWsInput = document.getElementById('settingNewWsName');
     const btnCreateWs = document.getElementById('btnCreateWorkspace');
     if (!wsNameEl || !wsAgentEl || !wsAccEl) return;
@@ -436,6 +439,7 @@ function showSettingsModal() {
         wsAgentEl.disabled = false;
         wsAccEl.disabled = false;
         if (btnSaveWs) btnSaveWs.disabled = false;
+        if (btnDeleteWs) btnDeleteWs.disabled = false;
         wsNameEl.value = ws.name || '';
         wsAgentEl.value = ws.default_agent || '';
         const mappedAcc = (ws.agent_accounts && ws.default_agent)
@@ -447,6 +451,7 @@ function showSettingsModal() {
         wsAgentEl.disabled = true;
         wsAccEl.disabled = true;
         if (btnSaveWs) btnSaveWs.disabled = true;
+        if (btnDeleteWs) btnDeleteWs.disabled = true;
       }
     };
     syncWorkspaceForm(activeWs);
@@ -485,6 +490,29 @@ function showSettingsModal() {
           if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
         } finally {
           btnSaveWs.disabled = false;
+        }
+      });
+    }
+
+    if (btnDeleteWs) {
+      btnDeleteWs.addEventListener('click', async () => {
+        const curWs = getActiveWorkspace(state);
+        if (!curWs) return;
+        if (!confirm(`Delete workspace "${curWs.name}" and its project folders? Sessions will remain unassigned.`)) return;
+        btnDeleteWs.disabled = true;
+        if (wsStatusEl) wsStatusEl.textContent = 'Deleting...';
+        try {
+          await deleteWorkspace(curWs.id);
+          await fetchWorkspaces();
+          syncWorkspaceForm(getActiveWorkspace(state));
+          notifyWorkspaceSelectorRender();
+          renderTree();
+          syncWorkBoardToActiveWorkspace();
+          if (wsStatusEl) wsStatusEl.textContent = `Deleted "${curWs.name}"`;
+        } catch (err) {
+          if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
+        } finally {
+          btnDeleteWs.disabled = !getActiveWorkspace(state);
         }
       });
     }
