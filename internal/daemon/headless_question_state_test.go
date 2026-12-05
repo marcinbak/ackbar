@@ -945,6 +945,42 @@ echo '{"type":"result","result":"done","is_error":false}'
 			t.Fatal("expected normal completion to drain both sessID and origSessionID from interactiveBlocks")
 		}
 	})
+
+	t.Run("superseded turn hitting finalizeTurnFromSpool does not wipe Turn 2 live interactiveBlocks", func(t *testing.T) {
+		runDir := t.TempDir()
+		supNative := "dededede-5555-4555-8555-555555555555"
+		supSessID := "claude-code:local:" + supNative
+		supSess := newTestHeadlessSession(supSessID, supNative, tmpHome, StateBlocked)
+		if err := db.SaveSession(supSess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		turn1Meta := &TurnSpoolMeta{
+			TurnID: "turn_1", SessionID: supSessID, NativeID: supNative, Agent: "claude-code",
+			SpoolPath: filepath.Join(runDir, "turn_1.ndjson"), MetaPath: filepath.Join(runDir, "turn_1.meta.json"),
+			StartedAt: time.Now(), Status: "cancelled",
+		}
+		turn2Meta := &TurnSpoolMeta{
+			TurnID: "turn_2", SessionID: supSessID, NativeID: supNative, Agent: "claude-code",
+			SpoolPath: filepath.Join(runDir, "turn_2.ndjson"), MetaPath: filepath.Join(runDir, "turn_2.meta.json"),
+			StartedAt: time.Now(), Status: "blocked",
+		}
+		turn2Block := &Blocked{Kind: BlockQuestion, Question: "Turn 2 question?", Since: time.Now()}
+
+		srv.headless.mu.Lock()
+		srv.headless.supersededTurns["turn_1"] = true
+		srv.headless.sessionSpools[supSessID] = turn2Meta
+		srv.headless.interactiveBlocks[supSessID] = turn2Block
+		srv.headless.mu.Unlock()
+
+		srv.headless.finalizeTurnFromSpool(supSess, supSessID, turn1Meta, nil)
+
+		gotBlk := srv.headless.GetInteractiveBlock(supSessID)
+		if gotBlk == nil || gotBlk.Question != "Turn 2 question?" {
+			t.Fatalf("expected Turn 2 interactiveBlock preserved, got %+v", gotBlk)
+		}
+		srv.headless.clearControlBlockState(supSessID)
+	})
 }
 
 func TestApplyHookStateTransition_StaleBlockedControlWithoutPayload(t *testing.T) {

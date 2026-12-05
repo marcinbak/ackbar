@@ -227,7 +227,24 @@ func (h *HeadlessRunner) finalizeTurnFromSpool(sess *Session, origSessionID stri
 
 	clearEarlyInteractiveBlocks := func() {
 		h.mu.Lock()
-		h.clearInteractiveBlocksLocked(origSessionID, sess.ID, sess.NativeID)
+		sessOwned := false
+		for _, id := range []string{origSessionID, sess.ID} {
+			if id == "" {
+				continue
+			}
+			curSpool := h.sessionSpools[id]
+			if curSpool == nil || turnID == "" || curSpool.TurnID == turnID {
+				if cur, exists := h.processes[id]; !exists || cur == nil || cur == trackedCmd {
+					h.clearInteractiveBlocksLocked(id)
+					if id == sess.ID {
+						sessOwned = true
+					}
+				}
+			}
+		}
+		if sessOwned && sess.NativeID != "" {
+			h.clearInteractiveBlocksLocked(sess.NativeID)
+		}
 		h.mu.Unlock()
 	}
 
