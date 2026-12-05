@@ -17,6 +17,10 @@ func Spawn(ctx context.Context, sessionName, cwd, command string) error {
 	return SpawnWithEnv(ctx, sessionName, cwd, command, nil)
 }
 
+// ClaudeParentSessionUnset clears parent-process Claude markers cached in the tmux server
+// global env before per-session exports so spawned interactive sessions never inherit child mode.
+const ClaudeParentSessionUnset = "unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS; "
+
 func buildPaneShellArgs(cwd, command string, env map[string]string) []string {
 	// Trim trailing newlines and semicolons so "; exec bash -l" never forms an invalid "\n;" token.
 	trimmedCmd := strings.TrimRight(command, " \t\r\n;")
@@ -26,6 +30,14 @@ func buildPaneShellArgs(cwd, command string, env map[string]string) []string {
 	cdPrefix := ""
 	if cwd != "" {
 		cdPrefix = fmt.Sprintf("cd %s 2>/dev/null || true; ", shellSingleQuote(cwd))
+	}
+	var artifactUnset string
+	hasArtifact := strings.TrimSpace(env["CLAUDE_CODE_ARTIFACT"]) != ""
+	hasDisable := strings.TrimSpace(env["CLAUDE_CODE_DISABLE_ARTIFACT"]) != ""
+	if hasArtifact && !hasDisable {
+		artifactUnset = "unset CLAUDE_CODE_DISABLE_ARTIFACT; "
+	} else if hasDisable && !hasArtifact {
+		artifactUnset = "unset CLAUDE_CODE_ARTIFACT; "
 	}
 	envExports := ""
 	if len(env) > 0 {
@@ -43,7 +55,7 @@ func buildPaneShellArgs(cwd, command string, env map[string]string) []string {
 	}
 	return []string{
 		"bash", "-l", "-c",
-		fmt.Sprintf("%sexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s; exec bash -l", cdPrefix, envExports, trimmedCmd),
+		fmt.Sprintf("%sexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; %s%s%s%s; exec bash -l", cdPrefix, ClaudeParentSessionUnset, artifactUnset, envExports, trimmedCmd),
 	}
 }
 

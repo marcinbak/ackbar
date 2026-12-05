@@ -68,6 +68,7 @@ func (p *Plugin) BuildTurnSpec(in agent.HeadlessTurnInput) (agent.HeadlessTurnSp
 	return agent.HeadlessTurnSpec{
 		Binary: bin,
 		Args:   args,
+		Env:    []string{"CLAUDE_CODE_ARTIFACT=1"},
 		Cwd:    in.Session.Cwd,
 		Mode:   agent.HeadlessModePersistent,
 	}, nil
