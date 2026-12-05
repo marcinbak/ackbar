@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"ackbar/internal/agentutil"
 	"ackbar/internal/tmux"
 )
 
@@ -138,6 +139,19 @@ func (s *Server) resolveAccountEnv(agent, accountID, home string, fallbackToDefa
 			if addr := s.VoiceBridgeAddr(); addr != "" {
 				envVars["ANTIGRAVITY_MIC"] = addr
 			}
+		}
+	}
+	if isClaudeAgentName(agent) {
+		if envVars == nil {
+			envVars = make(map[string]string)
+		}
+		dec := agentutil.ResolveClaudeArtifactEnv(envVars, os.Environ())
+		if dec.DisabledByFlag {
+			delete(envVars, "CLAUDE_CODE_ARTIFACT")
+			envVars["CLAUDE_CODE_DISABLE_ARTIFACT"] = "1"
+		} else {
+			delete(envVars, "CLAUDE_CODE_DISABLE_ARTIFACT")
+			envVars["CLAUDE_CODE_ARTIFACT"] = dec.ArtifactValue
 		}
 	}
 	return resolvedID, envVars

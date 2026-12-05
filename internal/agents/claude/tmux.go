@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -34,9 +35,17 @@ func (p *Plugin) BuildLaunchSpec(in agent.LaunchInput) (agent.LaunchSpec, error)
 			baseCmd = "claude"
 		}
 	}
-	env := make(map[string]string, len(in.Env)+1)
+	env := make(map[string]string, len(in.Env)+2)
 	for k, v := range in.Env {
 		env[k] = v
+	}
+	dec := agentutil.ResolveClaudeArtifactEnv(env, os.Environ())
+	if dec.DisabledByFlag {
+		delete(env, "CLAUDE_CODE_ARTIFACT")
+		env["CLAUDE_CODE_DISABLE_ARTIFACT"] = "1"
+	} else {
+		delete(env, "CLAUDE_CODE_DISABLE_ARTIFACT")
+		env["CLAUDE_CODE_ARTIFACT"] = dec.ArtifactValue
 	}
 	cmdLine := baseCmd
 	promptInCmd := false

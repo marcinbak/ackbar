@@ -912,27 +912,33 @@ func (s *Server) executeSessionHandover(ctx context.Context, sess *Session, stra
 
 		newUUID := generateUUID()
 		newTmuxName := fmt.Sprintf("ackbar-%s-%s", sess.Agent, newUUID)
-		launchCmd := s.getSpawnCmd(sess.Agent, newUUID)
-		if err := tmux.Spawn(ctx, newTmuxName, sess.Cwd, launchCmd); err != nil {
-			return fmt.Errorf("failed to spawn new handover session: %w", err)
-		}
-
+		now := time.Now()
 		newSess := &Session{
-			ID:          fmt.Sprintf("%s:%s:%s", sess.Agent, sess.Host, newUUID),
-			Agent:       sess.Agent,
-			Host:        sess.Host,
-			NativeID:    newUUID,
-			Cwd:         sess.Cwd,
-			NodePath:    sess.NodePath,
-			ProjectKey:  sess.ProjectKey,
-			Name:        fmt.Sprintf("%s (Handover)", sess.Name),
-			Managed:     true,
-			TmuxName:    newTmuxName,
-			State:       StateWorking,
-			Activity:    "Seeding fresh handover turn...",
-			StartedAt:   time.Now(),
-			LastEventAt: time.Now(),
-			AccountID:   sess.AccountID,
+			ID:             fmt.Sprintf("%s:%s:%s", sess.Agent, sess.Host, newUUID),
+			Agent:          sess.Agent,
+			Host:           sess.Host,
+			NativeID:       newUUID,
+			Cwd:            sess.Cwd,
+			NodePath:       sess.NodePath,
+			ProjectKey:     sess.ProjectKey,
+			Name:           fmt.Sprintf("%s (Handover)", sess.Name),
+			IsSupervisor:   sess.IsSupervisor,
+			CurrentTaskID:  sess.CurrentTaskID,
+			Managed:        true,
+			TmuxName:       newTmuxName,
+			State:          StateWorking,
+			Activity:       "Seeding fresh handover turn...",
+			StartedAt:      now,
+			LastEventAt:    now,
+			AccountID:      sess.AccountID,
+			Model:          sess.Model,
+			Effort:         sess.Effort,
+			PermissionMode: sess.PermissionMode,
+			ExtraDirs:      sess.ExtraDirs,
+		}
+		launchCmd, envVars := s.buildHandoverSpawnSpec(sess, newSess, newUUID)
+		if err := tmux.SpawnWithEnv(ctx, newTmuxName, sess.Cwd, launchCmd, envVars); err != nil {
+			return fmt.Errorf("failed to spawn new handover session: %w", err)
 		}
 		_ = s.db.SaveSession(newSess)
 		s.broadcast(newSess)
@@ -963,6 +969,35 @@ func (s *Server) executeSessionHandover(ctx context.Context, sess *Session, stra
 	}
 
 	return nil
+}
+
+func (s *Server) buildHandoverSpawnSpec(sess, newSess *Session, newUUID string) (string, map[string]string) {
+	home := s.effectiveHomeDir()
+	envVars := s.buildTmuxSessionEnv(newSess, home)
+	launchCmd := ""
+	if td, ok := s.PluginRegistry().AsTMuxDriver(sess.Agent); ok {
+		if spec, err := td.BuildLaunchSpec(agent.LaunchInput{
+			SessionID:      newSess.ID,
+			NativeID:       newUUID,
+			TempUUID:       newUUID,
+			Resume:         false,
+			Cwd:            sess.Cwd,
+			Model:          sess.Model,
+			Effort:         sess.Effort,
+			PermissionMode: sess.PermissionMode,
+			ExtraDirs:      sess.ExtraDirs,
+			Env:            envVars,
+		}); err == nil && spec.CommandLine != "" {
+			launchCmd = spec.CommandLine
+			if len(spec.Env) > 0 {
+				envVars = spec.Env
+			}
+		}
+	}
+	if launchCmd == "" {
+		launchCmd = s.getSpawnCmd(sess.Agent, newUUID)
+	}
+	return launchCmd, envVars
 }
 
 func proxyGETWithAuth(w http.ResponseWriter, r *http.Request, targetURL string) bool {

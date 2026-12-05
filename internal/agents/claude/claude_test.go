@@ -52,6 +52,9 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTurnSpec persistent: %v", err)
 	}
+	if !slices.Contains(spec.Env, "CLAUDE_CODE_ARTIFACT=1") {
+		t.Fatalf("BuildTurnSpec persistent missing CLAUDE_CODE_ARTIFACT=1: %v", spec.Env)
+	}
 	for _, want := range []string{"--input-format", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode", "plan", "--session-id", testUUID, "--model", "claude-sonnet-4-6", "--effort", "high", "--append-system-prompt", "SUP", "--add-dir", "/extra/a"} {
 		if !slices.Contains(spec.Args, want) {
 			t.Fatalf("persistent args missing %q: %v", want, spec.Args)
@@ -66,6 +69,9 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("BuildTurnSpec oneshot: %v", err)
+	}
+	if !slices.Contains(oneshot.Env, "CLAUDE_CODE_ARTIFACT=1") {
+		t.Fatalf("BuildTurnSpec oneshot missing CLAUDE_CODE_ARTIFACT=1: %v", oneshot.Env)
 	}
 	if !slices.Contains(oneshot.Args, "-p") || !slices.Contains(oneshot.Args, "Fix bug") || !slices.Contains(oneshot.Args, "--resume") || !slices.Contains(oneshot.Args, "default") {
 		t.Fatalf("unexpected oneshot args: %v", oneshot.Args)
@@ -186,10 +192,73 @@ func TestHooksAndTmuxLaunch(t *testing.T) {
 		t.Fatalf("default evtName activity = %+v err=%v", custEv, err)
 	}
 
+	t.Setenv("CLAUDE_CODE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_ARTIFACT")
+	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
+
 	spec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Prompt: "hello", Env: map[string]string{"X": "1"}})
 	if err != nil || !spec.PromptInCommand || !strings.Contains(spec.CommandLine, `--session-id `+testUUID+` "$ACKBAR_INIT_PROMPT"`) || strings.Contains(spec.CommandLine, ` -- `) {
 		t.Fatalf("BuildLaunchSpec normal = %+v err=%v", spec, err)
 	}
+	if spec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec default CLAUDE_CODE_ARTIFACT = %q, want 1", spec.Env["CLAUDE_CODE_ARTIFACT"])
+	}
+	optOutSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_ARTIFACT": "0"}})
+	if err != nil || optOutSpec.Env["CLAUDE_CODE_ARTIFACT"] != "0" {
+		t.Fatalf("BuildLaunchSpec opt-out = %+v err=%v", optOutSpec, err)
+	}
+	disabledSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "1"}})
+	if err != nil {
+		t.Fatalf("BuildLaunchSpec disable err=%v", err)
+	}
+	if _, exists := disabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists || disabledSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec disable=1 = %+v, want CLAUDE_CODE_DISABLE_ARTIFACT=1 only", disabledSpec.Env)
+	}
+	bothSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_ARTIFACT": "1", "CLAUDE_CODE_DISABLE_ARTIFACT": "1"}})
+	if err != nil {
+		t.Fatalf("BuildLaunchSpec both err=%v", err)
+	}
+	if _, exists := bothSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists || bothSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec same-map disable=1 must beat artifact=1: %+v", bothSpec.Env)
+	}
+	disableZeroSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "0", "CLAUDE_CODE_ARTIFACT": ""}})
+	if err != nil || disableZeroSpec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec disable=0 + blank artifact = %+v err=%v", disableZeroSpec.Env, err)
+	}
+	if _, exists := disableZeroSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"]; exists {
+		t.Fatalf("BuildLaunchSpec should clear CLAUDE_CODE_DISABLE_ARTIFACT on disable=0: %+v", disableZeroSpec.Env)
+	}
+	blankDisabledSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "1", "CLAUDE_CODE_ARTIFACT": "  "}})
+	if err != nil {
+		t.Fatalf("BuildLaunchSpec blank+disable err=%v", err)
+	}
+	if _, exists := blankDisabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists || blankDisabledSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec should delete empty CLAUDE_CODE_ARTIFACT when disabled: %+v", blankDisabledSpec.Env)
+	}
+	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+	procDisabledSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"X": "1"}})
+	if err != nil {
+		t.Fatalf("BuildLaunchSpec proc disable err=%v", err)
+	}
+	if _, exists := procDisabledSpec.Env["CLAUDE_CODE_ARTIFACT"]; exists || procDisabledSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec should respect process CLAUDE_CODE_DISABLE_ARTIFACT=1: %+v", procDisabledSpec.Env)
+	}
+	explicitEnableSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_ARTIFACT": "1"}})
+	if err != nil || explicitEnableSpec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec explicit CLAUDE_CODE_ARTIFACT=1 under process disable = %+v err=%v", explicitEnableSpec.Env, err)
+	}
+	if _, exists := explicitEnableSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"]; exists {
+		t.Fatalf("BuildLaunchSpec explicit enable should delete CLAUDE_CODE_DISABLE_ARTIFACT: %+v", explicitEnableSpec.Env)
+	}
+	disableZeroUnderProcSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Env: map[string]string{"CLAUDE_CODE_DISABLE_ARTIFACT": "0"}})
+	if err != nil || disableZeroUnderProcSpec.Env["CLAUDE_CODE_ARTIFACT"] != "1" {
+		t.Fatalf("BuildLaunchSpec disable=0 under process disable = %+v err=%v", disableZeroUnderProcSpec.Env, err)
+	}
+	if _, exists := disableZeroUnderProcSpec.Env["CLAUDE_CODE_DISABLE_ARTIFACT"]; exists {
+		t.Fatalf("BuildLaunchSpec disable=0 should clear CLAUDE_CODE_DISABLE_ARTIFACT: %+v", disableZeroUnderProcSpec.Env)
+	}
+	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
 	dashSpec, err := p.BuildLaunchSpec(agent.LaunchInput{TempUUID: testUUID, Prompt: " --dangerously-skip-permissions", Env: map[string]string{"X": "1"}})
 	if err != nil || !dashSpec.PromptInCommand || !strings.Contains(dashSpec.CommandLine, `--session-id `+testUUID+` -- "$ACKBAR_INIT_PROMPT"`) {
 		t.Fatalf("BuildLaunchSpec leading dash = %+v err=%v", dashSpec, err)

@@ -365,9 +365,7 @@ func (h *HeadlessRunner) RunTurn(ctx context.Context, sess *Session, prompt stri
 		}
 		return bErr
 	}
-	if len(extraEnv) > 0 {
-		cleanEnv = append(cleanEnv, extraEnv...)
-	}
+	cleanEnv = mergeWorkerExtraEnv(cleanEnv, extraEnv)
 	immFP := acpImmutableFingerprint(sess)
 	meta, startEvt, sErr := h.initTurnSpool(runDir, turnID, sess.ID, sess.NativeID, sess.Agent, sess.Cwd, prompt, bin, args, sockPath, sockTempDir, workerID, workerMetaPath, turnStart)
 	if sErr != nil {
@@ -800,9 +798,7 @@ func (h *HeadlessRunner) restartHandleChild(sess *Session, handle *warmWorkerHan
 	fpNoModel := ConfigFingerprintWithoutModelWithRegistry(reg, sess)
 	immFP := acpImmutableFingerprint(sess)
 	cleanEnv := buildWorkerEnvWithRegistry(reg, sess, h.db, home)
-	if len(extraEnv) > 0 {
-		cleanEnv = append(cleanEnv, extraEnv...)
-	}
+	cleanEnv = mergeWorkerExtraEnv(cleanEnv, extraEnv)
 	resp, cErr := callWorkerSocket(sockPath, workerIPCReq{
 		Op:                       "restart_child",
 		SessionID:                sess.ID,

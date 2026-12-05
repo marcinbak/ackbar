@@ -28,26 +28,6 @@ var (
 type ChatStreamEvent = agent.ChatStreamEvent
 type PromptQueueItem = agent.PromptQueueItem
 
-// StripBilledCredentials removes API keys and billed auth tokens from the environment,
-// ensuring the child process uses the user's flat-rate subscription OAuth (e.g. ~/.claude.json).
-func StripBilledCredentials(env []string) []string {
-	billedVars := map[string]bool{
-		"ANTHROPIC_API_KEY":    true,
-		"ANTHROPIC_AUTH_TOKEN": true,
-		"GEMINI_API_KEY":       true,
-		"GOOGLE_API_KEY":       true,
-	}
-	var clean []string
-	for _, e := range env {
-		parts := strings.SplitN(e, "=", 2)
-		if len(parts) > 0 && billedVars[parts[0]] {
-			continue
-		}
-		clean = append(clean, e)
-	}
-	return clean
-}
-
 // HeadlessRunner coordinates turn-by-turn headless execution of agent sessions
 type HeadlessRunner struct {
 	mu                     sync.RWMutex

@@ -84,9 +84,7 @@ func (h *HeadlessRunner) runOneShotPluginTurn(sess *Session, prompt string, hd a
 	}
 
 	cleanEnv := buildWorkerEnvWithRegistry(reg, sess, h.db, home)
-	if len(spec.Env) > 0 {
-		cleanEnv = append(cleanEnv, spec.Env...)
-	}
+	cleanEnv = mergeWorkerExtraEnv(cleanEnv, spec.Env)
 
 	turnStart := time.Now().UTC()
 	turnID := fmt.Sprintf("turn_%d_%s", turnStart.UnixNano(), generateUUID()[:8])
@@ -396,10 +394,10 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 		return env
 	}
 	if sess.ID != "" {
-		env = append(env, "ACKBAR_SESSION_ID="+sess.ID)
+		env = upsertEnv(env, "ACKBAR_SESSION_ID", sess.ID)
 	}
 	if sess.IsSupervisor {
-		env = append(env, "ACKBAR_IS_SUPERVISOR=1")
+		env = upsertEnv(env, "ACKBAR_IS_SUPERVISOR", "1")
 	}
 	if sess.AccountID != "" && db != nil {
 		acc, _ := db.GetAccount(sess.AccountID)
@@ -408,11 +406,7 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 		}
 		if acc != nil {
 			if ac, ok := reg.AsAccounts(sess.Agent); ok {
-				for k, v := range ac.AccountEnvVars(home, acc) {
-					if k != "ACKBAR_ACCOUNT" {
-						env = append(env, fmt.Sprintf("%s=%s", k, v))
-					}
-				}
+				env = applyAccountEnvMap(env, ac.AccountEnvVars(home, acc), "ACKBAR_ACCOUNT")
 			} else {
 				cfgDir := acc.ConfigDir
 				if cfgDir != "" {
@@ -420,14 +414,15 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 						cfgDir = filepath.Join(home, cfgDir[2:])
 					}
 					if sess.Agent == "claude-code" {
-						env = append(env, "CLAUDE_CONFIG_DIR="+cfgDir)
+						env = upsertEnv(env, "CLAUDE_CONFIG_DIR", cfgDir)
 					}
 				}
-				for k, v := range acc.Env {
-					env = append(env, fmt.Sprintf("%s=%s", k, v))
-				}
+				env = applyAccountEnvMap(env, acc.Env)
 			}
 		}
+	}
+	if isClaudeAgentName(sess.Agent) {
+		env = applyClaudeArtifactDefault(env)
 	}
 	return augmentWorkerPluginEnv(env, home)
 }

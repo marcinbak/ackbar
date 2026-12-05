@@ -1204,6 +1204,147 @@ func TestSessionHandover_Execution(t *testing.T) {
 	}
 }
 
+func TestExecuteSessionHandover_NewSessionEnvAndAccount(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_ARTIFACT")
+	t.Setenv("CLAUDE_CODE_DISABLE_ARTIFACT", "")
+	_ = os.Unsetenv("CLAUDE_CODE_DISABLE_ARTIFACT")
+
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	profileDir := filepath.Join(tmpDir, "claude-handover-profile")
+	_ = os.MkdirAll(profileDir, 0o755)
+
+	srv, db := setupTestServer(t)
+	srv.hostName = "local"
+	srv.homeDir = tmpDir
+
+	acc := &AgentAccount{
+		ID:        "claude-code:handover-acc",
+		Agent:     "claude-code",
+		Name:      "handover-acc",
+		ConfigDir: profileDir,
+		Env:       map[string]string{"MCP_HANDOVER_KEY": "handover-val"},
+	}
+	if err := db.SaveAccount(acc); err != nil {
+		t.Fatalf("SaveAccount failed: %v", err)
+	}
+
+	origSess := &Session{
+		ID:            "claude-code:local:11111111-2222-4333-8444-555555555555",
+		Agent:         "claude-code",
+		Host:          "local",
+		NativeID:      "11111111-2222-4333-8444-555555555555",
+		Cwd:           tmpDir,
+		Name:          "Handover Origin",
+		AccountID:     acc.ID,
+		CurrentTaskID: "task-handover-1",
+		IsSupervisor:  true,
+		Managed:       true,
+		State:         StateIdle,
+	}
+	newUUID := "22222222-3333-4444-8555-666666666666"
+	newSess := &Session{
+		ID:            "claude-code:local:" + newUUID,
+		Agent:         origSess.Agent,
+		Host:          origSess.Host,
+		NativeID:      newUUID,
+		Cwd:           origSess.Cwd,
+		AccountID:     origSess.AccountID,
+		CurrentTaskID: origSess.CurrentTaskID,
+		IsSupervisor:  origSess.IsSupervisor,
+	}
+
+	launchCmd, envVars := srv.buildHandoverSpawnSpec(origSess, newSess, newUUID)
+	if !strings.Contains(launchCmd, "claude --session-id "+newUUID) {
+		t.Fatalf("buildHandoverSpawnSpec launchCmd = %q, want claude --session-id %s", launchCmd, newUUID)
+	}
+	wantEnv := map[string]string{
+		"CLAUDE_CODE_ARTIFACT": "1",
+		"CLAUDE_CONFIG_DIR":    profileDir,
+		"MCP_HANDOVER_KEY":     "handover-val",
+		"ACKBAR_SESSION_ID":    newSess.ID,
+		"ACKBAR_IS_SUPERVISOR": "1",
+		"ACKBAR_TASK_ID":       "task-handover-1",
+	}
+	for k, want := range wantEnv {
+		if envVars[k] != want {
+			t.Fatalf("buildHandoverSpawnSpec envVars[%s] = %q, want %q (all=%+v)", k, envVars[k], want, envVars)
+		}
+	}
+
+	if !tmux.IsTmuxInstalled() {
+		return
+	}
+	binDir := filepath.Join(tmpDir, "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	envLog := filepath.Join(tmpDir, "handover_spawn.log")
+	mockClaude := filepath.Join(binDir, "claude")
+	script := fmt.Sprintf("#!/bin/sh\nprintf 'art=%%s|cfg=%%s|custom=%%s|sess=%%s|sup=%%s|task=%%s\\n' \"$CLAUDE_CODE_ARTIFACT\" \"$CLAUDE_CONFIG_DIR\" \"$MCP_HANDOVER_KEY\" \"$ACKBAR_SESSION_ID\" \"$ACKBAR_IS_SUPERVISOR\" \"$ACKBAR_TASK_ID\" > %q\nsleep 30\n", envLog)
+	_ = os.WriteFile(mockClaude, []byte(script), 0o755)
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	origTmux := "ackbar-test-handover-origin"
+	_ = tmux.Kill(context.Background(), origTmux)
+	defer tmux.Kill(context.Background(), origTmux)
+	if err := tmux.SpawnWithEnv(context.Background(), origTmux, tmpDir, "sleep 30", map[string]string{"PATH": os.Getenv("PATH")}); err != nil {
+		if strings.Contains(err.Error(), "Operation not permitted") {
+			t.Skip("tmux socket creation blocked by sandbox environment")
+		}
+		t.Fatalf("spawn orig tmux: %v", err)
+	}
+
+	origSess.TmuxName = origTmux
+	origSess.StartedAt = time.Now()
+	origSess.LastEventAt = time.Now()
+	_ = db.SaveSession(origSess)
+
+	go func() {
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			if cur, err := db.GetSession(origSess.ID); err == nil && cur != nil && cur.Activity == "Handover: Generating briefing..." {
+				cur.State = StateIdle
+				cur.Activity = "Briefing complete"
+				_ = db.SaveSession(cur)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.executeSessionHandover(ctx, origSess, "new_session", "", "Summarize state"); err != nil {
+		t.Fatalf("executeSessionHandover(new_session) failed: %v", err)
+	}
+
+	sessions, _ := db.ListSessions()
+	var spawnedSess *Session
+	for _, cand := range sessions {
+		if cand.ID != origSess.ID && cand.NativeID != "" {
+			spawnedSess = cand
+			break
+		}
+	}
+	if spawnedSess == nil || spawnedSess.TmuxName == "" {
+		t.Fatalf("expected rotated handover session saved in DB, got %+v", sessions)
+	}
+	defer tmux.Kill(context.Background(), spawnedSess.TmuxName)
+
+	deadline := time.Now().Add(3 * time.Second)
+	var logLine string
+	for time.Now().Before(deadline) {
+		if data, rErr := os.ReadFile(envLog); rErr == nil && len(data) > 0 {
+			logLine = strings.TrimSpace(string(data))
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	wantLine := fmt.Sprintf("art=1|cfg=%s|custom=handover-val|sess=%s|sup=1|task=task-handover-1", profileDir, spawnedSess.ID)
+	if logLine != wantLine {
+		t.Fatalf("handover spawned session env = %q, want %q", logLine, wantLine)
+	}
+}
+
 func TestInspectClaudeStatus_TmuxIntegration(t *testing.T) {
 	if !tmux.IsTmuxInstalled() {
 		t.Skip("tmux not installed, skipping TestInspectClaudeStatus_TmuxIntegration")
