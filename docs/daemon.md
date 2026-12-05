@@ -44,6 +44,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 * **`server_accounts.go`:** Multi-account profile management (`/v1/accounts`), agent discovery (`/v1/agents/discovery`), provider catalog (`/v1/providers`), and fleet propagation.
 * **`server_hosts.go` & `daemon_restart.go`:** Remote host health tracking, SSH target resolution, host CRUD (`/v1/hosts`), remote platform binary prepare/deploy helpers, service-manager-aware restart scripts, and resilient SSH tunnel management (`/v1/hosts/reconnect`, `ensureHostTunnels`).
 * **`server_projects.go`:** Workspace document discovery (`/v1/documents`, pruned via `IsProtectedHomeWalkDir`), tree node CRUD and move (`/v1/nodes`), project creation (`/v1/projects/create`), worktree/path normalization, and VS Code URI launching (`/v1/editor/open`).
+* **`server_workspaces.go` & `db_workspaces.go`:** 3-level relational hierarchy (`workspaces` → `projects` → optional `subprojects`) with deterministic startup migration from `tree_nodes`, workspace defaults (`default_agent`, `agent_accounts`), CRUD endpoints (`/v1/workspaces`, `/v1/projects/{id}`, `/v1/subprojects/{id}`), and LWW peer sync.
 * **`tcc_guard.go`:** Prunes `$HOME` TCC-protected containers (`Library`, `Pictures`, `Music`, `Movies`, `Desktop`, `Documents`, `Downloads`, `Public`, `.Trash`) and media bundles (`*.photoslibrary`, `*.photolibrary`, `*.aplibrary`, `*.musiclibrary`, `*.tvlibrary`, `*.theater`) during directory walks.
 * **`files.go`, `files_resolve.go`, & `files_resolve_artifacts.go`:** Workspace file serving (`GET /v1/files/content`), external launching (`POST /v1/files/open`), sandbox CSP headers, and path resolution (nested worktrees, session transcripts, Claude `dev-workflow-runs`/`plans`, Antigravity brain/scratch/subagents/profiles, and cross-OS homes).
 * **`server_tasks.go` & `task_scope.go`:** Task CRUD (`/v1/tasks`), canonical project node scope resolution (`resolveTaskNodeScope`), task moves, and subproject normalization.
@@ -96,6 +97,12 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `DELETE`| `/v1/nodes` | Deletes a logical group node from the database. |
 | `GET` | `/v1/nodes/paths` | Returns registered host execution paths (`node_host_paths`) for tree nodes. |
 | `POST` | `/v1/nodes/paths` | Registers or updates a host-specific project execution path (`node_host_paths`) for a node. |
+| `GET/POST` | `/v1/workspaces` | Lists workspaces (with nested projects/subprojects by default) or creates a workspace with optional `default_agent` and `agent_accounts`. |
+| `GET/PUT/DELETE` | `/v1/workspaces/{id}` | Reads, updates/renames (O(1)), or cascade soft-deletes a workspace and syncs to peers. |
+| `GET/POST` | `/v1/workspaces/{id}/projects` | Lists or creates projects under a workspace. |
+| `GET/PUT/DELETE` | `/v1/projects/{id}` | Reads, updates/renames, or cascade soft-deletes a project. |
+| `GET/POST` | `/v1/projects/{id}/subprojects` | Lists or creates optional subprojects under a project. |
+| `GET/PUT/DELETE` | `/v1/subprojects/{id}` | Reads, updates/renames, or soft-deletes a subproject. |
 | `GET` | `/v1/hosts` | Returns registered local and remote compute hosts. |
 | `POST` | `/v1/hosts/update` | Upgrades and restarts `ackbard` on a target remote host; streams `UpdateProgressEvent` SSE when `?stream=true` or `Accept: text/event-stream` is set. |
 | `GET` | `/v1/tasks` | Returns tasks across all projects with associated workers, external refs, and deliverable headers (`has_content_md: true`, omitting inline `content_md`). Supports `?federated=true` and `?reconcile_prs=true` (on-demand GitHub PR state check via `gh pr view`). |

@@ -1,0 +1,991 @@
+package daemon
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+)
+
+var (
+	ErrHierarchyConflict = errors.New("hierarchy name conflict")
+	ErrHierarchyNotFound = errors.New("hierarchy entity not found")
+	ErrHierarchyInvalid  = errors.New("invalid hierarchy name")
+)
+
+type Workspace struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	DefaultAgent  string            `json:"default_agent,omitempty"`
+	AgentAccounts map[string]string `json:"agent_accounts,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
+	Projects      []Project         `json:"projects,omitempty"`
+}
+
+type Project struct {
+	ID          string       `json:"id"`
+	WorkspaceID string       `json:"workspace_id"`
+	Name        string       `json:"name"`
+	ProjectDir  string       `json:"project_dir,omitempty"`
+	GitURL      string       `json:"git_url,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+	DeletedAt   *time.Time   `json:"deleted_at,omitempty"`
+	Subprojects []Subproject `json:"subprojects,omitempty"`
+}
+
+type Subproject struct {
+	ID         string     `json:"id"`
+	ProjectID  string     `json:"project_id"`
+	Name       string     `json:"name"`
+	ProjectDir string     `json:"project_dir,omitempty"`
+	GitURL     string     `json:"git_url,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+}
+
+func ValidateHierarchyName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fmt.Errorf("%w: name cannot be empty", ErrHierarchyInvalid)
+	}
+	if len([]rune(trimmed)) > 64 {
+		return fmt.Errorf("%w: name exceeds 64 characters", ErrHierarchyInvalid)
+	}
+	if strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") || strings.Contains(trimmed, "..") {
+		return fmt.Errorf("%w: name cannot contain slashes or '..'", ErrHierarchyInvalid)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: name cannot contain control characters", ErrHierarchyInvalid)
+		}
+	}
+	return nil
+}
+
+func deterministicHierarchyID(prefix, normalizedPath string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(normalizedPath))))
+	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
+}
+
+func newRandomHierarchyID(prefix string) string {
+	id := strings.ReplaceAll(generateUUID(), "-", "")
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return prefix + "_" + id
+}
+
+func marshalAgentAccounts(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func unmarshalAgentAccounts(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func isUniqueConstraintErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed")
+}
+
+// migrateWorkspaceHierarchy creates the 3-level relational hierarchy tables, adds FK columns
+// to sessions/tasks/node_host_paths, and runs a deterministic idempotent migration from tree_nodes.
+func migrateWorkspaceHierarchy(db *sql.DB) error {
+	ddl := []string{
+		`CREATE TABLE IF NOT EXISTS workspaces (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			default_agent TEXT NOT NULL DEFAULT '',
+			agent_accounts TEXT NOT NULL DEFAULT '{}',
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			deleted_at TIMESTAMP
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_active_name ON workspaces(LOWER(name)) WHERE deleted_at IS NULL;`,
+		`CREATE INDEX IF NOT EXISTS idx_workspaces_updated_at ON workspaces(updated_at);`,
+
+		`CREATE TABLE IF NOT EXISTS projects (
+			id TEXT PRIMARY KEY,
+			workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+			name TEXT NOT NULL,
+			project_dir TEXT DEFAULT '',
+			git_url TEXT DEFAULT '',
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			deleted_at TIMESTAMP
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_active_name ON projects(workspace_id, LOWER(name)) WHERE deleted_at IS NULL;`,
+		`CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects(updated_at);`,
+
+		`CREATE TABLE IF NOT EXISTS subprojects (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id),
+			name TEXT NOT NULL,
+			project_dir TEXT DEFAULT '',
+			git_url TEXT DEFAULT '',
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			deleted_at TIMESTAMP
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_subprojects_active_name ON subprojects(project_id, LOWER(name)) WHERE deleted_at IS NULL;`,
+		`CREATE INDEX IF NOT EXISTS idx_subprojects_project ON subprojects(project_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_subprojects_updated_at ON subprojects(updated_at);`,
+	}
+	for _, stmt := range ddl {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("failed workspace hierarchy DDL: %w", err)
+		}
+	}
+
+	alterStmts := []string{
+		"ALTER TABLE sessions ADD COLUMN workspace_id TEXT DEFAULT '';",
+		"ALTER TABLE sessions ADD COLUMN project_id TEXT DEFAULT '';",
+		"ALTER TABLE sessions ADD COLUMN subproject_id TEXT DEFAULT '';",
+		"ALTER TABLE tasks ADD COLUMN workspace_id TEXT DEFAULT '';",
+		"ALTER TABLE tasks ADD COLUMN project_id TEXT DEFAULT '';",
+		"ALTER TABLE tasks ADD COLUMN subproject_id TEXT DEFAULT '';",
+		"ALTER TABLE node_host_paths ADD COLUMN workspace_id TEXT DEFAULT '';",
+		"ALTER TABLE node_host_paths ADD COLUMN project_id TEXT DEFAULT '';",
+		"ALTER TABLE node_host_paths ADD COLUMN subproject_id TEXT DEFAULT '';",
+	}
+	for _, stmt := range alterStmts {
+		_, _ = db.Exec(stmt)
+	}
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);")
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id);")
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin workspace migration tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := migrateTreeNodesTx(tx); err != nil {
+		return err
+	}
+	if err := backfillHierarchyIDsTx(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func splitLegacyPath(raw string) (wsName, projName, subName string) {
+	cleaned := strings.Trim(strings.TrimSpace(raw), "/")
+	if cleaned == "" {
+		return "", "", ""
+	}
+	rawParts := strings.Split(cleaned, "/")
+	var parts []string
+	for _, p := range rawParts {
+		if t := strings.TrimSpace(p); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return "", "", ""
+	case 1:
+		return parts[0], "", ""
+	case 2:
+		return parts[0], parts[1], ""
+	case 3:
+		return parts[0], parts[1], parts[2]
+	default:
+		return parts[0], parts[1], strings.Join(parts[2:], "-")
+	}
+}
+
+func ensureMigratedPathTx(tx *sql.Tx, rawPath, projectDir, gitURL string, createdAt, updatedAt time.Time) (wsID, projID, subID string, err error) {
+	wsName, projName, subName := splitLegacyPath(rawPath)
+	if wsName == "" {
+		return "", "", "", nil
+	}
+	now := time.Now().UTC()
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	if updatedAt.IsZero() {
+		updatedAt = createdAt
+	}
+
+	wsID = deterministicHierarchyID("ws", wsName)
+	var existingWSID string
+	err = tx.QueryRow(`SELECT id FROM workspaces WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1;`, wsName).Scan(&existingWSID)
+	if err == nil && existingWSID != "" {
+		wsID = existingWSID
+	} else {
+		_, err = tx.Exec(`
+			INSERT INTO workspaces (id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at)
+			VALUES (?, ?, '', '{}', ?, ?, NULL)
+			ON CONFLICT(id) DO NOTHING;
+		`, wsID, wsName, createdAt, updatedAt)
+		if err != nil {
+			return "", "", "", fmt.Errorf("migrate workspace %q: %w", wsName, err)
+		}
+	}
+
+	if projName == "" {
+		return wsID, "", "", nil
+	}
+
+	projID = deterministicHierarchyID("prj", wsName+"/"+projName)
+	var existingProjID string
+	err = tx.QueryRow(`SELECT id FROM projects WHERE workspace_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1;`, wsID, projName).Scan(&existingProjID)
+	if err == nil && existingProjID != "" {
+		projID = existingProjID
+		if subName == "" && (projectDir != "" || gitURL != "") {
+			_, _ = tx.Exec(`UPDATE projects SET project_dir = CASE WHEN project_dir = '' THEN ? ELSE project_dir END, git_url = CASE WHEN git_url = '' THEN ? ELSE git_url END WHERE id = ?;`, projectDir, gitURL, projID)
+		}
+	} else {
+		pDir, gURL := "", ""
+		if subName == "" {
+			pDir, gURL = projectDir, gitURL
+		}
+		_, err = tx.Exec(`
+			INSERT INTO projects (id, workspace_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(id) DO NOTHING;
+		`, projID, wsID, projName, pDir, gURL, createdAt, updatedAt)
+		if err != nil {
+			return "", "", "", fmt.Errorf("migrate project %q/%q: %w", wsName, projName, err)
+		}
+	}
+
+	if subName == "" {
+		return wsID, projID, "", nil
+	}
+
+	// Flatten depth >= 4 slugs deterministically; resolve rare collisions with hash suffix.
+	subID = deterministicHierarchyID("sub", wsName+"/"+projName+"/"+subName)
+	var existingSubID string
+	err = tx.QueryRow(`SELECT id FROM subprojects WHERE project_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1;`, projID, subName).Scan(&existingSubID)
+	if err == nil && existingSubID != "" {
+		subID = existingSubID
+		if projectDir != "" || gitURL != "" {
+			_, _ = tx.Exec(`UPDATE subprojects SET project_dir = CASE WHEN project_dir = '' THEN ? ELSE project_dir END, git_url = CASE WHEN git_url = '' THEN ? ELSE git_url END WHERE id = ?;`, projectDir, gitURL, subID)
+		}
+	} else {
+		if len([]rune(subName)) > 64 {
+			subName = string([]rune(subName)[:58]) + "-" + subID[4:9]
+		}
+		_, err = tx.Exec(`
+			INSERT INTO subprojects (id, project_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(id) DO NOTHING;
+		`, subID, projID, subName, projectDir, gitURL, createdAt, updatedAt)
+		if err != nil {
+			return "", "", "", fmt.Errorf("migrate subproject %q/%q/%q: %w", wsName, projName, subName, err)
+		}
+	}
+
+	return wsID, projID, subID, nil
+}
+
+func migrateTreeNodesTx(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT path, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at FROM tree_nodes WHERE deleted_at IS NULL ORDER BY LENGTH(path) ASC, path ASC;`)
+	if err != nil {
+		return nil
+	}
+	type legacyNode struct {
+		path, pDir, gURL   string
+		createdAt, updated time.Time
+	}
+	var nodes []legacyNode
+	for rows.Next() {
+		var ln legacyNode
+		var cAt, uAt sql.NullTime
+		if err := rows.Scan(&ln.path, &ln.pDir, &ln.gURL, &cAt, &uAt); err == nil {
+			if cAt.Valid {
+				ln.createdAt = cAt.Time
+			}
+			if uAt.Valid {
+				ln.updated = uAt.Time
+			}
+			nodes = append(nodes, ln)
+		}
+	}
+	rows.Close()
+
+	for _, ln := range nodes {
+		if _, _, _, err := ensureMigratedPathTx(tx, ln.path, ln.pDir, ln.gURL, ln.createdAt, ln.updated); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func backfillHierarchyIDsTx(tx *sql.Tx) error {
+	now := time.Now().UTC()
+
+	// 1. Backfill sessions
+	sRows, err := tx.Query(`SELECT id, COALESCE(node_path, '') FROM sessions WHERE COALESCE(workspace_id, '') = '' AND COALESCE(node_path, '') != '';`)
+	if err == nil {
+		type sItem struct{ id, nodePath string }
+		var items []sItem
+		for sRows.Next() {
+			var it sItem
+			if err := sRows.Scan(&it.id, &it.nodePath); err == nil {
+				items = append(items, it)
+			}
+		}
+		sRows.Close()
+		for _, it := range items {
+			wsID, projID, subID, err := ensureMigratedPathTx(tx, it.nodePath, "", "", now, now)
+			if err == nil && wsID != "" {
+				_, _ = tx.Exec(`UPDATE sessions SET workspace_id = ?, project_id = ?, subproject_id = ? WHERE id = ?;`, wsID, projID, subID, it.id)
+			}
+		}
+	}
+
+	// 2. Backfill tasks
+	tRows, err := tx.Query(`SELECT id, COALESCE(group_name, ''), COALESCE(project_name, ''), COALESCE(subproject_name, '') FROM tasks WHERE COALESCE(workspace_id, '') = '' AND COALESCE(group_name, '') != '';`)
+	if err == nil {
+		type tItem struct{ id, g, p, sp string }
+		var items []tItem
+		for tRows.Next() {
+			var it tItem
+			if err := tRows.Scan(&it.id, &it.g, &it.p, &it.sp); err == nil {
+				items = append(items, it)
+			}
+		}
+		tRows.Close()
+		for _, it := range items {
+			path := it.g
+			if it.p != "" {
+				path += "/" + it.p
+				if it.sp != "" {
+					path += "/" + it.sp
+				}
+			}
+			wsID, projID, subID, err := ensureMigratedPathTx(tx, path, "", "", now, now)
+			if err == nil && wsID != "" {
+				_, _ = tx.Exec(`UPDATE tasks SET workspace_id = ?, project_id = ?, subproject_id = ? WHERE id = ?;`, wsID, projID, subID, it.id)
+			}
+		}
+	}
+
+	// 3. Backfill node_host_paths
+	hpRows, err := tx.Query(`SELECT node_path, host, COALESCE(project_dir, ''), COALESCE(git_remote, '') FROM node_host_paths WHERE COALESCE(workspace_id, '') = '' AND COALESCE(node_path, '') != '';`)
+	if err == nil {
+		type hpItem struct{ nodePath, host, pDir, gRem string }
+		var items []hpItem
+		for hpRows.Next() {
+			var it hpItem
+			if err := hpRows.Scan(&it.nodePath, &it.host, &it.pDir, &it.gRem); err == nil {
+				items = append(items, it)
+			}
+		}
+		hpRows.Close()
+		for _, it := range items {
+			wsID, projID, subID, err := ensureMigratedPathTx(tx, it.nodePath, it.pDir, it.gRem, now, now)
+			if err == nil && wsID != "" {
+				_, _ = tx.Exec(`UPDATE node_host_paths SET workspace_id = ?, project_id = ?, subproject_id = ? WHERE node_path = ? AND host = ?;`, wsID, projID, subID, it.nodePath, it.host)
+			}
+		}
+	}
+
+	return nil
+}
+
+// --- Workspace CRUD ---
+
+func (d *DB) ListWorkspaces(includeTree bool) ([]Workspace, error) {
+	rows, err := d.db.Query(`SELECT id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at FROM workspaces WHERE deleted_at IS NULL ORDER BY LOWER(name) ASC;`)
+	if err != nil {
+		return nil, fmt.Errorf("list workspaces: %w", err)
+	}
+	defer rows.Close()
+
+	var list []Workspace
+	for rows.Next() {
+		var w Workspace
+		var accountsRaw string
+		var delAt sql.NullTime
+		if err := rows.Scan(&w.ID, &w.Name, &w.DefaultAgent, &accountsRaw, &w.CreatedAt, &w.UpdatedAt, &delAt); err != nil {
+			return nil, err
+		}
+		w.AgentAccounts = unmarshalAgentAccounts(accountsRaw)
+		if delAt.Valid {
+			w.DeletedAt = &delAt.Time
+		}
+		list = append(list, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !includeTree || len(list) == 0 {
+		return list, nil
+	}
+
+	for i := range list {
+		projs, err := d.ListProjects(list[i].ID, true)
+		if err == nil {
+			list[i].Projects = projs
+		}
+	}
+	return list, nil
+}
+
+func (d *DB) GetWorkspace(id string) (*Workspace, error) {
+	var w Workspace
+	var accountsRaw string
+	var delAt sql.NullTime
+	err := d.db.QueryRow(`SELECT id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at FROM workspaces WHERE id = ? AND deleted_at IS NULL;`, id).
+		Scan(&w.ID, &w.Name, &w.DefaultAgent, &accountsRaw, &w.CreatedAt, &w.UpdatedAt, &delAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get workspace: %w", err)
+	}
+	w.AgentAccounts = unmarshalAgentAccounts(accountsRaw)
+	if delAt.Valid {
+		w.DeletedAt = &delAt.Time
+	}
+	return &w, nil
+}
+
+func (d *DB) GetWorkspaceByName(name string) (*Workspace, error) {
+	var w Workspace
+	var accountsRaw string
+	var delAt sql.NullTime
+	err := d.db.QueryRow(`SELECT id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at FROM workspaces WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL;`, strings.TrimSpace(name)).
+		Scan(&w.ID, &w.Name, &w.DefaultAgent, &accountsRaw, &w.CreatedAt, &w.UpdatedAt, &delAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get workspace by name: %w", err)
+	}
+	w.AgentAccounts = unmarshalAgentAccounts(accountsRaw)
+	if delAt.Valid {
+		w.DeletedAt = &delAt.Time
+	}
+	return &w, nil
+}
+
+func (d *DB) CreateWorkspace(w *Workspace) error {
+	if err := ValidateHierarchyName(w.Name); err != nil {
+		return err
+	}
+	w.Name = strings.TrimSpace(w.Name)
+	now := time.Now().UTC()
+	if w.ID == "" {
+		w.ID = newRandomHierarchyID("ws")
+	}
+	if w.CreatedAt.IsZero() {
+		w.CreatedAt = now
+	}
+	if w.UpdatedAt.IsZero() {
+		w.UpdatedAt = now
+	}
+	_, err := d.db.Exec(`
+		INSERT INTO workspaces (id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, NULL);
+	`, w.ID, w.Name, strings.TrimSpace(w.DefaultAgent), marshalAgentAccounts(w.AgentAccounts), w.CreatedAt, w.UpdatedAt)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: workspace %q already exists", ErrHierarchyConflict, w.Name)
+		}
+		return fmt.Errorf("create workspace: %w", err)
+	}
+	return nil
+}
+
+func (d *DB) UpdateWorkspace(w *Workspace) error {
+	if err := ValidateHierarchyName(w.Name); err != nil {
+		return err
+	}
+	w.Name = strings.TrimSpace(w.Name)
+	if w.UpdatedAt.IsZero() {
+		w.UpdatedAt = time.Now().UTC()
+	}
+	res, err := d.db.Exec(`
+		UPDATE workspaces
+		SET name = ?, default_agent = ?, agent_accounts = ?, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL;
+	`, w.Name, strings.TrimSpace(w.DefaultAgent), marshalAgentAccounts(w.AgentAccounts), w.UpdatedAt, w.ID)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: workspace %q already exists", ErrHierarchyConflict, w.Name)
+		}
+		return fmt.Errorf("update workspace: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrHierarchyNotFound
+	}
+	return nil
+}
+
+func (d *DB) DeleteWorkspace(id string) error {
+	now := time.Now().UTC()
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(`UPDATE workspaces SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL;`, now, now, id)
+	if err != nil {
+		return fmt.Errorf("delete workspace: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrHierarchyNotFound
+	}
+	_, _ = tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE project_id IN (SELECT id FROM projects WHERE workspace_id = ?) AND deleted_at IS NULL;`, now, now, id)
+	_, _ = tx.Exec(`UPDATE projects SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND deleted_at IS NULL;`, now, now, id)
+	_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ?;`, now, id)
+	return tx.Commit()
+}
+
+// --- Project CRUD ---
+
+func (d *DB) ListProjects(workspaceID string, includeSubprojects bool) ([]Project, error) {
+	rows, err := d.db.Query(`SELECT id, workspace_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM projects WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY LOWER(name) ASC;`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+
+	var list []Project
+	for rows.Next() {
+		var p Project
+		var delAt sql.NullTime
+		if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.Name, &p.ProjectDir, &p.GitURL, &p.CreatedAt, &p.UpdatedAt, &delAt); err != nil {
+			return nil, err
+		}
+		if delAt.Valid {
+			p.DeletedAt = &delAt.Time
+		}
+		list = append(list, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !includeSubprojects || len(list) == 0 {
+		return list, nil
+	}
+	for i := range list {
+		subs, err := d.ListSubprojects(list[i].ID)
+		if err == nil {
+			list[i].Subprojects = subs
+		}
+	}
+	return list, nil
+}
+
+func (d *DB) GetProject(id string) (*Project, error) {
+	var p Project
+	var delAt sql.NullTime
+	err := d.db.QueryRow(`SELECT id, workspace_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM projects WHERE id = ? AND deleted_at IS NULL;`, id).
+		Scan(&p.ID, &p.WorkspaceID, &p.Name, &p.ProjectDir, &p.GitURL, &p.CreatedAt, &p.UpdatedAt, &delAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get project: %w", err)
+	}
+	if delAt.Valid {
+		p.DeletedAt = &delAt.Time
+	}
+	return &p, nil
+}
+
+func (d *DB) CreateProject(p *Project) error {
+	if err := ValidateHierarchyName(p.Name); err != nil {
+		return err
+	}
+	ws, err := d.GetWorkspace(p.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if ws == nil {
+		return fmt.Errorf("%w: workspace %q not found", ErrHierarchyNotFound, p.WorkspaceID)
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	now := time.Now().UTC()
+	if p.ID == "" {
+		p.ID = newRandomHierarchyID("prj")
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = now
+	}
+	_, err = d.db.Exec(`
+		INSERT INTO projects (id, workspace_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULL);
+	`, p.ID, p.WorkspaceID, p.Name, p.ProjectDir, p.GitURL, p.CreatedAt, p.UpdatedAt)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: project %q already exists in workspace", ErrHierarchyConflict, p.Name)
+		}
+		return fmt.Errorf("create project: %w", err)
+	}
+	return nil
+}
+
+func (d *DB) UpdateProject(p *Project) error {
+	if err := ValidateHierarchyName(p.Name); err != nil {
+		return err
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = time.Now().UTC()
+	}
+	res, err := d.db.Exec(`
+		UPDATE projects
+		SET name = ?, project_dir = ?, git_url = ?, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL;
+	`, p.Name, p.ProjectDir, p.GitURL, p.UpdatedAt, p.ID)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: project %q already exists in workspace", ErrHierarchyConflict, p.Name)
+		}
+		return fmt.Errorf("update project: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrHierarchyNotFound
+	}
+	return nil
+}
+
+func (d *DB) DeleteProject(id string) error {
+	now := time.Now().UTC()
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(`UPDATE projects SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL;`, now, now, id)
+	if err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrHierarchyNotFound
+	}
+	_, _ = tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE project_id = ? AND deleted_at IS NULL;`, now, now, id)
+	_, _ = tx.Exec(`UPDATE sessions SET project_id = '', subproject_id = '', metadata_updated_at = ? WHERE project_id = ?;`, now, id)
+	return tx.Commit()
+}
+
+// --- Subproject CRUD ---
+
+func (d *DB) ListSubprojects(projectID string) ([]Subproject, error) {
+	rows, err := d.db.Query(`SELECT id, project_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM subprojects WHERE project_id = ? AND deleted_at IS NULL ORDER BY LOWER(name) ASC;`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list subprojects: %w", err)
+	}
+	defer rows.Close()
+
+	var list []Subproject
+	for rows.Next() {
+		var sp Subproject
+		var delAt sql.NullTime
+		if err := rows.Scan(&sp.ID, &sp.ProjectID, &sp.Name, &sp.ProjectDir, &sp.GitURL, &sp.CreatedAt, &sp.UpdatedAt, &delAt); err != nil {
+			return nil, err
+		}
+		if delAt.Valid {
+			sp.DeletedAt = &delAt.Time
+		}
+		list = append(list, sp)
+	}
+	return list, rows.Err()
+}
+
+func (d *DB) GetSubproject(id string) (*Subproject, error) {
+	var sp Subproject
+	var delAt sql.NullTime
+	err := d.db.QueryRow(`SELECT id, project_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM subprojects WHERE id = ? AND deleted_at IS NULL;`, id).
+		Scan(&sp.ID, &sp.ProjectID, &sp.Name, &sp.ProjectDir, &sp.GitURL, &sp.CreatedAt, &sp.UpdatedAt, &delAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get subproject: %w", err)
+	}
+	if delAt.Valid {
+		sp.DeletedAt = &delAt.Time
+	}
+	return &sp, nil
+}
+
+func (d *DB) CreateSubproject(sp *Subproject) error {
+	if err := ValidateHierarchyName(sp.Name); err != nil {
+		return err
+	}
+	proj, err := d.GetProject(sp.ProjectID)
+	if err != nil {
+		return err
+	}
+	if proj == nil {
+		return fmt.Errorf("%w: project %q not found", ErrHierarchyNotFound, sp.ProjectID)
+	}
+	sp.Name = strings.TrimSpace(sp.Name)
+	now := time.Now().UTC()
+	if sp.ID == "" {
+		sp.ID = newRandomHierarchyID("sub")
+	}
+	if sp.CreatedAt.IsZero() {
+		sp.CreatedAt = now
+	}
+	if sp.UpdatedAt.IsZero() {
+		sp.UpdatedAt = now
+	}
+	_, err = d.db.Exec(`
+		INSERT INTO subprojects (id, project_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULL);
+	`, sp.ID, sp.ProjectID, sp.Name, sp.ProjectDir, sp.GitURL, sp.CreatedAt, sp.UpdatedAt)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: subproject %q already exists in project", ErrHierarchyConflict, sp.Name)
+		}
+		return fmt.Errorf("create subproject: %w", err)
+	}
+	return nil
+}
+
+func (d *DB) UpdateSubproject(sp *Subproject) error {
+	if err := ValidateHierarchyName(sp.Name); err != nil {
+		return err
+	}
+	sp.Name = strings.TrimSpace(sp.Name)
+	if sp.UpdatedAt.IsZero() {
+		sp.UpdatedAt = time.Now().UTC()
+	}
+	res, err := d.db.Exec(`
+		UPDATE subprojects
+		SET name = ?, project_dir = ?, git_url = ?, updated_at = ?
+		WHERE id = ? AND deleted_at IS NULL;
+	`, sp.Name, sp.ProjectDir, sp.GitURL, sp.UpdatedAt, sp.ID)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return fmt.Errorf("%w: subproject %q already exists in project", ErrHierarchyConflict, sp.Name)
+		}
+		return fmt.Errorf("update subproject: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrHierarchyNotFound
+	}
+	return nil
+}
+
+func (d *DB) DeleteSubproject(id string) error {
+	now := time.Now().UTC()
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL;`, now, now, id)
+	if err != nil {
+		return fmt.Errorf("delete subproject: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrHierarchyNotFound
+	}
+	_, _ = tx.Exec(`UPDATE sessions SET subproject_id = '', metadata_updated_at = ? WHERE subproject_id = ?;`, now, id)
+	return tx.Commit()
+}
+
+// ResolveHierarchyNodePath computes the display slash path for a (workspaceID, projectID, subprojectID) tuple.
+func (d *DB) ResolveHierarchyNodePath(workspaceID, projectID, subprojectID string) string {
+	if workspaceID == "" && projectID != "" {
+		if p, _ := d.GetProject(projectID); p != nil {
+			workspaceID = p.WorkspaceID
+		}
+	}
+	if workspaceID == "" {
+		return ""
+	}
+	ws, _ := d.GetWorkspace(workspaceID)
+	if ws == nil {
+		return ""
+	}
+	if projectID == "" {
+		return ws.Name
+	}
+	proj, _ := d.GetProject(projectID)
+	if proj == nil {
+		return ws.Name
+	}
+	if subprojectID == "" {
+		return ws.Name + "/" + proj.Name
+	}
+	sub, _ := d.GetSubproject(subprojectID)
+	if sub == nil {
+		return ws.Name + "/" + proj.Name
+	}
+	return ws.Name + "/" + proj.Name + "/" + sub.Name
+}
+
+// --- Sync Helpers (LWW + Tombstones) ---
+
+func (d *DB) exportHierarchyForSync(since time.Time) ([]Workspace, []Project, []Subproject) {
+	var workspaces []Workspace
+	if rows, err := d.db.Query(`SELECT id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at FROM workspaces;`); err == nil {
+		for rows.Next() {
+			var w Workspace
+			var accRaw string
+			var delAt sql.NullTime
+			if err := rows.Scan(&w.ID, &w.Name, &w.DefaultAgent, &accRaw, &w.CreatedAt, &w.UpdatedAt, &delAt); err == nil {
+				w.AgentAccounts = unmarshalAgentAccounts(accRaw)
+				if delAt.Valid {
+					w.DeletedAt = &delAt.Time
+				}
+				if since.IsZero() || w.UpdatedAt.After(since) {
+					workspaces = append(workspaces, w)
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	var projects []Project
+	if rows, err := d.db.Query(`SELECT id, workspace_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM projects;`); err == nil {
+		for rows.Next() {
+			var p Project
+			var delAt sql.NullTime
+			if err := rows.Scan(&p.ID, &p.WorkspaceID, &p.Name, &p.ProjectDir, &p.GitURL, &p.CreatedAt, &p.UpdatedAt, &delAt); err == nil {
+				if delAt.Valid {
+					p.DeletedAt = &delAt.Time
+				}
+				if since.IsZero() || p.UpdatedAt.After(since) {
+					projects = append(projects, p)
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	var subprojects []Subproject
+	if rows, err := d.db.Query(`SELECT id, project_id, name, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at, updated_at, deleted_at FROM subprojects;`); err == nil {
+		for rows.Next() {
+			var sp Subproject
+			var delAt sql.NullTime
+			if err := rows.Scan(&sp.ID, &sp.ProjectID, &sp.Name, &sp.ProjectDir, &sp.GitURL, &sp.CreatedAt, &sp.UpdatedAt, &delAt); err == nil {
+				if delAt.Valid {
+					sp.DeletedAt = &delAt.Time
+				}
+				if since.IsZero() || sp.UpdatedAt.After(since) {
+					subprojects = append(subprojects, sp)
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	return workspaces, projects, subprojects
+}
+
+func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subprojects []Subproject) {
+	// Reconcile in FK order: workspaces -> projects -> subprojects.
+	for _, incoming := range workspaces {
+		if incoming.ID == "" {
+			continue
+		}
+		var existingUpd sql.NullTime
+		err := d.db.QueryRow(`SELECT updated_at FROM workspaces WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
+		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
+			continue
+		}
+		if incoming.CreatedAt.IsZero() {
+			incoming.CreatedAt = incoming.UpdatedAt
+		}
+		_, _ = d.db.Exec(`
+			INSERT INTO workspaces (id, name, default_agent, agent_accounts, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				default_agent = excluded.default_agent,
+				agent_accounts = excluded.agent_accounts,
+				updated_at = excluded.updated_at,
+				deleted_at = excluded.deleted_at;
+		`, incoming.ID, incoming.Name, incoming.DefaultAgent, marshalAgentAccounts(incoming.AgentAccounts), incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+		if incoming.DeletedAt != nil {
+			_, _ = d.db.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
+		}
+	}
+
+	for _, incoming := range projects {
+		if incoming.ID == "" || incoming.WorkspaceID == "" {
+			continue
+		}
+		var existingUpd sql.NullTime
+		err := d.db.QueryRow(`SELECT updated_at FROM projects WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
+		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
+			continue
+		}
+		if incoming.CreatedAt.IsZero() {
+			incoming.CreatedAt = incoming.UpdatedAt
+		}
+		_, _ = d.db.Exec(`
+			INSERT INTO projects (id, workspace_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				workspace_id = excluded.workspace_id,
+				name = excluded.name,
+				project_dir = excluded.project_dir,
+				git_url = excluded.git_url,
+				updated_at = excluded.updated_at,
+				deleted_at = excluded.deleted_at;
+		`, incoming.ID, incoming.WorkspaceID, incoming.Name, incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+	}
+
+	for _, incoming := range subprojects {
+		if incoming.ID == "" || incoming.ProjectID == "" {
+			continue
+		}
+		var existingUpd sql.NullTime
+		err := d.db.QueryRow(`SELECT updated_at FROM subprojects WHERE id = ?;`, incoming.ID).Scan(&existingUpd)
+		if err == nil && existingUpd.Valid && !incoming.UpdatedAt.After(existingUpd.Time) {
+			continue
+		}
+		if incoming.CreatedAt.IsZero() {
+			incoming.CreatedAt = incoming.UpdatedAt
+		}
+		_, _ = d.db.Exec(`
+			INSERT INTO subprojects (id, project_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				project_id = excluded.project_id,
+				name = excluded.name,
+				project_dir = excluded.project_dir,
+				git_url = excluded.git_url,
+				updated_at = excluded.updated_at,
+				deleted_at = excluded.deleted_at;
+		`, incoming.ID, incoming.ProjectID, incoming.Name, incoming.ProjectDir, incoming.GitURL, incoming.CreatedAt, incoming.UpdatedAt, incoming.DeletedAt)
+	}
+}

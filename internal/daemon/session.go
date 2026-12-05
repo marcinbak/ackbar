@@ -50,6 +50,9 @@ type AgentAccount = agent.AgentAccount
 
 type NodeHostPath struct {
 	NodePath     string    `json:"node_path"`
+	WorkspaceID  string    `json:"workspace_id,omitempty"`
+	ProjectID    string    `json:"project_id,omitempty"`
+	SubprojectID string    `json:"subproject_id,omitempty"`
 	Host         string    `json:"host"`
 	ProjectDir   string    `json:"project_dir"`
 	GitRemote    string    `json:"git_remote,omitempty"`

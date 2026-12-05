@@ -154,6 +154,9 @@ type Session struct {
 	PID               int       `json:"pid"`
 	Archived          bool      `json:"archived"`
 	NodePath          string    `json:"node_path"`
+	WorkspaceID       string    `json:"workspace_id,omitempty"`
+	ProjectID         string    `json:"project_id,omitempty"`
+	SubprojectID      string    `json:"subproject_id,omitempty"`
 	Name              string    `json:"name,omitempty"`
 	Entrypoint        string    `json:"entrypoint,omitempty"`
 	Kind              string    `json:"kind,omitempty"`
