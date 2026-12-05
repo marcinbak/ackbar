@@ -3174,31 +3174,6 @@ body, html {
   border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
-.btn-take-wheel {
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  padding: 4px 10px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: all 0.15s ease;
-}
-
-.btn-take-wheel:hover {
-  filter: brightness(1.18);
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4);
-  transform: translateY(-1px);
-}
-
-.btn-take-wheel:active {
-  transform: translateY(0);
-}
-
 /* Chat Messages Scroll Area */
 .chat-messages-container {
   flex: 1 1 auto;

@@ -3031,6 +3031,13 @@ test('getChatFileContentUrl and openChatFileInApp pass cwd parameter without pre
     assert.equal(postedBody.path, 'assets/chart.png');
     assert.equal(postedBody.cwd, '/home/repo');
     assert.equal(postedBody.app, 'preview');
+
+    postedBody = null;
+    await chat.openChatFileInApp('docs/spec.md:12:4', { id: 'sess-1', host: 'devbox', cwd: '/home/repo' }, 'vscode');
+    assert.ok(postedBody);
+    assert.equal(postedBody.path, 'docs/spec.md:12:4');
+    assert.equal(postedBody.cwd, '/home/repo');
+    assert.equal(postedBody.app, 'vscode');
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -3052,6 +3059,23 @@ test('linkifyChatFiles renders .chat-file-preview-card for image links', () => {
 
   const previewCard = container.querySelector('.chat-file-preview-card');
   assert.ok(previewCard, 'Expected .chat-file-preview-card to be rendered next to pill');
+});
+
+test('linkifyChatFiles strips file://localhost/ cleanly on img elements', () => {
+  const container = new MockElement('div');
+  const p = new MockElement('p');
+  const img = new MockElement('img');
+  img.setAttribute('src', 'file://localhost/tmp/shot%201.png');
+  img.setAttribute('alt', 'shot');
+  p.appendChild(img);
+  container.appendChild(p);
+
+  chat.linkifyChatFiles(container, { id: 'sess-test', cwd: '/workspace' });
+
+  const card = container.querySelector('.chat-file-preview-card');
+  assert.ok(card, 'Expected .chat-file-preview-card for file://localhost img');
+  assert.ok(card.innerHTML.includes('path=%2Ftmp%2Fshot%201.png'), `Unexpected preview HTML: ${card.innerHTML}`);
+  assert.ok(!card.innerHTML.includes('localhost%2Ftmp'), `file://localhost prefix leaked into path: ${card.innerHTML}`);
 });
 
 test('/model interactive selector card switches model via PATCH and updates status pill', async () => {
@@ -4515,6 +4539,353 @@ test('extractPastedAttachmentFiles accepts xml/html/json/pdf and setupChatInterf
       assert.ok(acceptAttr.includes(ext), `expected chat-file-input accept to include ${ext}, got ${acceptAttr}`);
     }
   } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('blocked reload (JSON non-empty and NDJSON total=0) hydrates blocked state, renders card, and never enters working UI', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevSessions = state.sessions;
+  const blockedPayload = {
+    kind: 'question',
+    question: 'Pick database engine?',
+    options: ['SQLite', 'Postgres'],
+    questions: [{ question: 'Pick database engine?', header: 'DB', options: ['SQLite', 'Postgres'] }]
+  };
+
+  try {
+    assert.equal(chat.isSessionBlocked({ state: 2 }), true);
+    assert.equal(chat.isSessionBlocked({ state: 'blocked' }), true);
+    assert.equal(chat.isSessionBlocked({ state: 1 }), false);
+
+    // 1. JSON non-empty transcript with stale working session state=1
+    const fleetEntry1 = { id: 'claude-code:local:blk-json', agent: 'claude-code', state: 1, blocked: null };
+    state.sessions = [fleetEntry1];
+    const container1 = new MockElement('div');
+    const cancelBtn1 = new MockElement('button');
+    const sendBtn1 = new MockElement('button');
+    const statusBadge1 = new MockElement('span');
+    const tab1 = {
+      id: 'tab-blk-json',
+      viewMode: 'chat',
+      sending: true,
+      chatMessagesEl: container1,
+      chatCancelBtn: cancelBtn1,
+      chatSendBtn: sendBtn1,
+      chatStatusBadge: statusBadge1,
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:blk-json', agent: 'claude-code', engine_type: 'headless', state: 1 }
+    };
+
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            session_id: 'claude-code:local:blk-json',
+            messages: [
+              { role: 'user', content: 'Setup DB', turn_id: 'turn-blk-1', timestamp: '2026-12-04T12:00:00Z' },
+              { role: 'assistant', content: 'Asking user.', tool_calls: ['AskUserQuestion: Pick database engine?'], turn_id: 'turn-blk-1', in_flight: false, timestamp: '2026-12-04T12:00:01Z' }
+            ],
+            in_flight_turn: { turn_id: 'turn-blk-1', last_seq: 4, active: false, blocked: blockedPayload }
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tab1);
+    assert.equal(tab1.session.state, 2);
+    assert.deepEqual(tab1.session.blocked, blockedPayload);
+    assert.equal(fleetEntry1.state, 2);
+    assert.deepEqual(fleetEntry1.blocked, blockedPayload);
+    assert.equal(tab1.sending, false);
+    assert.equal(tab1.activeTurnId, 'turn-blk-1');
+    assert.equal(tab1.lastStreamSeq, 4);
+    assert.equal(cancelBtn1.style.display, 'none');
+    assert.ok(!statusBadge1.textContent.includes('Working'));
+    assert.ok(container1.querySelector('.chat-interactive-card:not(.answered)'), 'Expected question card on non-empty JSON reload');
+
+    // 2. NDJSON total=0 transcript with blocked in_flight_turn
+    const fleetEntry2 = { id: 'claude-code:local:blk-empty', agent: 'claude-code', state: 1, blocked: null };
+    state.sessions = [fleetEntry2];
+    const container2 = new MockElement('div');
+    const cancelBtn2 = new MockElement('button');
+    const sendBtn2 = new MockElement('button');
+    const statusBadge2 = new MockElement('span');
+    const tab2 = {
+      id: 'tab-blk-empty',
+      viewMode: 'chat',
+      sending: true,
+      chatMessagesEl: container2,
+      chatCancelBtn: cancelBtn2,
+      chatSendBtn: sendBtn2,
+      chatStatusBadge: statusBadge2,
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:blk-empty', agent: 'claude-code', engine_type: 'headless', state: 1 }
+    };
+
+    const metaLine = JSON.stringify({
+      type: 'meta',
+      session_id: 'claude-code:local:blk-empty',
+      total: 0,
+      in_flight_turn: { turn_id: 'turn-blk-0', last_seq: 2, active: false, blocked: blockedPayload }
+    }) + '\n';
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(encoder.encode(metaLine));
+        ctrl.close();
+      }
+    });
+
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson; charset=utf-8' }),
+          body: stream
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tab2);
+    assert.equal(tab2.session.state, 2);
+    assert.equal(fleetEntry2.state, 2);
+    assert.equal(tab2.sending, false);
+    assert.equal(tab2.activeTurnId, 'turn-blk-0');
+    assert.equal(tab2.lastStreamSeq, 2);
+    assert.equal(cancelBtn2.style.display, 'none');
+    assert.ok(container2.querySelector('.chat-interactive-card:not(.answered)'), 'Expected question card on total===0 NDJSON reload');
+
+    // 3. setupChatInterface on blocked session never enters working UI
+    const chatView3 = new MockElement('div');
+    const tab3 = {
+      id: 'tab-blk-setup',
+      viewMode: 'chat',
+      session: { id: 'claude-code:local:blk-setup', agent: 'claude-code', engine_type: 'headless', state: 2, blocked: blockedPayload }
+    };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            session_id: 'claude-code:local:blk-setup',
+            messages: [],
+            in_flight_turn: { turn_id: 'turn-blk-3', last_seq: 1, active: false, blocked: blockedPayload }
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [], subagents: [], models: [] }) };
+    };
+    chat.setupChatInterface(tab3, chatView3, tab3.session);
+    assert.equal(Boolean(tab3.sending), false);
+    assert.equal(tab3.chatCancelBtn.style.display, 'none');
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(Boolean(tab3.sending), false);
+    assert.ok(tab3.chatMessagesEl.querySelector('.chat-interactive-card:not(.answered)'), 'Expected card after setupChatInterface on blocked session');
+  } finally {
+    state.sessions = prevSessions;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('handleChatStreamEvent finalizes active turn on interactive_block and clears card on control_resolved', () => {
+  const prevSessions = state.sessions;
+  const fleetEntry = { id: 'claude-code:local:stream-blk', agent: 'claude-code', state: 1, blocked: null };
+  state.sessions = [fleetEntry];
+
+  try {
+    const container = new MockElement('div');
+    const sendBtn = new MockElement('button');
+    const cancelBtn = new MockElement('button');
+    const statusBadge = new MockElement('span');
+    const tabObj = {
+      id: 'tab-stream-blk',
+      viewMode: 'chat',
+      sending: true,
+      chatMessagesEl: container,
+      chatInputEl: new MockElement('textarea'),
+      chatSendBtn: sendBtn,
+      chatCancelBtn: cancelBtn,
+      chatStatusBadge: statusBadge,
+      session: { id: 'claude-code:local:stream-blk', agent: 'claude-code', engine_type: 'headless', state: 1 }
+    };
+
+    handleChatStreamEvent(tabObj, { type: 'turn_start', turn_id: 'turn-s1', seq: 1, text: 'Help pick' });
+    handleChatStreamEvent(tabObj, { type: 'text_delta', turn_id: 'turn-s1', seq: 2, text: 'Checking options' });
+    handleChatStreamEvent(tabObj, {
+      type: 'tool_start',
+      turn_id: 'turn-s1',
+      seq: 3,
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: 'Pick one?' }] }
+    });
+
+    assert.ok(tabObj.activeTurnMsgEl, 'activeTurnMsgEl must exist before interactive_block');
+    assert.ok(tabObj.activeTurnMsgEl.classList.contains('in-flight'));
+    assert.ok(container.querySelector('.chat-streaming-cursor'));
+    assert.ok(container.querySelector('.chat-tool-call-item.in-progress'));
+
+    const blk = { kind: 'question', question: 'Pick one?', options: ['A', 'B'] };
+    handleChatStreamEvent(tabObj, {
+      type: 'interactive_block',
+      turn_id: 'turn-s1',
+      seq: 4,
+      tool_name: 'AskUserQuestion',
+      blocked: blk
+    });
+
+    assert.equal(tabObj.activeTurnMsgEl, null);
+    assert.equal(tabObj.activeTurnBuffer, '');
+    assert.equal(tabObj.activeTurnThinking, '');
+    assert.deepEqual(tabObj.activeTurnTools, []);
+    assert.equal(tabObj.inFlightPrompt, null);
+    assert.equal(tabObj.sending, false);
+    assert.equal(tabObj.session.state, 2);
+    assert.equal(fleetEntry.state, 2);
+    assert.deepEqual(fleetEntry.blocked, blk);
+    assert.equal(cancelBtn.style.display, 'none');
+    assert.equal(sendBtn.dataset.mode, 'send');
+    assert.equal(container.querySelectorAll('.chat-msg.assistant-msg.in-flight').length, 0);
+    assert.equal(container.querySelectorAll('.chat-streaming-cursor').length, 0);
+    assert.equal(container.querySelectorAll('.chat-tool-call-item.in-progress').length, 0);
+    assert.ok(container.querySelector('.chat-interactive-card:not(.answered)'));
+
+    handleChatStreamEvent(tabObj, { type: 'control_resolved', turn_id: 'turn-s1', seq: 5 });
+
+    assert.equal(container.querySelectorAll('.chat-interactive-card:not(.answered)').length, 0);
+    assert.equal(tabObj.session.blocked, null);
+    assert.equal(tabObj.session.state, 1);
+    assert.equal(fleetEntry.blocked, null);
+    assert.equal(fleetEntry.state, 1);
+    assert.equal(tabObj.sending, true);
+    assert.equal(cancelBtn.style.display, 'inline-flex');
+    assert.ok(statusBadge.textContent.includes('Working'));
+  } finally {
+    state.sessions = prevSessions;
+  }
+});
+
+test('loadChatTranscript advances activeTurnId and lastStreamSeq on newer blocked turn and card forwards request_id', async () => {
+  const prevSessions = state.sessions;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    const reqBodies = [];
+    const fleetEntry = { id: 'claude-code:local:req-blk', agent: 'claude-code', state: 1, blocked: null };
+    state.sessions = [fleetEntry];
+
+    const container = new MockElement('div');
+    const tabObj = {
+      id: 'tab-req-blk',
+      viewMode: 'chat',
+      sending: false,
+      activeTurnId: 'turn-prev-finished',
+      lastStreamSeq: 12,
+      chatMessagesEl: container,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:req-blk', agent: 'claude-code', engine_type: 'headless', state: 1 }
+    };
+
+    const blockedWithReq = {
+      kind: 'question',
+      request_id: 'req_ctrl_42',
+      question: 'Pick region?',
+      options: ['us-east', 'eu-west']
+    };
+
+    globalThis.fetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            session_id: 'claude-code:local:req-blk',
+            messages: [
+              { role: 'user', content: 'Deploy', turn_id: 'turn-next-blk', timestamp: '2026-12-04T12:00:00Z' }
+            ],
+            in_flight_turn: { turn_id: 'turn-next-blk', last_seq: 4, active: false, blocked: blockedWithReq }
+          })
+        };
+      }
+      if (urlStr.includes('/v1/sessions/respond')) {
+        reqBodies.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.activeTurnId, 'turn-next-blk');
+    assert.equal(tabObj.lastStreamSeq, 4);
+
+    const submitBtn = container.querySelector('.btn-submit-question');
+    assert.ok(submitBtn, 'Expected interactive question card submit button');
+    await submitBtn.dispatchEvent({ type: 'click', target: submitBtn });
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 1);
+    assert.equal(reqBodies[0].request_id, 'req_ctrl_42');
+    assert.equal(reqBodies[0].action, 'answer');
+
+    // Card without request_id omits request_id in payload
+    const tabNoReq = {
+      id: 'tab-no-req',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: { id: 'claude-code:local:no-req', agent: 'claude-code', engine_type: 'headless', state: 2 }
+    };
+    renderInteractiveBlockCard(tabNoReq, { kind: 'question', question: 'Confirm?', options: ['Yes', 'No'] });
+    const btnNoReq = tabNoReq.chatMessagesEl.querySelector('.btn-submit-question');
+    await btnNoReq.dispatchEvent({ type: 'click', target: btnNoReq });
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(reqBodies[1], 'request_id'), false);
+
+    // Explicit empty requestId ('') must NOT fall back to a newer tabObj.session.blocked.request_id, while omitted defaults (null) still do
+    const tabMixed = {
+      id: 'tab-mixed-req',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:mixed-req',
+        agent: 'claude-code',
+        engine_type: 'headless',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_newer_99', question: 'New?', options: ['A'] }
+      }
+    };
+    await chat.submitSessionResponse(tabMixed, 'answer', 'Old answer', '');
+    assert.equal(reqBodies.length, 3);
+    assert.equal(Object.prototype.hasOwnProperty.call(reqBodies[2], 'request_id'), false);
+
+    tabMixed.session.blocked = { kind: 'question', request_id: 'req_newer_99', question: 'New?', options: ['A'] };
+    await chat.submitSessionResponse(tabMixed, 'answer', 'Fallback answer');
+    assert.equal(reqBodies.length, 4);
+    assert.equal(reqBodies[3].request_id, 'req_newer_99');
+  } finally {
+    state.sessions = prevSessions;
     globalThis.fetch = prevFetch;
   }
 });

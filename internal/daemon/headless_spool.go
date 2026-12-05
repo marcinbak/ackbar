@@ -48,30 +48,32 @@ type TurnSpoolMeta struct {
 }
 
 type InFlightTurnSnapshot struct {
-	TurnID            string
-	SessionID         string
-	NativeID          string
-	UserPrompt        string
-	UserTimestamp     time.Time
-	AssistantText     string
-	ThinkingText      string
-	ToolCalls         []string
-	Checklist         []agent.ChecklistItem
-	HasChecklist      bool
-	ChecklistCleared  bool
-	ResultText        string
-	LastTurnText      string
-	LastErrorText     string
-	Blocked           *Blocked
-	StreamHadError    bool
-	WasCancelled      bool
-	IsSynthetic       bool
-	LastSeq           int64
-	IsActive          bool
-	FinishedAt        time.Time
-	UpdatedAt         time.Time
-	ActivityStartedAt time.Time
-	ActivityKind      string
+	TurnID             string
+	SessionID          string
+	NativeID           string
+	UserPrompt         string
+	UserTimestamp      time.Time
+	AssistantText      string
+	ThinkingText       string
+	ToolCalls          []string
+	Checklist          []agent.ChecklistItem
+	HasChecklist       bool
+	ChecklistCleared   bool
+	ResultText         string
+	LastTurnText       string
+	LastErrorText      string
+	Blocked            *Blocked
+	StreamHadError     bool
+	WasCancelled       bool
+	IsSynthetic        bool
+	IsTerminal         bool
+	SawControlResolved bool
+	LastSeq            int64
+	IsActive           bool
+	FinishedAt         time.Time
+	UpdatedAt          time.Time
+	ActivityStartedAt  time.Time
+	ActivityKind       string
 }
 
 func DefaultHeadlessRunDir(dbPath string) string {
@@ -362,6 +364,10 @@ func ReadTurnSpoolAfter(spoolPath string, afterSeq int64) ([]ChatStreamEvent, in
 	return out, maxSeq, err
 }
 
+func isTerminalTurnStatus(status string) bool {
+	return status == "completed" || status == "cancelled" || status == "failed"
+}
+
 func SynthesizeInFlightTurn(meta *TurnSpoolMeta, streamAgent string) (*InFlightTurnSnapshot, error) {
 	return SynthesizeInFlightTurnWithRegistry(nil, meta, streamAgent)
 }
@@ -381,9 +387,14 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 	snap := &InFlightTurnSnapshot{
 		TurnID: meta.TurnID, SessionID: meta.SessionID, NativeID: meta.NativeID,
 		UserPrompt: userPrompt, UserTimestamp: meta.StartedAt, IsSynthetic: meta.IsSynthetic,
-		IsActive: isActiveTurnStatus(meta.Status), FinishedAt: meta.FinishedAt, UpdatedAt: meta.StartedAt,
+		IsActive:   meta.Status == "starting" || meta.Status == "running",
+		IsTerminal: isTerminalTurnStatus(meta.Status),
+		FinishedAt: meta.FinishedAt, UpdatedAt: meta.StartedAt,
 		ActivityStartedAt: meta.StartedAt,
 		ActivityKind:      "thinking",
+	}
+	if meta.Status == "blocked" && meta.PendingControl != nil && meta.PendingControl.Blocked != nil {
+		snap.Blocked = meta.PendingControl.Blocked
 	}
 	var tracker agent.ChecklistTracker
 	if reg != nil {
@@ -460,11 +471,20 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				snap.ToolCalls[len(snap.ToolCalls)-1] = FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
 			}
 		case "interactive_block":
-			snap.Blocked, snap.IsActive = evt.Blocked, false
+			snap.Blocked = evt.Blocked
+			if snap.Blocked == nil && meta.PendingControl != nil && meta.PendingControl.Blocked != nil {
+				snap.Blocked = meta.PendingControl.Blocked
+			}
+			snap.IsActive = false
+			snap.IsTerminal = false
+			snap.SawControlResolved = false
 		case "control_resolved":
-			snap.Blocked, snap.IsActive = nil, true
+			snap.Blocked = nil
+			snap.IsActive = true
+			snap.IsTerminal = false
+			snap.SawControlResolved = true
 		case "error":
-			snap.StreamHadError, snap.IsActive = true, false
+			snap.StreamHadError, snap.IsActive, snap.IsTerminal = true, false, true
 			if t := strings.TrimSpace(evt.Text); t != "" {
 				snap.LastErrorText = t
 			}
@@ -472,9 +492,9 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				snap.LastTurnText += "\n" + evt.Text
 			}
 		case "turn_cancelled":
-			snap.WasCancelled, snap.IsActive = true, false
+			snap.WasCancelled, snap.IsActive, snap.IsTerminal = true, false, true
 		case "turn_complete":
-			snap.ResultText, snap.IsActive = evt.Text, false
+			snap.ResultText, snap.IsActive, snap.IsTerminal = evt.Text, false, true
 			if evt.Text != "" {
 				snap.LastTurnText += "\n" + evt.Text
 				if snap.AssistantText == "" {
@@ -530,6 +550,23 @@ func (h *HeadlessRunner) GetInFlightTurnSnapshot(sess *Session, sessionID, nativ
 	}
 	h.mu.RUnlock()
 
+	sessID := ""
+	if sess != nil {
+		sessID = sess.ID
+	}
+	isBlockedCtrl := h.IsBlockedControl(sessionID) ||
+		(sessID != "" && h.IsBlockedControl(sessID)) ||
+		(nativeID != "" && h.IsBlockedControl(nativeID))
+	var interactiveBlock *Blocked
+	for _, cand := range []string{sessionID, sessID, nativeID} {
+		if cand != "" {
+			if b := h.GetInteractiveBlock(cand); b != nil {
+				interactiveBlock = b
+				break
+			}
+		}
+	}
+
 	if meta != nil {
 		if meta.MetaPath != "" {
 			if dm, err := ReadTurnSpoolMeta(meta.MetaPath); err == nil && dm != nil {
@@ -537,7 +574,28 @@ func (h *HeadlessRunner) GetInFlightTurnSnapshot(sess *Session, sessionID, nativ
 			}
 		}
 		if snap, err := SynthesizeInFlightTurnWithRegistry(reg, meta, streamAgent); err == nil && snap != nil {
-			if h.IsRunning(sessionID) || (sess != nil && sess.ID != "" && h.IsRunning(sess.ID)) {
+			// Superseded or terminal spools without an active block owner override historical interactive_block events.
+			hasSessBlock := sess != nil && sess.State == StateBlocked && sess.Blocked != nil
+			isSuperseded := h.isTurnSuperseded(meta.TurnID)
+			isTerminal := snap.IsTerminal || isSuperseded || (isTerminalTurnStatus(meta.Status) && !isBlockedCtrl && interactiveBlock == nil && !hasSessBlock)
+			isBlocked := !isTerminal && (snap.Blocked != nil || meta.Status == "blocked" || isBlockedCtrl || interactiveBlock != nil || (hasSessBlock && !snap.SawControlResolved))
+			if isBlocked {
+				snap.IsActive = false
+				if hasSessBlock && sess.Blocked.Kind == BlockRateLimit && len(sess.Blocked.Options) == 0 {
+					snap.Blocked = sess.Blocked
+				} else if snap.Blocked == nil {
+					if meta.PendingControl != nil && meta.PendingControl.Blocked != nil {
+						snap.Blocked = meta.PendingControl.Blocked
+					} else if interactiveBlock != nil {
+						snap.Blocked = interactiveBlock
+					} else if hasSessBlock {
+						snap.Blocked = sess.Blocked
+					}
+				}
+			} else if isTerminal {
+				snap.IsActive = false
+				snap.Blocked = nil
+			} else if h.IsRunning(sessionID) || (sessID != "" && h.IsRunning(sessID)) {
 				snap.IsActive = true
 			} else {
 				snap.IsActive = isActiveTurnStatus(meta.Status) && h.isSpoolWorkerLive(meta)
@@ -546,20 +604,24 @@ func (h *HeadlessRunner) GetInFlightTurnSnapshot(sess *Session, sessionID, nativ
 		}
 	}
 
-	sessID := ""
-	if sess != nil {
-		sessID = sess.ID
-	}
 	for _, candidate := range []string{sessionID, sessID, nativeID} {
 		if candidate != "" {
 			if msg, ok := h.GetActiveTurnPrompt(candidate); ok && strings.TrimSpace(msg.Content) != "" {
+				var blocked *Blocked
+				if interactiveBlock != nil {
+					blocked = interactiveBlock
+				} else if sess != nil && sess.State == StateBlocked && sess.Blocked != nil {
+					blocked = sess.Blocked
+				}
+				isBlocked := isBlockedCtrl || blocked != nil
 				return &InFlightTurnSnapshot{
 					TurnID:            msg.TurnID,
 					SessionID:         sessionID,
 					NativeID:          nativeID,
 					UserPrompt:        cleanActivePromptWithRegistry(reg, streamAgent, msg.Content),
 					UserTimestamp:     msg.Timestamp,
-					IsActive:          true,
+					Blocked:           blocked,
+					IsActive:          !isBlocked,
 					UpdatedAt:         msg.Timestamp,
 					ActivityStartedAt: msg.Timestamp,
 					ActivityKind:      "thinking",

@@ -16,6 +16,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
   final Random _random;
 
   Session _session;
+  Session? _lastExternalSession;
   HostRecord _host;
   int _sessionEpoch = 0, _assistantCountAtSend = 0, _messageCountAtSend = 0;
 
@@ -23,7 +24,9 @@ class HeadlessChatStreamController extends ChangeNotifier {
   bool _isLoading = false,
       _isRefreshing = false,
       _isSending = false,
-      _awaitingTurnCompletion = false;
+      _awaitingTurnCompletion = false,
+      _streamResolvedBlock = false;
+  String? _resolvedBlockKey;
   String? _errorMessage;
   TranscriptMessage? _pendingUserMessage;
   List<PromptQueueItemModel> _queueItems = const [];
@@ -43,6 +46,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
     ChatStreamClient? chatStreamClient,
     Random? random,
   })  : _session = session,
+        _lastExternalSession = session,
         _host = host,
         _apiClient = apiClient,
         _chatStreamClient = chatStreamClient ??
@@ -58,6 +62,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isSending => _isSending;
   bool get awaitingTurnCompletion => _awaitingTurnCompletion;
+  bool get streamResolvedBlock => _streamResolvedBlock;
   String? get errorMessage => _errorMessage;
   TranscriptMessage? get pendingUserMessage => _pendingUserMessage;
   List<PromptQueueItemModel> get queueItems => _queueItems;
@@ -69,9 +74,161 @@ class HeadlessChatStreamController extends ChangeNotifier {
     _startPolling();
   }
 
+  String _blockIdentityKey(Blocked b) {
+    final reqId = b.requestId?.trim() ?? '';
+    if (reqId.isNotEmpty) {
+      return 'req:$reqId:${b.kind.name}';
+    }
+    return '${b.kind.name}|${b.since.toUtc().toIso8601String()}|${b.question ?? ''}|${b.command ?? ''}|${b.reason}|${b.options.join(',')}';
+  }
+
+  Blocked? _activeBlockedSnapshot() =>
+      _session.blocked ??
+      _transcriptData?.inFlightTurn?.blocked ??
+      (_lastExternalSession?.state == SessionState.blocked
+          ? _lastExternalSession?.blocked
+          : null);
+
+  void _clearStreamResolvedState() {
+    _streamResolvedBlock = false;
+    _resolvedBlockKey = null;
+  }
+
+  TranscriptData _stripResolvedInFlightBlock(TranscriptData data) {
+    final inFlight = data.inFlightTurn;
+    if (!_streamResolvedBlock ||
+        _resolvedBlockKey == null ||
+        inFlight?.blocked == null) {
+      return data;
+    }
+    final incomingKey = _blockIdentityKey(inFlight!.blocked!);
+    if (_resolvedBlockKey == incomingKey) {
+      return data.copyWith(
+        inFlightTurn: inFlight.copyWith(active: true, clearBlocked: true),
+      );
+    }
+    return data;
+  }
+
+  bool _sessionsMatchForSync(Session? a, Session b) {
+    if (a == null) return false;
+    return a.id == b.id &&
+        a.state == b.state &&
+        a.blocked?.kind == b.blocked?.kind &&
+        a.blocked?.requestId == b.blocked?.requestId &&
+        a.blocked?.command == b.blocked?.command &&
+        a.blocked?.question == b.blocked?.question &&
+        a.blocked?.reason == b.blocked?.reason &&
+        a.blocked?.since == b.blocked?.since &&
+        a.blocked?.resetAt == b.blocked?.resetAt &&
+        listEquals(a.blocked?.options, b.blocked?.options) &&
+        a.model == b.model &&
+        a.effort == b.effort &&
+        a.permissionMode == b.permissionMode;
+  }
+
   void updateSession(Session updated, {bool notify = true}) {
-    _session = updated;
+    if (_sessionsMatchForSync(_lastExternalSession, updated)) {
+      return;
+    }
+    _lastExternalSession = updated;
+    if (updated.state == SessionState.working ||
+        updated.state == SessionState.idle ||
+        updated.state == SessionState.ended ||
+        updated.state == SessionState.failed) {
+      _clearStreamResolvedState();
+      if (_transcriptData?.inFlightTurn?.blocked != null) {
+        _transcriptData = _transcriptData!.copyWith(
+          inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
+            active: updated.state == SessionState.working,
+            clearBlocked: true,
+          ),
+        );
+      }
+      _session = updated;
+    } else if (updated.state == SessionState.blocked &&
+        updated.blocked != null) {
+      final incomingKey = _blockIdentityKey(updated.blocked!);
+      final sameAsResolved = _streamResolvedBlock &&
+          _resolvedBlockKey != null &&
+          _resolvedBlockKey == incomingKey;
+      if (sameAsResolved) {
+        _session = updated.copyWith(state: _session.state, clearBlocked: true);
+      } else {
+        _clearStreamResolvedState();
+        _session = updated;
+      }
+    } else {
+      _session = updated;
+    }
     if (notify) notifyListeners();
+  }
+
+  void markBlockResolved([Blocked? resolvedBlock]) {
+    final resolved = resolvedBlock ?? _activeBlockedSnapshot();
+    final nextKey =
+        resolved != null ? _blockIdentityKey(resolved) : _resolvedBlockKey;
+    _resolvedBlockKey = nextKey;
+    _streamResolvedBlock = nextKey != null;
+    _awaitingTurnCompletion = true;
+    _session =
+        _session.copyWith(state: SessionState.working, clearBlocked: true);
+    if (_transcriptData?.inFlightTurn != null) {
+      _transcriptData = _transcriptData!.copyWith(
+        inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
+          active: true,
+          clearBlocked: true,
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
+  void _reconcileSessionFromTranscript(TranscriptData fetched) {
+    final inFlight = fetched.inFlightTurn;
+    if (inFlight == null) {
+      if (_lastExternalSession?.state != SessionState.blocked) {
+        _clearStreamResolvedState();
+      }
+      if (_session.state == SessionState.blocked || _session.blocked != null) {
+        _session = _session.copyWith(
+          state: SessionState.idle,
+          clearBlocked: true,
+        );
+      }
+      return;
+    }
+    if (inFlight.turnId.isNotEmpty && _currentTurnId.isEmpty) {
+      _currentTurnId = inFlight.turnId;
+    }
+    if (inFlight.blocked != null) {
+      final incomingKey = _blockIdentityKey(inFlight.blocked!);
+      final sameAsResolved = _streamResolvedBlock &&
+          _resolvedBlockKey != null &&
+          _resolvedBlockKey == incomingKey;
+      if (!sameAsResolved) {
+        _clearStreamResolvedState();
+        _awaitingTurnCompletion = false;
+        _pendingUserMessage = null;
+        _session = _session.copyWith(
+          state: SessionState.blocked,
+          blocked: inFlight.blocked,
+        );
+      }
+    } else {
+      if (_lastExternalSession?.state != SessionState.blocked) {
+        _clearStreamResolvedState();
+      }
+      if (!inFlight.active) {
+        _awaitingTurnCompletion = false;
+      }
+      if (_session.state == SessionState.blocked || _session.blocked != null) {
+        _session = _session.copyWith(
+          state: inFlight.active ? SessionState.working : SessionState.idle,
+          clearBlocked: true,
+        );
+      }
+    }
   }
 
   void rotateToSession(Session nextSession, HostRecord host) {
@@ -82,10 +239,12 @@ class HeadlessChatStreamController extends ChangeNotifier {
     _currentTurnId = '';
     _pendingUserMessage = null;
     _awaitingTurnCompletion = false;
+    _clearStreamResolvedState();
     _transcriptData = null;
     _queueItems = const [];
     _runningSubagents = const [];
     _session = nextSession;
+    _lastExternalSession = nextSession;
     _host = host;
 
     notifyListeners();
@@ -155,6 +314,24 @@ class HeadlessChatStreamController extends ChangeNotifier {
       case ChatStreamEventType.turnStart:
         _currentTurnId = evt.turnId;
         _awaitingTurnCompletion = true;
+        if (_lastExternalSession?.state != SessionState.blocked) {
+          _clearStreamResolvedState();
+        }
+        if (_session.state == SessionState.blocked ||
+            _session.blocked != null) {
+          _session = _session.copyWith(
+            state: SessionState.working,
+            clearBlocked: true,
+          );
+        }
+        if (_transcriptData?.inFlightTurn?.blocked != null) {
+          _transcriptData = _transcriptData!.copyWith(
+            inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
+              active: true,
+              clearBlocked: true,
+            ),
+          );
+        }
         final msgs =
             List<TranscriptMessage>.from(_transcriptData?.messages ?? []);
 
@@ -243,17 +420,83 @@ class HeadlessChatStreamController extends ChangeNotifier {
         break;
       case ChatStreamEventType.toolResult:
         break;
+      case ChatStreamEventType.interactiveBlock:
+        _awaitingTurnCompletion = false;
+        _pendingUserMessage = null;
+        _clearStreamResolvedState();
+        if (_transcriptData != null) {
+          final msgs = _transcriptData!.messages
+              .map((m) => m.inFlight ? m.copyWith(inFlight: false) : m)
+              .toList();
+          _transcriptData = _transcriptData!.copyWith(
+            messages: msgs,
+            inFlightTurn:
+                evt.blocked != null && _transcriptData!.inFlightTurn != null
+                    ? _transcriptData!.inFlightTurn!.copyWith(
+                        active: false,
+                        blocked: evt.blocked,
+                      )
+                    : _transcriptData!.inFlightTurn,
+          );
+        }
+        if (evt.blocked != null) {
+          _session = _session.copyWith(
+            state: SessionState.blocked,
+            blocked: evt.blocked,
+          );
+        }
+        notifyListeners();
+        break;
+      case ChatStreamEventType.controlResolved:
+        final resolved = _activeBlockedSnapshot();
+        final nextKey =
+            resolved != null ? _blockIdentityKey(resolved) : _resolvedBlockKey;
+        _resolvedBlockKey = nextKey;
+        _streamResolvedBlock = nextKey != null;
+        _awaitingTurnCompletion = true;
+        _session = _session.copyWith(
+          state: SessionState.working,
+          clearBlocked: true,
+        );
+        if (_transcriptData?.inFlightTurn != null) {
+          _transcriptData = _transcriptData!.copyWith(
+            inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
+              active: true,
+              clearBlocked: true,
+            ),
+          );
+        }
+        notifyListeners();
+        break;
       case ChatStreamEventType.turnComplete:
       case ChatStreamEventType.done:
       case ChatStreamEventType.turnCancelled:
       case ChatStreamEventType.error:
         _awaitingTurnCompletion = false;
         _pendingUserMessage = null;
+        final wasBlocked =
+            _session.state == SessionState.blocked || _session.blocked != null;
+        if (wasBlocked) {
+          _session = _session.copyWith(
+            state: SessionState.idle,
+            clearBlocked: true,
+          );
+        }
         if (_transcriptData != null) {
           final msgs = _transcriptData!.messages
               .map((m) => m.inFlight ? m.copyWith(inFlight: false) : m)
               .toList();
+          if (_transcriptData!.inFlightTurn?.blocked != null) {
+            _transcriptData = _transcriptData!.copyWith(
+              inFlightTurn: _transcriptData!.inFlightTurn!.copyWith(
+                active: false,
+                clearBlocked: true,
+              ),
+            );
+          }
           _updateMessages(msgs);
+        } else if (wasBlocked) {
+          notifyListeners();
         }
         refreshTranscriptSilently();
         break;
@@ -305,7 +548,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
     try {
       final fetched = await _fetchData();
       if (epoch != _sessionEpoch) return;
-      _transcriptData = fetched;
+      _reconcileSessionFromTranscript(fetched);
+      _transcriptData = _stripResolvedInFlightBlock(fetched);
       _isLoading = false;
       notifyListeners();
       loadSubagents();
@@ -329,6 +573,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
     try {
       final fetched = await _fetchData();
       if (epoch != _sessionEpoch) return;
+      _reconcileSessionFromTranscript(fetched);
 
       var merged = fetched.messages;
       final assistantCount = merged.where((m) => m.isAssistant).length;
@@ -352,7 +597,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
           merged = [...merged, _pendingUserMessage!];
         }
       }
-      _transcriptData = fetched.copyWith(messages: merged);
+      final cleaned = _stripResolvedInFlightBlock(fetched);
+      _transcriptData = cleaned.copyWith(messages: merged);
       _errorMessage = null;
       notifyListeners();
     } catch (_) {
@@ -367,7 +613,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
       _session.id,
       authToken: _host.authToken,
     );
-    if (structured != null && structured.messages.isNotEmpty) {
+    if (structured != null &&
+        (structured.messages.isNotEmpty || structured.inFlightTurn != null)) {
       return structured;
     }
     final rawMd = await _apiClient.getTranscriptOrNull(

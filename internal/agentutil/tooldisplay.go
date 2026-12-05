@@ -6,12 +6,49 @@ import (
 	"strings"
 )
 
-func compactDetail(s string) string {
+func compactDetailWithLimit(s string, maxRunes int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if runes := []rune(s); len(runes) > 100 {
-		return string(runes[:100]) + "..."
+	if maxRunes <= 0 {
+		maxRunes = 100
+	}
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
 	}
 	return s
+}
+
+func compactDetail(s string) string {
+	return compactDetailWithLimit(s, 100)
+}
+
+func IsQuestionToolName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return strings.EqualFold(trimmed, "AskUserQuestion") ||
+		strings.EqualFold(trimmed, "ask_question") ||
+		strings.EqualFold(trimmed, "AskFollowupQuestion")
+}
+
+func ExtractQuestionToolSummaryDetail(toolName string, toolInput any) string {
+	if !IsQuestionToolName(toolName) || toolInput == nil {
+		return ""
+	}
+	var inputMap map[string]any
+	switch v := toolInput.(type) {
+	case map[string]any:
+		inputMap = v
+	case string:
+		if s := strings.TrimSpace(v); strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+			_ = json.Unmarshal([]byte(s), &inputMap)
+		}
+	}
+	if inputMap == nil {
+		return ""
+	}
+	q, _ := ExtractQuestionAndOptions(inputMap)
+	if strings.TrimSpace(q) == "" {
+		return ""
+	}
+	return compactDetailWithLimit(q, 80)
 }
 
 func firstNonEmptyString(m map[string]any, keys ...string) string {

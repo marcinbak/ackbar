@@ -18,6 +18,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/session_host_resolver.dart';
 import '../../headless/presentation/headless_auth_card.dart';
 import '../../headless/presentation/headless_config_sheet.dart';
+import '../../headless/presentation/headless_question_card.dart';
 import '../../terminal/presentation/terminal_screen.dart';
 import '../../transcript/application/headless_chat_stream_controller.dart';
 import '../../transcript/presentation/headless_autocomplete_strip.dart';
@@ -171,10 +172,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       SessionHostResolver.resolveLiveSession(
           sessions ?? ref.read(fleetSessionsProvider), _activeSession);
 
-  bool get _isSessionWorking =>
-      _streamController.isSending ||
-      _streamController.awaitingTurnCompletion ||
-      _resolveLiveSession().state == SessionState.working;
+  Blocked? _resolveEffectiveBlocked(Session currentSession) {
+    if (_streamController.streamResolvedBlock) {
+      return null;
+    }
+    return (currentSession.state == SessionState.blocked
+            ? currentSession.blocked
+            : null) ??
+        (_streamController.session.state == SessionState.blocked
+            ? _streamController.session.blocked
+            : null) ??
+        _streamController.transcriptData?.inFlightTurn?.blocked;
+  }
+
+  bool get _isSessionWorking {
+    final currentSession = _resolveLiveSession();
+    if (_resolveEffectiveBlocked(currentSession) != null ||
+        (!_streamController.streamResolvedBlock &&
+            (currentSession.state == SessionState.blocked ||
+                _streamController.session.state == SessionState.blocked))) {
+      return false;
+    }
+    return _streamController.isSending ||
+        _streamController.awaitingTurnCompletion ||
+        currentSession.state == SessionState.working;
+  }
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
@@ -379,6 +401,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final sessions = ref.watch(fleetSessionsProvider);
     final currentSession = _resolveLiveSession(sessions);
     _streamController.updateSession(currentSession, notify: false);
+    final effectiveBlocked = _resolveEffectiveBlocked(currentSession);
     final isWorking = _isSessionWorking;
     final messages = _streamController.transcriptData?.messages ?? [];
     final pending = _streamController.pendingUserMessage;
@@ -437,11 +460,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             Column(mainAxisSize: MainAxisSize.min, children: [
               SubagentsDock(
                   runningSubagents: _streamController.runningSubagents),
-              if (currentSession.blocked?.kind == BlockKind.auth)
+              if (effectiveBlocked != null &&
+                  effectiveBlocked.kind == BlockKind.auth)
                 HeadlessAuthCard(
-                    session: currentSession,
+                    session: currentSession.blocked != null
+                        ? currentSession
+                        : currentSession.copyWith(
+                            state: SessionState.blocked,
+                            blocked: effectiveBlocked),
                     surfacePrefix: 'transcript',
                     onResolved: _streamController.loadTranscript),
+              if (effectiveBlocked != null &&
+                  effectiveBlocked.kind != BlockKind.auth)
+                HeadlessQuestionCard(
+                    session: currentSession.blocked != null
+                        ? currentSession
+                        : currentSession.copyWith(
+                            state: SessionState.blocked,
+                            blocked: effectiveBlocked),
+                    blocked: effectiveBlocked,
+                    onResolved: () {
+                      final submittedBlocked = effectiveBlocked;
+                      if (submittedBlocked.kind != BlockKind.rateLimit) {
+                        _streamController.markBlockResolved(submittedBlocked);
+                      }
+                      _streamController.refreshTranscriptSilently();
+                    }),
               if (currentSession.isHeadless)
                 HeadlessAutocompleteStrip(
                     controller: _promptController,
