@@ -33,6 +33,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
   bool _showApprovalFeedback = false;
   bool _isBusy = false;
   bool _answered = false;
+  bool _dismissed = false;
   String? _errorMessage;
 
   List<BlockedQuestion> get _questions {
@@ -77,6 +78,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       _showApprovalFeedback = false;
       _isBusy = false;
       _answered = false;
+      _dismissed = false;
       _errorMessage = null;
       _initQuestionSelections();
     }
@@ -179,6 +181,7 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       setState(() {
         _isBusy = false;
         _answered = true;
+        _dismissed = action == 'dismiss';
       });
       onResolved?.call();
       return;
@@ -290,41 +293,68 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           _buildSingleQuestion(qIdx, questions[qIdx]),
         ],
         AppSpacing.gapH12,
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            key: const ValueKey('headless_question_submit_btn'),
-            onPressed: (_isBusy || _answered || !_canSubmitQuestions)
-                ? null
-                : () {
-                    final answers = <String>[];
-                    for (var i = 0; i < questions.length; i++) {
-                      answers.add(_questionAnswerFor(i, questions[i]));
-                    }
-                    final combined = answers.join('; ');
-                    _submitResponse(
-                      action: 'answer',
-                      value: combined,
-                      summary: 'Answered: $combined',
-                    );
-                  },
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.infoCyan,
-              foregroundColor: AppColors.terminalBlack,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const ValueKey('headless_question_submit_btn'),
+                onPressed: (_isBusy || _answered || !_canSubmitQuestions)
+                    ? null
+                    : () {
+                        final answers = <String>[];
+                        for (var i = 0; i < questions.length; i++) {
+                          answers.add(_questionAnswerFor(i, questions[i]));
+                        }
+                        final combined = answers.join('; ');
+                        _submitResponse(
+                          action: 'answer',
+                          value: combined,
+                          summary: 'Answered: $combined',
+                        );
+                      },
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.infoCyan,
+                  foregroundColor: AppColors.terminalBlack,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+                icon: _isBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.terminalBlack,
+                        ),
+                      )
+                    : const Icon(Icons.send_rounded, size: 16),
+                label: Text(
+                  (_answered && !_dismissed) ? 'Submitted' : 'Submit Answer',
+                ),
+              ),
             ),
-            icon: _isBusy
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.terminalBlack,
-                    ),
-                  )
-                : const Icon(Icons.send_rounded, size: 16),
-            label: Text(_answered ? 'Submitted' : 'Submit Answer'),
-          ),
+            AppSpacing.gapW8,
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('headless_question_dismiss_btn'),
+                onPressed: (_isBusy || _answered)
+                    ? null
+                    : () => _submitResponse(
+                          action: 'dismiss',
+                          value: '',
+                          summary: 'Dismissed question',
+                        ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textSecondary,
+                  side: const BorderSide(color: AppColors.outlineSubtle),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+                icon: const Icon(Icons.close_rounded, size: 16),
+                label: Text(_dismissed ? 'Dismissed' : 'Dismiss'),
+              ),
+            ),
+          ],
         ),
       ],
     );

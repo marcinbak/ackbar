@@ -4890,6 +4890,134 @@ test('loadChatTranscript advances activeTurnId and lastStreamSeq on newer blocke
   }
 });
 
+test('renderInteractiveBlockCard renders Dismiss button and handles non-control and stdio_control dismiss responses without empty user bubble', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevSessions = state.sessions;
+  const reqBodies = [];
+  let nextResp = { ok: true, status: 200, json: async () => ({ status: 'dismissed' }) };
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/v1/sessions/respond')) {
+      reqBodies.push(JSON.parse(opts.body));
+    }
+    return nextResp;
+  };
+
+  try {
+    // 1. Non-control headless BlockQuestion dismiss -> state = 3, sending = false, no user bubble
+    const container1 = new MockElement('div');
+    container1.className = 'chat-messages-container';
+    const tab1 = {
+      id: 'tab-q-dismiss-1',
+      viewMode: 'chat',
+      chatMessagesEl: container1,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-1',
+        agent: 'claude-code',
+        state: 2,
+        blocked: { kind: 'question', request_id: 'req_web_dismiss_1', question: 'Choose DB', options: ['SQLite', 'Postgres'] }
+      }
+    };
+    state.sessions = [tab1.session];
+
+    renderInteractiveBlockCard(tab1, tab1.session.blocked);
+    const card1 = container1.querySelector('.chat-interactive-card');
+    const btnSubmit1 = card1.querySelector('.btn-submit-question');
+    const btnDismiss1 = card1.querySelector('.btn-dismiss-question');
+    assert.ok(btnDismiss1, 'Question card must render .btn-dismiss-question');
+
+    btnDismiss1.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 1);
+    assert.deepEqual(reqBodies[0], {
+      id: 'claude-code:local:sess-q-dismiss-1',
+      action: 'dismiss',
+      answer: '',
+      request_id: 'req_web_dismiss_1'
+    });
+    assert.ok(card1.classList.contains('answered'));
+    assert.equal(btnSubmit1.disabled, true);
+    assert.equal(btnDismiss1.disabled, true);
+    for (const inp of card1.querySelectorAll('input[type="radio"], input[type="checkbox"]')) {
+      assert.equal(inp.disabled, true);
+    }
+    const otherInput1 = card1.querySelector('.interactive-other-input');
+    assert.equal(otherInput1.disabled, true);
+    assert.equal(otherInput1.readOnly, true);
+    assert.ok(card1.querySelector('.interactive-answered-badge').textContent.includes('Dismissed'));
+    assert.equal(container1.querySelectorAll('.chat-msg.user-msg').length, 0, 'Dismiss must not append an empty user bubble');
+    assert.equal(tab1.session.blocked, null);
+    assert.equal(tab1.session.state, 3);
+    assert.equal(tab1.sending, false);
+
+    // Repeat click ignored after card answered
+    btnDismiss1.dispatchEvent({ type: 'click', target: btnDismiss1 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(reqBodies.length, 1);
+
+    // 2. stdio_control dismiss -> keeps sending = true and state = 1 until SSE completes
+    nextResp = { ok: true, status: 200, json: async () => ({ status: 'ok', mode: 'stdio_control' }) };
+    const container2 = new MockElement('div');
+    container2.className = 'chat-messages-container';
+    const tab2 = {
+      id: 'tab-q-dismiss-2',
+      viewMode: 'chat',
+      chatMessagesEl: container2,
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      chatInputEl: new MockElement('textarea'),
+      session: {
+        id: 'claude-code:local:sess-q-dismiss-2',
+        agent: 'claude-code',
+        state: 2,
+        blocked: {
+          kind: 'question',
+          request_id: 'req_web_dismiss_2',
+          questions: [{ question: 'Pick checks', options: ['Lint'], multi_select: true }]
+        }
+      }
+    };
+    state.sessions = [tab2.session];
+
+    renderInteractiveBlockCard(tab2, tab2.session.blocked);
+    const card2 = container2.querySelector('.chat-interactive-card');
+    card2.querySelector('.btn-dismiss-question').click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 2);
+    assert.equal(reqBodies[1].action, 'dismiss');
+    assert.equal(reqBodies[1].answer, '');
+    assert.equal(reqBodies[1].request_id, 'req_web_dismiss_2');
+    assert.equal(container2.querySelectorAll('.chat-msg.user-msg').length, 0);
+    assert.equal(tab2.session.blocked, null);
+    assert.equal(tab2.session.state, 1);
+    assert.equal(tab2.sending, true);
+
+    // 3. Error response on dismiss resets sending to false
+    nextResp = { ok: false, status: 409, text: async () => 'stale request' };
+    const tab3 = {
+      id: 'tab-q-dismiss-3',
+      viewMode: 'chat',
+      chatMessagesEl: new MockElement('div'),
+      chatCancelBtn: new MockElement('button'),
+      chatSendBtn: new MockElement('button'),
+      chatStatusBadge: new MockElement('span'),
+      session: { id: 'claude-code:local:sess-q-dismiss-3', agent: 'claude-code', state: 2 }
+    };
+    await chat.submitSessionResponse(tab3, 'dismiss', '', 'req_stale');
+    assert.equal(tab3.sending, false);
+  } finally {
+    state.sessions = prevSessions;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 
 
 

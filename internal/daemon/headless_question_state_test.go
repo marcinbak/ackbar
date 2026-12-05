@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -698,4 +699,163 @@ func TestHandleRespond_StaleRequestIDRejectsBeforeAuthBrokerCancel(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestHandleRespond_HeadlessQuestionDismiss(t *testing.T) {
+	t.Run("non-control headless BlockQuestion dismiss clears block without RunTurn and rejects stale request_id", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		runMarker := filepath.Join(tmpHome, "run_turn_called")
+		installScriptMockClaude(t, fmt.Sprintf("touch %q\n", runMarker))
+
+		db, err := InitDB(filepath.Join(t.TempDir(), "dismiss_q.db"))
+		if err != nil {
+			t.Fatalf("InitDB: %v", err)
+		}
+		defer db.Close()
+		srv := NewServer(db)
+		defer srv.headless.ShutdownAllWorkers(time.Second)
+
+		now := time.Now().UTC()
+		nativeID := "dddddddd-4444-4444-8444-444444444444"
+		sessID := "claude-code:local:" + nativeID
+		sess := newTestHeadlessSession(sessID, nativeID, tmpHome, StateBlocked)
+		sess.IsUnread = true
+		sess.Blocked = &Blocked{
+			Kind:      BlockQuestion,
+			Question:  "Pick storage engine?",
+			Options:   []string{"SQLite", "Postgres"},
+			RequestID: "req_q_nonctrl",
+			Since:     now,
+		}
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		srv.headless.setInteractiveBlock(sessID, sess.Blocked)
+		srv.headless.SetQueuePaused(sessID, true)
+
+		staleBody := fmt.Sprintf(`{"id":%q,"action":"dismiss","answer":"","request_id":"req_q_stale"}`, sessID)
+		recStale := httptest.NewRecorder()
+		srv.handleRespond(recStale, httptest.NewRequest(http.MethodPost, "/v1/sessions/respond", strings.NewReader(staleBody)))
+		if recStale.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict for stale request_id, got %d (%s)", recStale.Code, recStale.Body.String())
+		}
+
+		validBody := fmt.Sprintf(`{"id":%q,"action":"dismiss","answer":"","request_id":"req_q_nonctrl"}`, sessID)
+		recValid := httptest.NewRecorder()
+		srv.handleRespond(recValid, httptest.NewRequest(http.MethodPost, "/v1/sessions/respond", strings.NewReader(validBody)))
+		if recValid.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for dismiss, got %d (%s)", recValid.Code, recValid.Body.String())
+		}
+
+		var resp map[string]interface{}
+		if err := json.Unmarshal(recValid.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp["status"] != "dismissed" || resp["action"] != "dismiss" || resp["state"] != "idle" {
+			t.Fatalf("unexpected response payload: %+v", resp)
+		}
+
+		cur, err := db.GetSession(sessID)
+		if err != nil || cur == nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		if cur.State != StateIdle || cur.Blocked != nil || cur.Activity != "Question dismissed" || cur.IsUnread {
+			t.Fatalf("unexpected persisted session after dismiss: state=%v blocked=%+v activity=%q unread=%v", cur.State, cur.Blocked, cur.Activity, cur.IsUnread)
+		}
+		if srv.headless.HasInteractiveBlock(sessID) {
+			t.Fatalf("expected interactive block cleared after dismiss")
+		}
+		if srv.headless.IsQueuePaused(sessID) {
+			t.Fatalf("expected queue unpaused after dismiss")
+		}
+		if srv.headless.IsRunning(sessID) {
+			t.Fatalf("dismiss must not launch RunTurn")
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := os.Stat(runMarker); err == nil {
+			t.Fatalf("RunTurn spawned claude CLI despite dismiss action")
+		}
+	})
+
+	t.Run("active stdio control AskUserQuestion dismiss sends deny with Question dismissed by user.", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("HOME", tmpDir)
+		stdinLog := filepath.Join(tmpDir, "q_dismiss.log")
+		installScriptMockClaude(t, fmt.Sprintf(`
+read -r turn1
+echo "$turn1" >> %q
+echo '{"type":"control_request","request_id":"req_q_ctrl_dismiss","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tu_q_d","input":{"questions":[{"question":"Proceed?"}]}}}'
+read -r ctrl1
+echo "$ctrl1" >> %q
+echo '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Dismissed."}}'
+echo '{"type":"result","result":"Dismissed.","is_error":false}'
+read -r hold_line
+`, stdinLog, stdinLog))
+
+		db, err := InitDB(filepath.Join(tmpDir, "test.db"))
+		if err != nil {
+			t.Fatalf("InitDB: %v", err)
+		}
+		defer db.Close()
+		srv := NewServer(db)
+		defer srv.headless.ShutdownAllWorkers(time.Second)
+
+		sess := newTestHeadlessSession("claude-code:local:q-ctrl-dismiss", "q-ctrl-dismiss", tmpDir, StateIdle)
+		_ = db.SaveSession(sess)
+		if err := srv.headless.RunTurn(context.Background(), sess, "Ask me"); err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		waitForWorkerCond(t, 5*time.Second, "blocked on AskUserQuestion", func() bool {
+			cur, _ := db.GetSession(sess.ID)
+			return cur != nil && cur.State == StateBlocked && cur.Blocked != nil && cur.Blocked.Kind == BlockQuestion
+		})
+
+		rec := postSessionRespond(t, srv, map[string]string{
+			"id":         sess.ID,
+			"action":     "dismiss",
+			"request_id": "req_q_ctrl_dismiss",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("dismiss /respond status %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp["mode"] != "stdio_control" {
+			t.Fatalf("expected stdio_control mode response, got %+v", resp)
+		}
+
+		waitForWorkerCond(t, 5*time.Second, "turn finalized", func() bool {
+			cur, _ := db.GetSession(sess.ID)
+			return cur != nil && cur.State == StateIdle && !srv.headless.IsRunning(sess.ID)
+		})
+		raw := mustReadFile(t, stdinLog)
+		if !strings.Contains(raw, `"request_id":"req_q_ctrl_dismiss"`) ||
+			!strings.Contains(raw, `"behavior":"deny"`) ||
+			!strings.Contains(raw, `"message":"Question dismissed by user."`) {
+			t.Fatalf("expected dismiss on AskUserQuestion to send deny with Question dismissed by user., got %s", raw)
+		}
+	})
+
+	t.Run("AskUserQuestion dismiss codec produces deny Question dismissed by user.", func(t *testing.T) {
+		blocked := &Blocked{Kind: BlockQuestion, Question: "Proceed?", RequestID: "req_codec_dismiss"}
+		if resolveRespondApproval(blocked, "dismiss", "") {
+			t.Fatalf("expected resolveRespondApproval to return false for dismiss")
+		}
+		ctrl := &PendingControlRequest{
+			RequestID: "req_codec_dismiss",
+			ToolName:  "AskUserQuestion",
+			Blocked:   blocked,
+		}
+		raw, err := buildControlResponseJSON(ctrl, false, "")
+		if err != nil {
+			t.Fatalf("buildControlResponseJSON: %v", err)
+		}
+		s := string(raw)
+		if !strings.Contains(s, `"behavior":"deny"`) || !strings.Contains(s, `"message":"Question dismissed by user."`) {
+			t.Fatalf("unexpected control_response JSON: %s", s)
+		}
+	})
 }

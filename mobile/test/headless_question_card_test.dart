@@ -378,6 +378,78 @@ void main() {
       expect(actions.last['action'], 'resume');
       expect(actions.last['value'], 'Resume in 1h');
     });
+
+    testWidgets(
+        'headless_question_dismiss_btn is enabled with no option selected, sends dismiss, and disables card on success',
+        (tester) async {
+      final recordedRequests = <Map<String, dynamic>>[];
+      var resolvedCalled = false;
+      final api = ApiClient(
+        client: MockClient((req) async {
+          if (req.url.path == '/v1/sessions/respond') {
+            recordedRequests.add(jsonDecode(req.body) as Map<String, dynamic>);
+            return http.Response('{"status":"dismissed"}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      final blocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Waiting for answer',
+        since: DateTime.utc(2026, 12, 4),
+        question: 'Provide optional notes',
+        options: const [],
+        requestId: 'req_mobile_dismiss_1',
+      );
+      final sess =
+          _makeBlockedSession(kind: BlockKind.question, blocked: blocked);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: sess,
+                blocked: blocked,
+                onResolved: () => resolvedCalled = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final submitBtnBefore = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('headless_question_submit_btn')),
+      );
+      final dismissBtnBefore = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('headless_question_dismiss_btn')),
+      );
+      expect(submitBtnBefore.onPressed, isNull);
+      expect(dismissBtnBefore.onPressed, isNotNull);
+
+      await tester
+          .tap(find.byKey(const ValueKey('headless_question_dismiss_btn')));
+      await tester.pumpAndSettle();
+
+      expect(resolvedCalled, isTrue);
+      expect(recordedRequests, hasLength(1));
+      expect(recordedRequests.first['action'], 'dismiss');
+      expect(recordedRequests.first['value'], '');
+      expect(recordedRequests.first['request_id'], 'req_mobile_dismiss_1');
+
+      final submitBtnAfter = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('headless_question_submit_btn')),
+      );
+      final dismissBtnAfter = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('headless_question_dismiss_btn')),
+      );
+      expect(submitBtnAfter.onPressed, isNull);
+      expect(dismissBtnAfter.onPressed, isNull);
+      expect(find.text('Dismissed'), findsOneWidget);
+    });
   });
 
   group('ChatScreen Blocked Question Hydration Tests', () {
