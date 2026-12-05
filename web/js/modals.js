@@ -1570,8 +1570,12 @@ function showNewGroupModal(prefillPath = '') {
       }
       saveCollapsedGroups();
 
+      await fetchWorkspaces();
+      notifyWorkspaceSelectorRender();
       await fetchTreeNodes();
       await fetchSessions();
+      renderTree();
+      syncWorkBoardToActiveWorkspace();
       hideModal();
 
       // Scroll to and highlight the newly created group header

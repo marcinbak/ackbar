@@ -19,6 +19,7 @@ import {
   renderHosts,
   fetchTreeNodes,
   fetchWorkspaces,
+  createWorkspace,
   fetchSessions,
   fetchSettings,
   fetchProviders,
@@ -94,24 +95,22 @@ import { initWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { initNotes } from './notes.js';
 
 
+const CREATE_WORKSPACE_OPTION = '__create_workspace__';
+
 function renderWorkspaceSelector() {
   const select = el.workspaceSelect || document.getElementById('workspaceSelect');
   if (!select) return;
   const list = Array.isArray(state.workspaces) ? state.workspaces : [];
-  if (list.length === 0) {
-    select.style.display = 'none';
-    select.innerHTML = '';
-    return;
-  }
   const active = getActiveWorkspace(state);
   if (active && state.activeWorkspaceId !== active.id) {
     state.activeWorkspaceId = active.id;
     saveStoredWorkspaceId(active.id);
   }
-  select.innerHTML = list.map(ws => {
+  const optionsHtml = list.map(ws => {
     const selected = active && ws.id === active.id ? 'selected' : '';
     return `<option value="${escapeHtml(ws.id)}" ${selected}>${escapeHtml(ws.name)}</option>`;
   }).join('');
+  select.innerHTML = optionsHtml + `<option value="${CREATE_WORKSPACE_OPTION}">＋ New Workspace…</option>`;
   select.style.display = '';
 }
 registerWorkspaceSelectorRenderer(renderWorkspaceSelector);
@@ -155,12 +154,40 @@ async function init() {
 function setupEventListeners() {
   const wsSelect = el.workspaceSelect || document.getElementById('workspaceSelect');
   if (wsSelect) {
-    wsSelect.addEventListener('change', () => {
+    wsSelect.addEventListener('change', async () => {
       const nextId = wsSelect.value || '';
+      if (nextId === CREATE_WORKSPACE_OPTION) {
+        const name = (prompt('New workspace name:') || '').trim();
+        if (!name) {
+          renderWorkspaceSelector();
+          return;
+        }
+        try {
+          const created = await createWorkspace({ name });
+          state.activeWorkspaceId = created.id;
+          saveStoredWorkspaceId(created.id);
+          await fetchWorkspaces();
+          renderWorkspaceSelector();
+          renderTree();
+          syncWorkBoardToActiveWorkspace();
+        } catch (err) {
+          alert(`Failed to create workspace: ${err.message}`);
+          renderWorkspaceSelector();
+        }
+        return;
+      }
       state.activeWorkspaceId = nextId;
       saveStoredWorkspaceId(nextId);
       renderTree();
       syncWorkBoardToActiveWorkspace();
+    });
+  }
+
+  const btnSidebarNewProject = el.btnSidebarNewProject || document.getElementById('btnSidebarNewProject');
+  if (btnSidebarNewProject) {
+    btnSidebarNewProject.addEventListener('click', () => {
+      const activeWs = getActiveWorkspace(state);
+      showNewGroupModal(activeWs ? `${activeWs.name}/` : '');
     });
   }
 
