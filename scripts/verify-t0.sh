@@ -113,11 +113,6 @@ MOBILE_DIFF="$(git diff -w "$MERGE_BASE" -- mobile/ 2>/dev/null || true)"
 MOBILE_UNTRACKED="$(git ls-files --others --exclude-standard -- mobile/ 2>/dev/null || true)"
 
 if [ -n "$MOBILE_DIFF" ] || [ -n "$MOBILE_UNTRACKED" ]; then
-    echo "Mobile changes detected vs $MERGE_BASE; running mobile gates..."
-    if [ ! -f "mobile/.dart_tool/package_config.json" ]; then
-        (cd mobile && flutter pub get)
-    fi
-
     CHANGED_DARTS=()
     while IFS= read -r f; do
         [ -n "$f" ] && [ -f "$f" ] && CHANGED_DARTS+=("$f")
@@ -127,10 +122,26 @@ if [ -n "$MOBILE_DIFF" ] || [ -n "$MOBILE_UNTRACKED" ]; then
         [ -n "$f" ] && [ -f "$f" ] && [[ "$f" == *.dart ]] && CHANGED_DARTS+=("$f")
     done < <(git ls-files --others --exclude-standard -- mobile/ 2>/dev/null || true)
 
+    NON_VERSION_MOBILE_DIFF="$(git diff -w "$MERGE_BASE" -- mobile/ ':(exclude)mobile/lib/core/constants/app_version.dart' 2>/dev/null || true)"
+    NON_VERSION_MOBILE_UNTRACKED="$(git ls-files --others --exclude-standard -- mobile/ 2>/dev/null | grep -vx 'mobile/lib/core/constants/app_version.dart' || true)"
+
+    if [ -n "$NON_VERSION_MOBILE_DIFF" ] || [ -n "$NON_VERSION_MOBILE_UNTRACKED" ]; then
+        echo "Mobile changes detected vs $MERGE_BASE; running mobile gates..."
+        if [ ! -f "mobile/.dart_tool/package_config.json" ]; then
+            (cd mobile && flutter pub get)
+        fi
+    fi
+
     if [ ${#CHANGED_DARTS[@]} -gt 0 ]; then
         dart format --output=none --set-exit-if-changed "${CHANGED_DARTS[@]}"
     fi
-    (cd mobile && flutter analyze --no-pub --no-fatal-infos)
+
+    if [ -n "$NON_VERSION_MOBILE_DIFF" ] || [ -n "$NON_VERSION_MOBILE_UNTRACKED" ]; then
+        (cd mobile && flutter analyze --no-pub --no-fatal-infos)
+        (cd mobile && flutter test)
+    else
+        echo "Skipped flutter analyze & flutter test (only mobile/lib/core/constants/app_version.dart changed vs $BASE_REF)."
+    fi
 else
     echo "Skipped mobile/ verification (no non-whitespace mobile/ changes vs $BASE_REF)."
 fi
