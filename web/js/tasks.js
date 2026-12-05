@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { getActiveWorkspace } from './workspaces.js';
 import { fetchTasks, createTask, updateTask, deleteTask, fetchStandup, mergeTaskPR, fetchAgentStatuses, provisionAgents, fetchAllAgentStatuses, provisionAllHosts, syncSkillsRepo, fetchTaskDeliverable, fetchSessions } from './api.js';
 import { escapeHtml, getSelfHostName, renderMarkdown } from './utils.js';
 import { attachCodeBlockCopyButtons, getChatFileContentUrl, linkifyChatFiles } from './chat.js';
@@ -68,9 +69,31 @@ export function getDiscoveredTopGroups() {
   return sorted;
 }
 
+export function syncWorkBoardToActiveWorkspace() {
+  const activeWs = getActiveWorkspace(state);
+  const nextGroup = activeWs ? activeWs.name : 'all';
+  if (currentGroupFilter !== nextGroup) {
+    currentGroupFilter = nextGroup;
+    currentProjectFilter = 'all';
+  }
+  renderGroupFilters();
+  updateProjectFilterDropdown();
+  if (currentMode === 'workboard') {
+    renderWorkBoard();
+  }
+}
+
 export function renderGroupFilters() {
   const container = document.getElementById('taskGroupFilters');
   if (!container) return;
+
+  const activeWs = getActiveWorkspace(state);
+  if (activeWs) {
+    currentGroupFilter = activeWs.name;
+    container.style.display = 'none';
+    return;
+  }
+  container.style.display = '';
 
   const groups = getDiscoveredTopGroups();
   let html = `<button class="task-group-filter-btn ${currentGroupFilter === 'all' ? 'active' : ''}" data-group="all">All Work</button>`;

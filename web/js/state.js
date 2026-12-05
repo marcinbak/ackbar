@@ -1,4 +1,6 @@
 // Ackbar Application State & DOM Cache
+import { loadStoredWorkspaceId } from './workspaces.js';
+
 function loadCollapsedGroups() {
   try {
     const saved = localStorage.getItem('ackbar_collapsed_groups');
@@ -188,6 +190,8 @@ export const state = {
   settings: null,
   sessions: [],
   treeNodes: [],
+  workspaces: [],
+  activeWorkspaceId: loadStoredWorkspaceId(),
   hosts: [],
   openTabs: new Map(), // tabId -> { type: 'terminal', session, terminal, fitAddon, socket, containerEl, tabEl }
   activeTabId: null,
@@ -217,6 +221,7 @@ window.__ackbarState = state;
 
 export const el = {
   appVersion: document.getElementById('appVersion'),
+  workspaceSelect: document.getElementById('workspaceSelect'),
   hostList: document.getElementById('hostList'),
   searchInput: document.getElementById('searchInput'),
   treeContainer: document.getElementById('treeContainer'),

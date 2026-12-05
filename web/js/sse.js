@@ -10,14 +10,28 @@ import {
   fetchSessions,
   fetchHosts,
   fetchTreeNodes,
+  fetchWorkspaces,
   deduplicateSessions,
   isRawSessionName
 } from './api.js';
 import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
 import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetChatComposer, hideInStreamActivity, onSessionUpdated } from './chat.js';
-import { getAppMode, refreshWorkBoard } from './tasks.js';
+import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { refreshNotes, setNotesOffline } from './notes.js';
+
+let workspacesRefreshTimer = null;
+function triggerWorkspacesRefresh() {
+  if (workspacesRefreshTimer) clearTimeout(workspacesRefreshTimer);
+  workspacesRefreshTimer = setTimeout(async () => {
+    await fetchWorkspaces();
+    if (typeof window.__renderWorkspaceSelector === 'function') {
+      window.__renderWorkspaceSelector();
+    }
+    scheduleRenderTree();
+    syncWorkBoardToActiveWorkspace();
+  }, 200);
+}
 
 let notesRefreshTimer = null;
 function triggerNotesRefresh() {
@@ -70,6 +84,10 @@ function connectSSE() {
 
       sse.addEventListener('notes_changed', () => {
         triggerNotesRefresh();
+      });
+
+      sse.addEventListener('workspaces_updated', () => {
+        triggerWorkspacesRefresh();
       });
 
       sse.onmessage = (event) => {

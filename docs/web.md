@@ -35,7 +35,8 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 ## 2. Key Features
 
 ### 🖥️ 1. Multi-Tab Terminal Multiplexer
-* Powered by `xterm.js` with `FitAddon`, `WebLinksAddon`, and `WebglAddon` (where hardware acceleration is available).
+* **Header Workspace Switcher & Defaults ([`workspaces.js`](../web/js/workspaces.js), [`index.html`](../web/index.html), [`modals.js`](../web/js/modals.js)):** `#workspaceSelect` sits between `#appVersion` and `#appModeSwitcher`, persists the selected `workspace_id` in `localStorage` (`ackbar.active_workspace_id`), scopes the sidebar tree (`Project` → optional `Subproject`) and Work Board strictly to the active workspace, refreshes on `workspaces_updated` SSE events, and exposes workspace `default_agent` / per-agent `account_id` configuration in **⚙️ Settings**.
+* **Multi-Tab Terminal Multiplexer:** Powered by `xterm.js` with `FitAddon`, `WebLinksAddon`, and `WebglAddon` (where hardware acceleration is available).
 * **OSC 8 Hyperlinks ([`terminal.js`](../web/js/terminal.js), [`tabs.js`](../web/js/tabs.js)):** `createTerminalLinkHandler` opens `http:`/`https:` links with `noopener,noreferrer` and shows hover URL tooltips.
 * Attach simultaneously to multiple local and remote agent sessions.
 * Full keyboard fidelity, ANSI color rendering, mouse wheel scrolling, and window resize propagation.
