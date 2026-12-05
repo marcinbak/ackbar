@@ -62,6 +62,14 @@ class AckbarNavRail extends StatelessWidget {
                 total: hostsCount!, online: hostsOnlineCount ?? 0)
             : null
       ),
+      (
+        'Notes',
+        Icons.sticky_note_2_outlined,
+        Icons.sticky_note_2_rounded,
+        0,
+        false,
+        null as Color?
+      ),
     ];
 
     return Container(

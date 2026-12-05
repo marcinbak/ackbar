@@ -43,6 +43,7 @@ type Server struct {
 	subscribers               map[chan *Session]bool
 	subMutex                  sync.Mutex
 	webFS                     fs.FS
+	noteSubscribers           map[chan string]bool
 	configuredToken           string
 	relayClient               *relay.Client
 	headless                  *HeadlessRunner
@@ -112,6 +113,7 @@ func NewServerWithPlugins(db *DB, plugins ...agent.Plugin) (*Server, error) {
 		providers:         make(map[string]Provider),
 		registry:          agent.NewRegistry(),
 		subscribers:       make(map[chan *Session]bool),
+		noteSubscribers:   make(map[chan string]bool),
 		hostHealthMap:     make(map[string]*HostHealth),
 		activeSubagents:   make(map[string][]*SubagentInfo),
 		speechCache:       make(map[string]*SpeechSummary),
@@ -649,6 +651,7 @@ func (s *Server) Mux() http.Handler {
 	mux.HandleFunc("/v1/tasks/sync-workflow", s.handleTaskSyncWorkflow)
 	mux.HandleFunc("/v1/tasks/merge-pr", s.handleTaskMergePR)
 	mux.HandleFunc("/v1/tasks/deduplicate", s.handleTaskDeduplicate)
+	mux.HandleFunc("/v1/notes", s.handleNotes)
 	mux.HandleFunc("/v1/retros", s.handleListRetros)
 	mux.HandleFunc("/v1/deliverables", s.handleDeliverables)
 	mux.HandleFunc("/v1/deliverables/", s.handleDeliverables)
@@ -743,15 +746,19 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	ch := make(chan *Session, 10)
+	noteCh := make(chan string, 10)
 	s.subMutex.Lock()
 	s.subscribers[ch] = true
+	s.noteSubscribers[noteCh] = true
 	s.subMutex.Unlock()
 
 	defer func() {
 		s.subMutex.Lock()
 		delete(s.subscribers, ch)
+		delete(s.noteSubscribers, noteCh)
 		s.subMutex.Unlock()
 		close(ch)
+		close(noteCh)
 	}()
 
 	includeArchived, includeDone := parseSessionFilterParams(r)
@@ -809,6 +816,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+			flusher.Flush()
+		case noteEvt := <-noteCh:
+			_, _ = fmt.Fprintf(w, "event: notes_changed\ndata: %s\n\n", noteEvt)
 			flusher.Flush()
 		}
 	}

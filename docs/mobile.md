@@ -46,7 +46,7 @@ It communicates with local and remote `ackbard` daemons over standard HTTP/REST,
 * **UI Framework:** Flutter 3.x with Riverpod 2.5 state management.
 * **Decoupled Theme System:** Based on Google Stitch design tokens (*Terminal Velocity* dark theme: `#0E1015` background, `#161922` surface, `#10B981` emerald, `#06B6D4` cyan, `#EF4444` coral, `#F59E0B` amber).
 * **Zero Cloud Dependencies:** Communicates directly with your self-hosted `ackbard` daemons over LAN or private Tailscale VPN.
-* **Adaptive Tablet Layout:** Switches between phone bottom navigation and multi-pane tablet workspaces via [`responsive_breakpoints.dart`](../mobile/lib/core/layout/responsive_breakpoints.dart).
+* **Adaptive Tablet Layout:** Switches between phone bottom navigation and multi-pane tablet workspaces via [`responsive_breakpoints.dart`](../mobile/lib/core/layout/responsive_breakpoints.dart), including the 5th **`Notes`** tab ([`notes_screen.dart`](../mobile/lib/features/notes/presentation/notes_screen.dart), [`note_editor_screen.dart`](../mobile/lib/features/notes/presentation/note_editor_screen.dart)) for Keep-style plain-text and checklist notes synced via `/v1/notes`.
 
 ---
 

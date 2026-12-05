@@ -13,6 +13,10 @@ class SSEClient {
   final List<Duration> backoffSchedule;
   final Random _random;
   final Set<void Function()> _activeCancels = {};
+  final StreamController<void> _notesChangedController =
+      StreamController<void>.broadcast();
+
+  Stream<void> get onNotesChanged => _notesChangedController.stream;
 
   SSEClient({
     http.Client? client,
@@ -199,11 +203,23 @@ class SSEClient {
         resetWatchdog();
 
         final List<String> dataBuffer = [];
+        String currentEvent = '';
         void flushData() {
+          final eventName = currentEvent;
+          currentEvent = '';
           if (dataBuffer.isEmpty) return;
           final raw = dataBuffer.join('\n').trim();
           dataBuffer.clear();
           if (raw.isEmpty) return;
+          if (eventName == 'notes_changed') {
+            if (!_notesChangedController.isClosed) {
+              _notesChangedController.add(null);
+            }
+            return;
+          }
+          if (eventName.isNotEmpty && eventName != 'message') {
+            return;
+          }
           try {
             final Map<String, dynamic> json = jsonDecode(raw);
             json['host'] = host.name;
@@ -227,6 +243,8 @@ class SSEClient {
                   onHostReconnected?.call(host);
                 }
               }
+            } else if (trimmed.startsWith('event:')) {
+              currentEvent = trimmed.substring(6).trim();
             } else if (trimmed.startsWith('data:')) {
               if (!receivedValidFrame) {
                 receivedValidFrame = true;

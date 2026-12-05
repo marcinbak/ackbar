@@ -98,23 +98,39 @@ export function getAppMode() {
   return currentMode;
 }
 
+import { refreshNotes } from './notes.js';
+
 export function switchAppMode(mode) {
   currentMode = mode;
   const workspaceView = document.getElementById('workspaceView');
   const workBoardView = document.getElementById('workBoardView');
+  const notesView = document.getElementById('notesView');
   const btnWorkspace = document.getElementById('btnModeWorkspace');
   const btnWorkBoard = document.getElementById('btnModeWorkBoard');
+  const btnNotes = document.getElementById('btnModeNotes');
 
   if (mode === 'workboard') {
     if (workspaceView) workspaceView.style.display = 'none';
+    if (notesView) notesView.style.display = 'none';
     if (workBoardView) workBoardView.style.display = 'flex';
     btnWorkspace?.classList.remove('active');
+    btnNotes?.classList.remove('active');
     btnWorkBoard?.classList.add('active');
     refreshWorkBoard();
+  } else if (mode === 'notes') {
+    if (workspaceView) workspaceView.style.display = 'none';
+    if (workBoardView) workBoardView.style.display = 'none';
+    if (notesView) notesView.style.display = 'flex';
+    btnWorkspace?.classList.remove('active');
+    btnWorkBoard?.classList.remove('active');
+    btnNotes?.classList.add('active');
+    refreshNotes({ federated: true });
   } else {
     if (workBoardView) workBoardView.style.display = 'none';
+    if (notesView) notesView.style.display = 'none';
     if (workspaceView) workspaceView.style.display = 'flex';
     btnWorkBoard?.classList.remove('active');
+    btnNotes?.classList.remove('active');
     btnWorkspace?.classList.add('active');
     // Dispatch window resize event so Xterm.js fit addon re-fits terminal layout
     window.dispatchEvent(new Event('resize'));
@@ -1985,6 +2001,7 @@ export function initWorkBoard() {
   // Mode switcher listeners
   document.getElementById('btnModeWorkspace')?.addEventListener('click', () => switchAppMode('workspace'));
   document.getElementById('btnModeWorkBoard')?.addEventListener('click', () => switchAppMode('workboard'));
+  document.getElementById('btnModeNotes')?.addEventListener('click', () => switchAppMode('notes'));
 
   // Dynamic group filter buttons
   renderGroupFilters();

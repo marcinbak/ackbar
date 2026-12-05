@@ -15,6 +15,7 @@ import 'attention/presentation/attention_screen.dart';
 import 'fleet/presentation/fleet_screen.dart';
 import 'fleet/presentation/session_detail_sheet.dart';
 import 'hosts/presentation/hosts_screen.dart';
+import 'notes/presentation/notes_screen.dart';
 import 'plans/presentation/plan_diff_viewer_modal.dart';
 import 'plans/presentation/plans_screen.dart';
 import 'tasks/presentation/deliverable_markdown_modal.dart';
@@ -39,6 +40,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     AttentionScreen(),
     WorkBoardScreen(),
     HostsScreen(),
+    NotesScreen(),
   ];
 
   String? _pendingSessionId;

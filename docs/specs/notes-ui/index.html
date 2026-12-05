@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="warm-dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ackbar Notes — Variant A (Keep Masonry Grid + Modal)</title>
+<style>
+:root,
+:root[data-theme="warm-dark"] {
+  --bg-app: #17191e;
+  --bg-sidebar: #1b1e25;
+  --bg-panel: #1b1e25;
+  --bg-header: #1b1e25;
+  --bg-card: #1f2229;
+  --bg-card-hover: #272b34;
+  --bg-tab-active: #232730;
+  --border-color: #2c313d;
+  --border-focus: #60a5fa;
+  --text-bright: #e6e9ef;
+  --text-main: #d8dce3;
+  --text-muted: #98a2b3;
+  --text-dim: #7c8a9e;
+  --accent-blue: #3b82f6;
+  --accent-cyan: #06b6d4;
+  --accent-green: #10b981;
+  --accent-yellow: #f59e0b;
+  --accent-red: #ef4444;
+  --accent-orange: #f97316;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Theme-aware note tints (WCAG AA >= 4.5:1 with --text-bright / --text-main) */
+  --note-bg-default: #1f2229; --note-bd-default: #2c313d;
+  --note-bg-blue: #1a2436;    --note-bd-blue: #2f4a75;
+  --note-bg-cyan: #162930;    --note-bd-cyan: #245363;
+  --note-bg-green: #172b24;   --note-bd-green: #265947;
+  --note-bg-yellow: #2d2618;  --note-bd-yellow: #635026;
+  --note-bg-orange: #2e2119;  --note-bd-orange: #6b4128;
+  --note-bg-red: #2e1b1e;     --note-bd-red: #6b2f38;
+  --shadow-modal: 0 20px 48px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="paper-light"] {
+  --bg-app: #f6f4ef;
+  --bg-sidebar: #ece9e1;
+  --bg-panel: #ece9e1;
+  --bg-header: #ece9e1;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f3f0e8;
+  --bg-tab-active: #ffffff;
+  --border-color: #d6d1c4;
+  --border-focus: #2563eb;
+  --text-bright: #16181a;
+  --text-main: #242629;
+  --text-muted: #5c6370;
+  --text-dim: #6e7681;
+  --accent-blue: #2563eb;
+  --accent-cyan: #0369a1;
+  --accent-green: #059669;
+  --accent-yellow: #b45309;
+  --accent-red: #dc2626;
+  --accent-orange: #c2410c;
+
+  --note-bg-default: #ffffff; --note-bd-default: #d6d1c4;
+  --note-bg-blue: #ebf2fe;    --note-bd-blue: #b8d0fa;
+  --note-bg-cyan: #e6f5fa;    --note-bd-cyan: #a8d9ea;
+  --note-bg-green: #e7f6ef;   --note-bd-green: #a9dec6;
+  --note-bg-yellow: #fbf3dc;  --note-bd-yellow: #e5cb85;
+  --note-bg-orange: #fcece2;  --note-bd-orange: #ebbba0;
+  --note-bg-red: #fdeaea;     --note-bd-red: #edb2b2;
+  --shadow-modal: 0 20px 48px rgba(22, 24, 26, 0.2);
+}
+
+:root[data-theme="high-contrast-dark"] {
+  --bg-app: #0e1015;
+  --bg-sidebar: #13161c;
+  --bg-panel: #13161c;
+  --bg-header: #13161c;
+  --bg-card: #181c24;
+  --bg-card-hover: #202632;
+  --bg-tab-active: #1a1e27;
+  --border-color: #2c3342;
+  --border-focus: #3b82f6;
+  --text-bright: #f8fafc;
+  --text-main: #e2e8f0;
+  --text-muted: #94a3b8;
+  --text-dim: #74849c;
+  --accent-blue: #3b82f6;
+  --accent-cyan: #06b6d4;
+  --accent-green: #10b981;
+  --accent-yellow: #f59e0b;
+  --accent-red: #ef4444;
+  --accent-orange: #f97316;
+
+  --note-bg-default: #181c24; --note-bd-default: #2c3342;
+  --note-bg-blue: #111d30;    --note-bd-blue: #25487a;
+  --note-bg-cyan: #0e222a;    --note-bd-cyan: #1c5366;
+  --note-bg-green: #0f241d;   --note-bd-green: #1d5743;
+  --note-bg-yellow: #251e0f;  --note-bd-yellow: #664d19;
+  --note-bg-orange: #26180f;  --note-bd-orange: #6e3a1a;
+  --note-bg-red: #261216;     --note-bd-red: #6e2330;
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-app);
+  color: var(--text-main);
+  min-height: 100vh;
+  line-height: 1.5;
+}
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Prototype State & Theme Switcher Bar */
+.proto-bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-color);
+  padding: 6px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.proto-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.proto-label { color: var(--text-muted); font-weight: 600; margin-right: 4px; }
+.proto-btn {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 28px;
+}
+.proto-btn:hover { background: var(--bg-card-hover); color: var(--text-bright); }
+.proto-btn[aria-pressed="true"] {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+}
+
+/* Ackbar Top Header */
+.app-header {
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-color);
+  padding: 0 16px;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.brand-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.brand { font-weight: 700; color: var(--text-bright); font-size: 14px; letter-spacing: 0.02em; }
+.mode-nav { display: flex; gap: 4px; }
+.mode-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 36px;
+}
+.mode-tab:hover { background: var(--bg-card-hover); color: var(--text-bright); }
+.mode-tab[aria-current="page"] {
+  background: var(--bg-tab-active);
+  border-color: var(--border-color);
+  color: var(--text-bright);
+}
+
+/* Notes Toolbar */
+.notes-shell {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.search-wrap {
+  flex: 1 1 260px;
+  max-width: 420px;
+  position: relative;
+}
+.search-input {
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 34px 8px 12px;
+  font-size: 14px;
+  min-height: 38px;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: none;
+}
+.search-clear.visible { display: grid; place-items: center; }
+.view-toggle {
+  display: inline-flex;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 2px;
+}
+.view-pill {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 34px;
+  font-variant-numeric: tabular-nums;
+}
+.view-pill[aria-pressed="true"] {
+  background: var(--bg-card);
+  color: var(--text-bright);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* Status Banners */
+.banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  border: 1px solid var(--border-color);
+}
+.banner.visible { display: flex; flex-wrap: wrap; }
+.banner-error { background: var(--note-bg-red); border-color: var(--note-bd-red); color: var(--text-bright); }
+.banner-offline { background: var(--note-bg-yellow); border-color: var(--note-bd-yellow); color: var(--text-bright); }
+.banner-edge { background: var(--note-bg-blue); border-color: var(--note-bd-blue); color: var(--text-bright); }
+.btn-sm {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-bright);
+  padding: 5px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 32px;
+}
+.btn-sm:hover { background: var(--bg-card-hover); }
+.btn-primary {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+}
+.btn-primary:hover { filter: brightness(1.08); }
+.btn-sm:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Keep-Style Capture Bar */
+.capture-box {
+  max-width: 600px;
+  margin: 0 auto 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 14px;
+  transition: border-color 0.15s ease;
+}
+.capture-box[data-color="blue"] { background: var(--note-bg-blue); border-color: var(--note-bd-blue); }
+.capture-box[data-color="cyan"] { background: var(--note-bg-cyan); border-color: var(--note-bd-cyan); }
+.capture-box[data-color="green"] { background: var(--note-bg-green); border-color: var(--note-bd-green); }
+.capture-box[data-color="yellow"] { background: var(--note-bg-yellow); border-color: var(--note-bd-yellow); }
+.capture-box[data-color="orange"] { background: var(--note-bg-orange); border-color: var(--note-bd-orange); }
+.capture-box[data-color="red"] { background: var(--note-bg-red); border-color: var(--note-bd-red); }
+.capture-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.capture-trigger {
+  flex: 1;
+  background: transparent;
+  border: none;
+  text-align: left;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: text;
+  min-height: 36px;
+}
+.capture-expanded { display: none; flex-direction: column; gap: 10px; }
+.capture-box.expanded .capture-collapsed { display: none; }
+.capture-box.expanded .capture-expanded { display: flex; }
+.capture-title, .modal-title {
+  background: transparent;
+  border: none;
+  color: var(--text-bright);
+  font-weight: 600;
+  font-size: 15px;
+  width: 100%;
+  padding: 4px 0;
+}
+.capture-body, .modal-body {
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-size: 14px;
+  width: 100%;
+  min-height: 68px;
+  resize: vertical;
+  line-height: 1.5;
+}
+.capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+.icon-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  border-radius: 6px;
+  cursor: pointer;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+.icon-btn:hover { background: var(--bg-card-hover); color: var(--text-bright); }
+.icon-btn[aria-pressed="true"] { border-color: var(--accent-blue); color: var(--text-bright); }
+
+/* Color Dots */
+.swatch-row { display: inline-flex; align-items: center; gap: 5px; }
+.swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--border-color);
+  cursor: pointer;
+  padding: 0;
+}
+.swatch[aria-pressed="true"] { border-color: var(--text-bright); transform: scale(1.12); }
+.swatch[data-c=""] { background: var(--note-bg-default); }
+.swatch[data-c="blue"] { background: var(--accent-blue); }
+.swatch[data-c="cyan"] { background: var(--accent-cyan); }
+.swatch[data-c="green"] { background: var(--accent-green); }
+.swatch[data-c="yellow"] { background: var(--accent-yellow); }
+.swatch[data-c="orange"] { background: var(--accent-orange); }
+.swatch[data-c="red"] { background: var(--accent-red); }
+
+/* Section Headers & Masonry Grid */
+.section-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin: 18px 0 10px;
+}
+.masonry {
+  column-count: 4;
+  column-gap: 14px;
+}
+@media (max-width: 1040px) { .masonry { column-count: 3; } }
+@media (max-width: 760px) { .masonry { column-count: 2; } }
+@media (max-width: 520px) { .masonry { column-count: 1; } }
+
+.note-card {
+  break-inside: avoid;
+  margin-bottom: 14px;
+  background: var(--note-bg-default);
+  border: 1px solid var(--note-bd-default);
+  border-radius: 10px;
+  padding: 13px 14px 10px;
+  cursor: pointer;
+  transition: border-color 0.12s ease;
+}
+.note-card:hover { border-color: var(--border-focus); }
+.note-card[data-color="blue"] { background: var(--note-bg-blue); border-color: var(--note-bd-blue); }
+.note-card[data-color="cyan"] { background: var(--note-bg-cyan); border-color: var(--note-bd-cyan); }
+.note-card[data-color="green"] { background: var(--note-bg-green); border-color: var(--note-bd-green); }
+.note-card[data-color="yellow"] { background: var(--note-bg-yellow); border-color: var(--note-bd-yellow); }
+.note-card[data-color="orange"] { background: var(--note-bg-orange); border-color: var(--note-bd-orange); }
+.note-card[data-color="red"] { background: var(--note-bg-red); border-color: var(--note-bd-red); }
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.card-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-bright);
+  word-break: break-word;
+}
+.card-body {
+  font-size: 13.5px;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 8px;
+}
+.check-list { list-style: none; display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+.check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.check-item input[type="checkbox"] {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.check-item.done span {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+.completed-fold {
+  font-size: 12px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-color);
+  padding-top: 6px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(128, 128, 128, 0.16);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Skeleton Loading */
+.skeleton-grid {
+  display: none;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px;
+}
+.skeleton-card {
+  height: 156px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skel-line {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--border-color);
+  opacity: 0.65;
+}
+.skel-line.short { width: 55%; height: 15px; }
+.skel-line.med { width: 82%; }
+
+/* Empty State */
+.empty-state {
+  display: none;
+  text-align: center;
+  padding: 56px 20px;
+  border: 1px dashed var(--border-color);
+  border-radius: 12px;
+  max-width: 460px;
+  margin: 24px auto;
+}
+.empty-state h2 { font-size: 16px; color: var(--text-bright); margin-bottom: 6px; }
+.empty-state p { font-size: 13.5px; color: var(--text-muted); margin-bottom: 14px; }
+
+/* State Visibility Rules */
+main[data-state="loading"] .notes-content { display: none; }
+main[data-state="loading"] .skeleton-grid { display: grid; }
+main[data-state="empty"] .notes-content { display: none; }
+main[data-state="empty"] .empty-state { display: block; }
+main[data-state="offline"] .capture-box,
+main[data-state="offline"] .card-actions { opacity: 0.5; pointer-events: none; }
+
+/* Edit Modal */
+dialog.note-modal {
+  margin: auto;
+  width: min(560px, calc(100vw - 24px));
+  background: var(--note-bg-default);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: var(--shadow-modal);
+}
+dialog.note-modal::backdrop { background: rgba(0, 0, 0, 0.58); }
+dialog.note-modal[data-color="blue"] { background: var(--note-bg-blue); border-color: var(--note-bd-blue); }
+dialog.note-modal[data-color="cyan"] { background: var(--note-bg-cyan); border-color: var(--note-bd-cyan); }
+dialog.note-modal[data-color="green"] { background: var(--note-bg-green); border-color: var(--note-bd-green); }
+dialog.note-modal[data-color="yellow"] { background: var(--note-bg-yellow); border-color: var(--note-bd-yellow); }
+dialog.note-modal[data-color="orange"] { background: var(--note-bg-orange); border-color: var(--note-bd-orange); }
+dialog.note-modal[data-color="red"] { background: var(--note-bg-red); border-color: var(--note-bd-red); }
+.modal-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+.modal-check-row input[type="text"] {
+  flex: 1;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid transparent;
+  padding: 3px 0;
+  font-size: 14px;
+}
+.modal-check-row input[type="text"]:focus { border-bottom-color: var(--border-focus); outline: none; }
+.drag-handle { color: var(--text-dim); cursor: grab; user-select: none; padding: 2px 4px; }
+
+@media (max-width: 600px) {
+  .icon-btn, .btn-sm, .mode-tab, .view-pill { min-height: 44px; min-width: 44px; }
+  .swatch { width: 26px; height: 26px; }
+}
+</style>
+</head>
+<body>
+<div class="proto-bar" role="region" aria-label="Prototype controls">
+  <div class="proto-group" id="stateControls">
+    <span class="proto-label">Variant A (Keep Grid) · State:</span>
+    <button class="proto-btn" data-set-state="default" aria-pressed="true">default</button>
+    <button class="proto-btn" data-set-state="empty" aria-pressed="false">empty</button>
+    <button class="proto-btn" data-set-state="loading" aria-pressed="false">loading</button>
+    <button class="proto-btn" data-set-state="error" aria-pressed="false">error</button>
+    <button class="proto-btn" data-set-state="offline" aria-pressed="false">offline</button>
+    <button class="proto-btn" data-set-state="edge" aria-pressed="false">edge</button>
+  </div>
+  <div class="proto-group" id="themeControls">
+    <span class="proto-label">Theme:</span>
+    <button class="proto-btn" data-set-theme="warm-dark" aria-pressed="true">Warm Dark</button>
+    <button class="proto-btn" data-set-theme="paper-light" aria-pressed="false">Paper Light</button>
+    <button class="proto-btn" data-set-theme="high-contrast-dark" aria-pressed="false">High-Contrast</button>
+  </div>
+</div>
+
+<header class="app-header">
+  <div class="brand-row">
+    <span class="brand">ACKBAR</span>
+    <nav class="mode-nav" aria-label="Primary workspace views">
+      <button class="mode-tab" type="button">Workspace</button>
+      <button class="mode-tab" type="button">Work Board</button>
+      <button class="mode-tab" type="button" aria-current="page">Notes</button>
+    </nav>
+  </div>
+  <span style="font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;">3 peers synced</span>
+</header>
+
+<main class="notes-shell" id="mainView" data-state="default">
+  <div class="toolbar">
+    <div class="search-wrap">
+      <input id="searchInput" class="search-input" type="search" placeholder="Search notes and checklists..." aria-label="Search notes">
+      <button id="searchClear" class="search-clear" type="button" aria-label="Clear search">✕</button>
+    </div>
+    <div class="view-toggle" role="group" aria-label="Filter active or archived notes">
+      <button id="btnActive" class="view-pill" type="button" aria-pressed="true">Active (<span id="activeCount">4</span>)</button>
+      <button id="btnArchived" class="view-pill" type="button" aria-pressed="false">Archived (<span id="archivedCount">1</span>)</button>
+    </div>
+  </div>
+
+  <div id="errorBanner" class="banner banner-error" role="alert">
+    <span>Could not save note (500 daemon busy). Your draft is preserved.</span>
+    <button class="btn-sm" type="button" id="retryErrorBtn">Retry save</button>
+  </div>
+  <div id="offlineBanner" class="banner banner-offline" role="status">
+    <span>Daemon offline — showing cached notes; edits are paused until SSE reconnects.</span>
+    <button class="btn-sm" type="button" id="retryOfflineBtn">Retry connection</button>
+  </div>
+  <div id="edgeBanner" class="banner banner-edge" role="status">
+    <span>Edge state active: long title truncation (200 chars), 18-item checklist fold, and LWW peer sync timestamp displayed.</span>
+  </div>
+
+  <section class="capture-box" id="captureBox" data-color="" aria-label="Create note">
+    <div class="capture-collapsed">
+      <button id="captureExpandBtn" class="capture-trigger" type="button">Take a note...</button>
+      <button id="captureNewListBtn" class="icon-btn" type="button" aria-label="New checklist note">☑ List</button>
+    </div>
+    <div class="capture-expanded">
+      <input id="captureTitle" class="capture-title" type="text" maxlength="200" placeholder="Title" aria-label="Note title">
+      <textarea id="captureBody" class="capture-body" placeholder="Take a note..." aria-label="Note body"></textarea>
+      <div id="captureChecklistWrap" style="display:none;flex-direction:column;gap:6px;"></div>
+      <div class="capture-actions">
+        <div class="icon-row">
+          <button id="captureToggleKind" class="icon-btn" type="button" aria-label="Toggle checklist mode" aria-pressed="false">☑</button>
+          <button id="captureTogglePin" class="icon-btn" type="button" aria-label="Pin note" aria-pressed="false">📌</button>
+          <div class="swatch-row" id="captureSwatches" role="group" aria-label="Note color">
+            <button class="swatch" type="button" data-c="" aria-label="Default color" aria-pressed="true"></button>
+            <button class="swatch" type="button" data-c="blue" aria-label="Blue tint" aria-pressed="false"></button>
+            <button class="swatch" type="button" data-c="cyan" aria-label="Cyan tint" aria-pressed="false"></button>
+            <button class="swatch" type="button" data-c="green" aria-label="Green tint" aria-pressed="false"></button>
+            <button class="swatch" type="button" data-c="yellow" aria-label="Yellow tint" aria-pressed="false"></button>
+            <button class="swatch" type="button" data-c="orange" aria-label="Orange tint" aria-pressed="false"></button>
+            <button class="swatch" type="button" data-c="red" aria-label="Red tint" aria-pressed="false"></button>
+          </div>
+        </div>
+        <div class="icon-row">
+          <button id="captureCancelBtn" class="btn-sm" type="button">Close</button>
+          <button id="captureSaveBtn" class="btn-sm btn-primary" type="button">Save</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="skeleton-grid" aria-hidden="true">
+    <div class="skeleton-card"><div class="skel-line short"></div><div class="skel-line"></div><div class="skel-line med"></div></div>
+    <div class="skeleton-card"><div class="skel-line short"></div><div class="skel-line med"></div><div class="skel-line"></div></div>
+    <div class="skeleton-card"><div class="skel-line short"></div><div class="skel-line"></div><div class="skel-line short"></div></div>
+    <div class="skeleton-card"><div class="skel-line short"></div><div class="skel-line med"></div><div class="skel-line"></div></div>
+  </div>
+
+  <div class="empty-state" id="emptyState">
+    <h2 id="emptyTitle">No notes yet</h2>
+    <p id="emptyDesc">Capture a quick thought or checklist above. Notes sync automatically across your Ackbar hosts.</p>
+    <button class="btn-sm btn-primary" type="button" id="emptyActionBtn">Create first note</button>
+  </div>
+
+  <div class="notes-content" id="notesContent">
+    <div id="pinnedSection">
+      <div class="section-label">Pinned</div>
+      <div class="masonry" id="pinnedGrid"></div>
+    </div>
+    <div id="othersSection">
+      <div class="section-label" id="othersLabel">Others</div>
+      <div class="masonry" id="othersGrid"></div>
+    </div>
+  </div>
+</main>
+
+<dialog class="note-modal" id="editModal" aria-label="Edit note">
+  <div style="display:flex;flex-direction:column;gap:10px;">
+    <input id="modalTitle" class="modal-title" type="text" maxlength="200" placeholder="Title" aria-label="Edit note title">
+    <textarea id="modalBody" class="modal-body" rows="5" aria-label="Edit note body"></textarea>
+    <div id="modalChecklist" style="display:none;flex-direction:column;gap:4px;"></div>
+    <div class="capture-actions">
+      <div class="icon-row">
+        <button id="modalPinBtn" class="icon-btn" type="button" aria-label="Pin or unpin note">📌</button>
+        <button id="modalKindBtn" class="icon-btn" type="button" aria-label="Convert between text and checklist">☑</button>
+        <button id="modalArchiveBtn" class="icon-btn" type="button" aria-label="Archive or unarchive note">Archive</button>
+        <button id="modalDeleteBtn" class="icon-btn" type="button" aria-label="Delete note">Delete</button>
+      </div>
+      <div class="icon-row">
+        <button id="modalCloseBtn" class="btn-sm btn-primary" type="button">Done</button>
+      </div>
+    </div>
+    <div class="swatch-row" id="modalSwatches" role="group" aria-label="Change note color">
+      <button class="swatch" type="button" data-c="" aria-label="Default color"></button>
+      <button class="swatch" type="button" data-c="blue" aria-label="Blue tint"></button>
+      <button class="swatch" type="button" data-c="cyan" aria-label="Cyan tint"></button>
+      <button class="swatch" type="button" data-c="green" aria-label="Green tint"></button>
+      <button class="swatch" type="button" data-c="yellow" aria-label="Yellow tint"></button>
+      <button class="swatch" type="button" data-c="orange" aria-label="Orange tint"></button>
+      <button class="swatch" type="button" data-c="red" aria-label="Red tint"></button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+const seedNotes = [
+  {
+    id: 'n1', title: 'v0.42 Release Checklist', kind: 'checklist', color: 'blue', pinned: true, archived: false,
+    updatedAt: '2m ago',
+    items: [
+      { id: 'i1', text: 'Run ./scripts/verify-t0.sh in worktree', checked: true },
+      { id: 'i2', text: 'Verify macmini + legion LWW sync delta', checked: false },
+      { id: 'i3', text: 'Check Paper Light contrast on note cards', checked: false },
+      { id: 'i4', text: 'Rebuild Android APK for emulator smoke test', checked: false }
+    ]
+  },
+  {
+    id: 'n2', title: 'MacMini SSH tunnel flags', kind: 'text', color: 'yellow', pinned: true, archived: false,
+    updatedAt: '18m ago',
+    body: 'ServerAliveInterval=15\nServerAliveCountMax=3\nExitOnForwardFailure=yes\n\nCheck why idle macOS wake drops port 7777 forward.'
+  },
+  {
+    id: 'n3', title: 'Antigravity ACP rewind thoughts', kind: 'text', color: '', pinned: false, archived: false,
+    updatedAt: '1h ago',
+    body: 'Keep turn_id monotonic across /clear rotations. Next time Claude stalls at N1, verify blocked_control clears cleanly.'
+  },
+  {
+    id: 'n4', title: 'Weekend errands', kind: 'checklist', color: 'green', pinned: false, archived: false,
+    updatedAt: '3h ago',
+    items: [
+      { id: 'e1', text: 'Pick up USB-C hub for MacMini', checked: false },
+      { id: 'e2', text: 'Coffee beans (Ethiopia light roast)', checked: true }
+    ]
+  },
+  {
+    id: 'n5', title: 'Old Tailscale ACL snippet', kind: 'text', color: 'cyan', pinned: false, archived: true,
+    updatedAt: '4d ago',
+    body: 'tag:ackbar-peer -> tcp:7777 allowed across macbook, macmini, legion.'
+  }
+];
+
+let notes = structuredClone(seedNotes);
+let viewArchived = false;
+let searchQuery = '';
+let captureKind = 'text';
+let capturePin = false;
+let captureColor = '';
+let editingId = null;
+
+const mainEl = document.getElementById('mainView');
+const pinnedGrid = document.getElementById('pinnedGrid');
+const othersGrid = document.getElementById('othersGrid');
+const pinnedSection = document.getElementById('pinnedSection');
+const othersLabel = document.getElementById('othersLabel');
+const emptyState = document.getElementById('emptyState');
+const notesContent = document.getElementById('notesContent');
+const editModal = document.getElementById('editModal');
+
+function setState(state) {
+  mainEl.dataset.state = state;
+  document.querySelectorAll('[data-set-state]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setState === state)));
+  document.getElementById('errorBanner').classList.toggle('visible', state === 'error');
+  document.getElementById('offlineBanner').classList.toggle('visible', state === 'offline');
+  document.getElementById('edgeBanner').classList.toggle('visible', state === 'edge');
+  const url = new URL(location.href);
+  url.searchParams.set('state', state);
+  history.replaceState(null, '', url);
+  render();
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelectorAll('[data-set-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setTheme === theme)));
+}
+
+function renderCard(n) {
+  const card = document.createElement('article');
+  card.className = 'note-card';
+  card.dataset.color = n.color || '';
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', `Edit note ${n.title || 'Untitled'}`);
+
+  const head = document.createElement('div');
+  head.className = 'card-head';
+  const title = document.createElement('div');
+  title.className = 'card-title';
+  title.textContent = n.title || 'Untitled note';
+  head.appendChild(title);
+
+  const pinBtn = document.createElement('button');
+  pinBtn.className = 'icon-btn card-actions';
+  pinBtn.type = 'button';
+  pinBtn.textContent = n.pinned ? '📌' : '📍';
+  pinBtn.setAttribute('aria-label', n.pinned ? 'Unpin note' : 'Pin note');
+  pinBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    n.pinned = !n.pinned;
+    render();
+  });
+  head.appendChild(pinBtn);
+  card.appendChild(head);
+
+  if (n.kind === 'checklist') {
+    const ul = document.createElement('ul');
+    ul.className = 'check-list';
+    const activeItems = (n.items || []).filter(i => !i.checked);
+    const doneItems = (n.items || []).filter(i => i.checked);
+    activeItems.slice(0, 6).forEach(item => {
+      const li = document.createElement('li');
+      li.className = 'check-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = false;
+      cb.setAttribute('aria-label', item.text);
+      cb.addEventListener('click', (e) => e.stopPropagation());
+      cb.addEventListener('change', () => { item.checked = true; render(); });
+      const sp = document.createElement('span');
+      sp.textContent = item.text;
+      li.append(cb, sp);
+      ul.appendChild(li);
+    });
+    card.appendChild(ul);
+    if (doneItems.length > 0) {
+      const fold = document.createElement('div');
+      fold.className = 'completed-fold';
+      fold.textContent = `✓ ${doneItems.length} completed item${doneItems.length > 1 ? 's' : ''}`;
+      card.appendChild(fold);
+    }
+  } else {
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    body.textContent = n.body || '';
+    card.appendChild(body);
+  }
+
+  const foot = document.createElement('div');
+  foot.className = 'card-foot';
+  const ts = document.createElement('span');
+  ts.textContent = n.updatedAt;
+  const badge = document.createElement('span');
+  badge.textContent = n.kind === 'checklist' ? 'Checklist' : 'Text';
+  foot.append(ts, badge);
+  card.appendChild(foot);
+
+  card.addEventListener('click', () => openModal(n.id));
+  card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openModal(n.id); } });
+  return card;
+}
+
+function render() {
+  const state = mainEl.dataset.state;
+  const activeNotes = notes.filter(n => !n.archived);
+  const archivedNotes = notes.filter(n => n.archived);
+  document.getElementById('activeCount').textContent = String(activeNotes.length);
+  document.getElementById('archivedCount').textContent = String(archivedNotes.length);
+
+  let list = (viewArchived ? archivedNotes : activeNotes).slice();
+  if (state === 'edge') {
+    list = [{
+      id: 'edge1',
+      title: 'Edge case: 200-char boundary title verifying multi-line wrap without horizontal overflow across desktop and 375px mobile viewports while preserving WCAG AA contrast',
+      kind: 'checklist', color: 'orange', pinned: true, archived: false, updatedAt: 'LWW 2026-12-05T01:12:44Z',
+      items: Array.from({ length: 18 }, (_, i) => ({
+        id: 'ei' + i,
+        text: `Checklist verification item ${i + 1} for peer sync merge`,
+        checked: i >= 5
+      }))
+    }, ...list];
+  }
+
+  const q = searchQuery.trim().toLowerCase();
+  if (q) {
+    list = list.filter(n =>
+      (n.title || '').toLowerCase().includes(q) ||
+      (n.body || '').toLowerCase().includes(q) ||
+      (n.items || []).some(i => i.text.toLowerCase().includes(q))
+    );
+  }
+
+  if (state !== 'loading' && state !== 'empty') {
+    const isEmpty = list.length === 0;
+    emptyState.style.display = isEmpty ? 'block' : 'none';
+    notesContent.style.display = isEmpty ? 'none' : 'block';
+    if (isEmpty) {
+      document.getElementById('emptyTitle').textContent = q ? `No notes match "${searchQuery}"` : (viewArchived ? 'No archived notes' : 'No notes yet');
+      document.getElementById('emptyActionBtn').textContent = q ? 'Clear search' : (viewArchived ? 'Back to Active' : 'Create first note');
+    }
+  } else {
+    emptyState.style.display = '';
+    notesContent.style.display = '';
+  }
+
+  const pinned = list.filter(n => n.pinned);
+  const others = list.filter(n => !n.pinned);
+  pinnedGrid.replaceChildren(...pinned.map(renderCard));
+  othersGrid.replaceChildren(...others.map(renderCard));
+  pinnedSection.style.display = pinned.length ? 'block' : 'none';
+  othersLabel.style.display = pinned.length && others.length ? 'block' : 'none';
+}
+
+function openModal(id) {
+  const n = notes.find(x => x.id === id);
+  if (!n) return;
+  editingId = id;
+  editModal.dataset.color = n.color || '';
+  document.getElementById('modalTitle').value = n.title || '';
+  document.getElementById('modalBody').value = n.body || '';
+  document.getElementById('modalBody').style.display = n.kind === 'text' ? 'block' : 'none';
+  const cl = document.getElementById('modalChecklist');
+  cl.style.display = n.kind === 'checklist' ? 'flex' : 'none';
+  if (n.kind === 'checklist') {
+    cl.replaceChildren(...(n.items || []).map(item => {
+      const row = document.createElement('div');
+      row.className = 'modal-check-row';
+      const handle = document.createElement('span');
+      handle.className = 'drag-handle';
+      handle.textContent = '⋮⋮';
+      handle.title = 'Drag to reorder';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = item.checked;
+      cb.addEventListener('change', () => { item.checked = cb.checked; });
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = item.text;
+      inp.addEventListener('input', () => { item.text = inp.value; });
+      row.append(handle, cb, inp);
+      return row;
+    }));
+  }
+  document.getElementById('modalArchiveBtn').textContent = n.archived ? 'Unarchive' : 'Archive';
+  editModal.showModal();
+}
+
+document.getElementById('modalCloseBtn').addEventListener('click', () => {
+  const n = notes.find(x => x.id === editingId);
+  if (n) {
+    n.title = document.getElementById('modalTitle').value.trim();
+    if (n.kind === 'text') n.body = document.getElementById('modalBody').value;
+    n.updatedAt = 'just now';
+  }
+  editModal.close();
+  render();
+});
+document.getElementById('modalPinBtn').addEventListener('click', () => {
+  const n = notes.find(x => x.id === editingId);
+  if (n) { n.pinned = !n.pinned; render(); }
+});
+document.getElementById('modalKindBtn').addEventListener('click', () => {
+  const n = notes.find(x => x.id === editingId);
+  if (!n) return;
+  if (n.kind === 'checklist') {
+    n.body = (n.items || []).map(i => i.text).join('\n');
+    n.kind = 'text';
+  } else {
+    n.items = (document.getElementById('modalBody').value || '').split('\n').map(s => s.trim()).filter(Boolean).map((text, idx) => ({ id: 'mc' + idx, text, checked: false }));
+    n.kind = 'checklist';
+  }
+  openModal(n.id);
+  render();
+});
+document.getElementById('modalArchiveBtn').addEventListener('click', () => {
+  const n = notes.find(x => x.id === editingId);
+  if (n) { n.archived = !n.archived; editModal.close(); render(); }
+});
+document.getElementById('modalDeleteBtn').addEventListener('click', () => {
+  notes = notes.filter(x => x.id !== editingId);
+  editModal.close();
+  render();
+});
+document.querySelectorAll('#modalSwatches .swatch').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const n = notes.find(x => x.id === editingId);
+    if (n) { n.color = btn.dataset.c; editModal.dataset.color = n.color; render(); }
+  });
+});
+
+// Capture bar interactions
+const captureBox = document.getElementById('captureBox');
+document.getElementById('captureExpandBtn').addEventListener('click', () => {
+  captureBox.classList.add('expanded');
+  document.getElementById('captureTitle').focus();
+});
+document.getElementById('captureNewListBtn').addEventListener('click', () => {
+  captureKind = 'checklist';
+  captureBox.classList.add('expanded');
+  document.getElementById('captureToggleKind').setAttribute('aria-pressed', 'true');
+  document.getElementById('captureBody').placeholder = 'Enter one checklist item per line...';
+  document.getElementById('captureBody').focus();
+});
+document.getElementById('captureToggleKind').addEventListener('click', (e) => {
+  captureKind = captureKind === 'text' ? 'checklist' : 'text';
+  e.currentTarget.setAttribute('aria-pressed', String(captureKind === 'checklist'));
+  document.getElementById('captureBody').placeholder = captureKind === 'checklist' ? 'Enter one checklist item per line...' : 'Take a note...';
+});
+document.getElementById('captureTogglePin').addEventListener('click', (e) => {
+  capturePin = !capturePin;
+  e.currentTarget.setAttribute('aria-pressed', String(capturePin));
+});
+document.querySelectorAll('#captureSwatches .swatch').forEach(btn => {
+  btn.addEventListener('click', () => {
+    captureColor = btn.dataset.c;
+    captureBox.dataset.color = captureColor;
+    document.querySelectorAll('#captureSwatches .swatch').forEach(s => s.setAttribute('aria-pressed', String(s === btn)));
+  });
+});
+document.getElementById('captureCancelBtn').addEventListener('click', () => captureBox.classList.remove('expanded'));
+document.getElementById('captureSaveBtn').addEventListener('click', () => {
+  const title = document.getElementById('captureTitle').value.trim();
+  const raw = document.getElementById('captureBody').value;
+  if (!title && !raw.trim()) { captureBox.classList.remove('expanded'); return; }
+  const note = {
+    id: 'n' + Date.now(), title, kind: captureKind, color: captureColor,
+    pinned: capturePin, archived: false, updatedAt: 'just now'
+  };
+  if (captureKind === 'checklist') {
+    note.items = raw.split('\n').map(s => s.trim()).filter(Boolean).map((text, idx) => ({ id: 'ci' + idx, text, checked: false }));
+  } else {
+    note.body = raw;
+  }
+  notes.unshift(note);
+  document.getElementById('captureTitle').value = '';
+  document.getElementById('captureBody').value = '';
+  capturePin = false; captureColor = ''; captureKind = 'text';
+  captureBox.dataset.color = '';
+  captureBox.classList.remove('expanded');
+  render();
+});
+
+// Search & Archive toggle
+const searchInput = document.getElementById('searchInput');
+const searchClear = document.getElementById('searchClear');
+searchInput.addEventListener('input', () => {
+  searchQuery = searchInput.value;
+  searchClear.classList.toggle('visible', searchQuery.length > 0);
+  render();
+});
+searchClear.addEventListener('click', () => { searchInput.value = ''; searchQuery = ''; searchClear.classList.remove('visible'); render(); });
+document.getElementById('btnActive').addEventListener('click', () => {
+  viewArchived = false;
+  document.getElementById('btnActive').setAttribute('aria-pressed', 'true');
+  document.getElementById('btnArchived').setAttribute('aria-pressed', 'false');
+  render();
+});
+document.getElementById('btnArchived').addEventListener('click', () => {
+  viewArchived = true;
+  document.getElementById('btnActive').setAttribute('aria-pressed', 'false');
+  document.getElementById('btnArchived').setAttribute('aria-pressed', 'true');
+  render();
+});
+document.getElementById('emptyActionBtn').addEventListener('click', () => {
+  if (searchQuery) { searchInput.value = ''; searchQuery = ''; searchClear.classList.remove('visible'); render(); return; }
+  if (viewArchived) { document.getElementById('btnActive').click(); return; }
+  setState('default');
+  document.getElementById('captureExpandBtn').click();
+});
+document.getElementById('retryErrorBtn').addEventListener('click', () => setState('default'));
+document.getElementById('retryOfflineBtn').addEventListener('click', () => setState('default'));
+
+document.querySelectorAll('[data-set-state]').forEach(b => b.addEventListener('click', () => setState(b.dataset.setState)));
+document.querySelectorAll('[data-set-theme]').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.setTheme)));
+
+const initState = new URLSearchParams(location.search).get('state');
+setState(['default','empty','loading','error','offline','edge'].includes(initState) ? initState : 'default');
+</script>
+</body>
+</html>
