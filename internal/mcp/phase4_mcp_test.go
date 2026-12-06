@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPhase4_SupervisorSessionTools(t *testing.T) {
@@ -47,6 +48,11 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 	}
 	if _, ok := toolsByName["spawn_session"].InputSchema.Properties["is_supervisor"]; !ok {
 		t.Errorf("expected is_supervisor property on spawn_session")
+	}
+	for _, prop := range []string{"workspace_id", "project_id", "subproject_id"} {
+		if _, ok := toolsByName["spawn_session"].InputSchema.Properties[prop]; !ok {
+			t.Errorf("expected %s property on spawn_session", prop)
+		}
 	}
 	if _, ok := toolsByName["control_session"].InputSchema.Properties["action"]; !ok {
 		t.Errorf("expected action property on control_session")
@@ -306,6 +312,56 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		}
 		if lastSpawnPayload["host"] != "macmini" || lastSpawnPayload["engine_type"] != "headless" {
 			t.Errorf("unexpected spawn payload: %+v", lastSpawnPayload)
+		}
+	})
+
+	t.Run("spawn_session forwards hierarchy IDs", func(t *testing.T) {
+		lastSpawnPayload = nil
+		res, err := ExecuteTool(ctx, client, "spawn_session", map[string]any{
+			"workspace_id":  "ws_123",
+			"project_id":    "prj_456",
+			"subproject_id": "sub_789",
+			"prompt":        "Work on subproject",
+			"headless":      true,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload == nil {
+			t.Fatalf("expected spawn payload to be sent")
+		}
+		if lastSpawnPayload["workspace_id"] != "ws_123" || lastSpawnPayload["project_id"] != "prj_456" || lastSpawnPayload["subproject_id"] != "sub_789" {
+			t.Errorf("expected hierarchy IDs forwarded, got: %+v", lastSpawnPayload)
+		}
+		if lastSpawnPayload["host"] != "auto" {
+			t.Errorf("expected default host 'auto' when hierarchy IDs provided, got: %v", lastSpawnPayload["host"])
+		}
+	})
+
+	t.Run("spawn_session overrides short HTTPClient timeout", func(t *testing.T) {
+		slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(120 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "claude-code:local:slow-clone",
+				"status": "spawning",
+			})
+		}))
+		defer slowSrv.Close()
+
+		slowClient := &DaemonClient{
+			BaseURL:    slowSrv.URL,
+			HTTPClient: &http.Client{Timeout: 40 * time.Millisecond},
+		}
+		if err := slowClient.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", map[string]any{}, nil); err == nil {
+			t.Fatalf("expected standard doRequest to time out at 40ms")
+		}
+		res, err := ExecuteTool(ctx, slowClient, "spawn_session", map[string]any{
+			"project_id": "prj_slow",
+			"headless":   true,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("expected executeSpawnSession to override short client timeout, got err=%v res=%+v", err, res)
 		}
 	})
 
