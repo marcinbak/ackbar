@@ -663,6 +663,15 @@ func (s *Server) reconcileAntigravityTmuxSession(ctx context.Context, state *Sca
 			if existingOld.NodePath != "" && (existingReal.NodePath == "" || existingReal.Cwd == existingOld.Cwd) {
 				existingReal.NodePath = existingOld.NodePath
 			}
+			if existingOld.WorkspaceID != "" && (existingReal.WorkspaceID == "" || existingReal.Cwd == existingOld.Cwd) {
+				existingReal.WorkspaceID = existingOld.WorkspaceID
+			}
+			if existingOld.ProjectID != "" && (existingReal.ProjectID == "" || existingReal.Cwd == existingOld.Cwd) {
+				existingReal.ProjectID = existingOld.ProjectID
+			}
+			if existingOld.SubprojectID != "" && (existingReal.SubprojectID == "" || existingReal.Cwd == existingOld.Cwd) {
+				existingReal.SubprojectID = existingOld.SubprojectID
+			}
 			if existingReal.CustomTitle == "" && existingOld.CustomTitle != "" {
 				existingReal.CustomTitle = existingOld.CustomTitle
 				existingReal.Name = existingOld.Name

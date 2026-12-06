@@ -12,11 +12,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+func enableLocalGitCloneForTest(t *testing.T) {
+	t.Helper()
+	prev := allowLocalGitCloneForTest
+	allowLocalGitCloneForTest = true
+	t.Cleanup(func() {
+		allowLocalGitCloneForTest = prev
+	})
+}
 
 func createBareGitRepoFixture(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -101,6 +111,14 @@ func TestSubpath_Migration_CRUD_Validation_And_LWWSync(t *testing.T) {
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		return rr
+	}
+
+	// Reject "." name
+	if err := ValidateHierarchyName("."); !errors.Is(err, ErrHierarchyInvalid) {
+		t.Fatalf("expected ErrHierarchyInvalid for name '.', got %v", err)
+	}
+	if resp := doJSON(http.MethodPost, "/v1/workspaces", map[string]any{"name": "."}); resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for workspace name '.', got %d", resp.Code)
 	}
 
 	ws := &Workspace{Name: "Modemobile"}
@@ -219,10 +237,43 @@ func TestWorkspacesRoot_Default_Override_And_Validation(t *testing.T) {
 		t.Fatalf("tilde workspaces_root = %q", gotTilde)
 	}
 
-	for _, bad := range []string{"/", "///", "relative/dir", "/tmp/bad\x00path", "/tmp/bad\npath"} {
+	for _, bad := range []string{
+		"/",
+		"///",
+		home,
+		"~",
+		"/tmp",
+		"/private/tmp",
+		"/var/tmp",
+		"/private/var/tmp",
+		"~/.ssh",
+		"~/.ssh/keys",
+		"~/.claude",
+		"~/.gemini",
+		"~/.gnupg",
+		"~/.aws",
+		"relative/dir",
+		"/tmp/bad\x00path",
+		"/tmp/bad\npath",
+	} {
 		if _, err := resolveWorkspacesRoot(bad); err == nil {
 			t.Errorf("expected resolveWorkspacesRoot(%q) to fail", bad)
 		}
+	}
+
+	// Symlink to ~/.ssh must also be rejected
+	sshDir := filepath.Join(home, ".ssh")
+	_ = os.MkdirAll(sshDir, 0700)
+	sshLink := filepath.Join(home, "ws-link")
+	if err := os.Symlink(sshDir, sshLink); err == nil {
+		if _, err := resolveWorkspacesRoot(sshLink); err == nil {
+			t.Errorf("expected resolveWorkspacesRoot to reject symlink targeting ~/.ssh")
+		}
+	}
+
+	// Empty home directory must fail closed (no /tmp fallback)
+	if _, err := resolveWorkspacesRootWithHome("~/Ackbar/workspaces", ""); err == nil {
+		t.Errorf("expected resolveWorkspacesRootWithHome with empty home to fail closed")
 	}
 
 	db, err := InitDB(filepath.Join(t.TempDir(), "settings.db"))
@@ -232,6 +283,15 @@ func TestWorkspacesRoot_Default_Override_And_Validation(t *testing.T) {
 	defer db.Close()
 	srv := NewServer(db)
 	srv.homeDir = home
+
+	// Fail closed in validateWorkspacesRootSetting when HOME is unset and srv.homeDir is empty
+	t.Run("empty_home_fails_closed", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		noHomeSrv := &Server{db: db}
+		if _, err := noHomeSrv.validateWorkspacesRootSetting(filepath.Join(home, "safe-dir")); err == nil {
+			t.Fatalf("expected validateWorkspacesRootSetting to fail closed when effectiveHomeDir is empty")
+		}
+	})
 
 	// GET settings includes default workspaces_root
 	recGet := httptest.NewRecorder()
@@ -246,7 +306,7 @@ func TestWorkspacesRoot_Default_Override_And_Validation(t *testing.T) {
 	}
 
 	// Reject invalid workspaces_root updates
-	for _, bad := range []string{"", "   ", "/", "///", "/bad\x00dir", "bad\ndir", "relative/ws"} {
+	for _, bad := range []string{"", "   ", "/", "///", home, "~", "/tmp", "/private/tmp", "/var/tmp", "~/.ssh", "~/.claude", "/bad\x00dir", "bad\ndir", "relative/ws"} {
 		body, _ := json.Marshal(map[string]string{"workspaces_root": bad})
 		rec := httptest.NewRecorder()
 		srv.handleSettings(rec, httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(body)))
@@ -350,6 +410,42 @@ func TestBackfillHierarchyGitURLs_NodeHostPathsAndLocalGitRepo(t *testing.T) {
 		t.Fatalf("CreateSubproject subMono: %v", err)
 	}
 
+	// 6. Monorepo subdirectory subproject without subpath must NOT promote parent remote into git_url,
+	// and must compute relative subpath when parent shares the git top-level; embedded HTTP credentials must be stripped.
+	monoLocalRepo := filepath.Join(t.TempDir(), "mono-repo")
+	monoBillingDir := filepath.Join(monoLocalRepo, "services", "billing")
+	monoWorkerDir := filepath.Join(monoLocalRepo, "services", "worker")
+	_ = os.MkdirAll(monoBillingDir, 0755)
+	_ = os.MkdirAll(monoWorkerDir, 0755)
+	_ = exec.Command("git", "-C", monoLocalRepo, "init", "-b", "main").Run()
+	_ = exec.Command("git", "-C", monoLocalRepo, "remote", "add", "origin", "https://x-access-token:ghs_secret_token@github.com/org/monorepo.git").Run()
+
+	pMono := &Project{WorkspaceID: ws.ID, Name: "mono-project", ProjectDir: monoLocalRepo}
+	if err := db.CreateProject(pMono); err != nil {
+		t.Fatalf("CreateProject pMono: %v", err)
+	}
+	subMonoBilling := &Subproject{ProjectID: pMono.ID, Name: "billing", ProjectDir: monoBillingDir}
+	if err := db.CreateSubproject(subMonoBilling); err != nil {
+		t.Fatalf("CreateSubproject subMonoBilling: %v", err)
+	}
+	subOrphanDir := &Subproject{ProjectID: pParent.ID, Name: "orphan-subdir", ProjectDir: monoWorkerDir}
+	if err := db.CreateSubproject(subOrphanDir); err != nil {
+		t.Fatalf("CreateSubproject subOrphanDir: %v", err)
+	}
+
+	// 7. Embedded HTTP credentials in node_host_paths.git_remote must be stripped on backfill
+	pCredNHP := &Project{WorkspaceID: ws.ID, Name: "cred-nhp"}
+	if err := db.CreateProject(pCredNHP); err != nil {
+		t.Fatalf("CreateProject pCredNHP: %v", err)
+	}
+	if err := db.SaveNodeHostPath(&NodeHostPath{
+		NodePath:  "Personal/cred-nhp",
+		Host:      "macbook",
+		GitRemote: "https://alice:topsecret@github.com/org/cred-nhp.git",
+	}); err != nil {
+		t.Fatalf("SaveNodeHostPath pCredNHP: %v", err)
+	}
+
 	_ = db.SetSetting("host_name", "macbook")
 
 	// Startup via NewServerWithPlugins invokes BackfillHierarchyGitURLs automatically
@@ -386,6 +482,22 @@ func TestBackfillHierarchyGitURLs_NodeHostPathsAndLocalGitRepo(t *testing.T) {
 	if gotSubMono.GitURL != "" {
 		t.Errorf("monorepo subproject should not backfill git_url, got %q", gotSubMono.GitURL)
 	}
+	gotMonoProj, _ := db.GetProject(pMono.ID)
+	if gotMonoProj.GitURL != "https://github.com/org/monorepo.git" {
+		t.Errorf("pMono.GitURL = %q, want credential-stripped https://github.com/org/monorepo.git", gotMonoProj.GitURL)
+	}
+	gotBilling, _ := db.GetSubproject(subMonoBilling.ID)
+	if gotBilling.GitURL != "" || gotBilling.Subpath != "services/billing" {
+		t.Errorf("subMonoBilling got git_url=%q subpath=%q, want '' and 'services/billing'", gotBilling.GitURL, gotBilling.Subpath)
+	}
+	gotOrphanSub, _ := db.GetSubproject(subOrphanDir.ID)
+	if gotOrphanSub.GitURL != "" {
+		t.Errorf("subOrphanDir should not inherit repo remote into git_url, got %q", gotOrphanSub.GitURL)
+	}
+	gotCredNHP, _ := db.GetProject(pCredNHP.ID)
+	if gotCredNHP.GitURL != "https://github.com/org/cred-nhp.git" {
+		t.Errorf("pCredNHP.GitURL = %q, want credential-stripped https://github.com/org/cred-nhp.git", gotCredNHP.GitURL)
+	}
 
 	// Second backfill call must be idempotent (0 updates)
 	secondCount, err := db.BackfillHierarchyGitURLs("macbook")
@@ -395,6 +507,17 @@ func TestBackfillHierarchyGitURLs_NodeHostPathsAndLocalGitRepo(t *testing.T) {
 }
 
 func TestEnsureManagedDir_Validation_Clone_Reuse_And_FailureCleanup(t *testing.T) {
+	for _, good := range []string{
+		"https://github.com/org/repo.git",
+		"ssh://git@github.com/org/repo.git",
+		"git@github.com:org/repo.git",
+		"deploy_user@git.internal-host.io:team/app.git",
+	} {
+		if err := validateGitCloneURL(good); err != nil {
+			t.Errorf("expected valid git URL %q, got %v", good, err)
+		}
+	}
+
 	for _, bad := range []string{
 		"",
 		"   ",
@@ -404,15 +527,45 @@ func TestEnsureManagedDir_Validation_Clone_Reuse_And_FailureCleanup(t *testing.T
 		"https://example.com/repo\n",
 		"https://example.com/\x00repo",
 		"ext::sh -c id",
+		"fd::17/foo",
+		"file:///etc/passwd",
+		"http://github.com/org/repo.git",
+		"git://github.com/org/repo.git",
+		"/tmp/local/repo.git",
+		"git@-oProxyCommand=evil:repo",
 	} {
 		if err := validateGitCloneURL(bad); !errors.Is(err, ErrInvalidGitURL) {
 			t.Errorf("expected ErrInvalidGitURL for %q, got %v", bad, err)
 		}
 	}
 
-	bareRepo := createBareGitRepoFixture(t, map[string]string{"README.md": "hello\n"})
+	// Sanitize credentials in git clone stderr/stdout
+	sanitized := sanitizeGitErrorOutput(
+		"fatal: repository 'https://ghp_tok123@github.com/org/r.git' and ssh://user:pw123@git.example.com/r.git failed",
+		"https://ghp_tok123@github.com/org/r.git",
+	)
+	if strings.Contains(sanitized, "ghp_tok123") || strings.Contains(sanitized, "pw123") {
+		t.Fatalf("credentials leaked in sanitized git error: %q", sanitized)
+	}
+	if !strings.Contains(sanitized, "https://***@github.com") || !strings.Contains(sanitized, "ssh://***@git.example.com") {
+		t.Fatalf("expected redacted credentials in output, got: %q", sanitized)
+	}
+
 	base := t.TempDir()
 	ctx := context.Background()
+
+	// Real git clone failure must redact embedded credentials in returned error
+	credFailTarget := filepath.Join(base, "cred-fail")
+	credErr := ensureManagedDir(ctx, credFailTarget, "https://user:supersecretpass@127.0.0.1:1/org/repo.git")
+	if credErr == nil {
+		t.Fatalf("expected error cloning unreachable loopback URL")
+	}
+	if strings.Contains(credErr.Error(), "supersecretpass") {
+		t.Fatalf("clone error leaked credentials: %v", credErr)
+	}
+
+	enableLocalGitCloneForTest(t)
+	bareRepo := createBareGitRepoFixture(t, map[string]string{"README.md": "hello\n"})
 
 	// 1. Fresh clone succeeds
 	clonedDir := filepath.Join(base, "cloned")
@@ -460,21 +613,38 @@ func TestHandleSpawn_ManagedWorkspaces(t *testing.T) {
 		t.Fatalf("SetSetting workspaces_root: %v", err)
 	}
 
+	ws := &Workspace{Name: "Modemobile"}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	// Verify API rejects unsafe git_url schemes at project creation time (allowLocalGitCloneForTest == false)
+	mux := srv.Mux()
+	for _, unsafeURL := range []string{"file:///tmp/repo.git", "http://github.com/org/repo.git", "ext::sh -c id", "--upload-pack=evil"} {
+		body, _ := json.Marshal(map[string]any{"name": "unsafe", "git_url": unsafeURL})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/workspaces/"+ws.ID+"/projects", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 rejecting unsafe git_url %q at project creation, got %d (%s)", unsafeURL, rec.Code, rec.Body.String())
+		}
+	}
+
+	enableLocalGitCloneForTest(t)
+
 	projRepo := createBareGitRepoFixture(t, map[string]string{
 		"README.md": "project root\n",
 	})
 	subRepo := createBareGitRepoFixture(t, map[string]string{
-		"go.mod": "module sub\n",
+		"go.mod":               "module sub\n",
+		"services/api/main.go": "package main\n",
 	})
 	monoRepo := createBareGitRepoFixture(t, map[string]string{
 		"apps/ios/Podfile": "platform :ios\n",
 		"apps/web/pkg.txt": "web\n",
 	})
 
-	ws := &Workspace{Name: "Modemobile"}
-	if err := db.CreateWorkspace(ws); err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
-	}
 	projGit := &Project{WorkspaceID: ws.ID, Name: "ackbar", GitURL: projRepo}
 	if err := db.CreateProject(projGit); err != nil {
 		t.Fatalf("CreateProject projGit: %v", err)
@@ -491,13 +661,22 @@ func TestHandleSpawn_ManagedWorkspaces(t *testing.T) {
 	if err := db.CreateSubproject(subIndep); err != nil {
 		t.Fatalf("CreateSubproject subIndep: %v", err)
 	}
+	subIndepSubpath := &Subproject{ProjectID: projGit.ID, Name: "worker-api", GitURL: subRepo, Subpath: "services/api"}
+	if err := db.CreateSubproject(subIndepSubpath); err != nil {
+		t.Fatalf("CreateSubproject subIndepSubpath: %v", err)
+	}
 	subMono := &Subproject{ProjectID: projMono.ID, Name: "ios", Subpath: "apps/ios"}
 	if err := db.CreateSubproject(subMono); err != nil {
 		t.Fatalf("CreateSubproject subMono: %v", err)
 	}
-	projBadURL := &Project{WorkspaceID: ws.ID, Name: "malicious", GitURL: "--upload-pack=touch /tmp/bad"}
-	if err := db.CreateProject(projBadURL); err != nil {
-		t.Fatalf("CreateProject projBadURL: %v", err)
+	// Seed a dirty/malicious git_url directly in SQLite to verify spawn-time defense in depth
+	badProjID := "prj_bad_giturl"
+	now := time.Now().UTC()
+	if _, err := db.db.Exec(`
+		INSERT INTO projects (id, workspace_id, name, project_dir, git_url, created_at, updated_at, deleted_at)
+		VALUES (?, ?, 'malicious', '', '--upload-pack=touch /tmp/bad', ?, ?, NULL);
+	`, badProjID, ws.ID, now, now); err != nil {
+		t.Fatalf("seed malicious project row: %v", err)
 	}
 
 	spawn := func(payload map[string]any) (*httptest.ResponseRecorder, *Session) {
@@ -618,13 +797,53 @@ func TestHandleSpawn_ManagedWorkspaces(t *testing.T) {
 	}
 
 	// 6. Malicious git_url rejected with 400 and no directory created
-	rec, _ = spawn(map[string]any{"project_id": projBadURL.ID})
+	rec, _ = spawn(map[string]any{"project_id": badProjID})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for malicious git_url, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(wsRoot, "Modemobile", "malicious")); !os.IsNotExist(err) {
 		t.Fatalf("malicious git_url should not create directory")
 	}
+
+	// 6b. Independent subproject with both git_url and subpath clones into <sub> and resolves subpath inside it
+	rec, sess = spawn(map[string]any{"subproject_id": subIndepSubpath.ID})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("independent subproject+subpath spawn failed: %d %s", rec.Code, rec.Body.String())
+	}
+	wantIndepSubpathDir := filepath.Join(wsRoot, "Modemobile", "ackbar", "worker-api", "services", "api")
+	if sess.Cwd != wantIndepSubpathDir {
+		t.Fatalf("independent subproject+subpath Cwd = %q, want %q", sess.Cwd, wantIndepSubpathDir)
+	}
+	if _, err := os.Stat(filepath.Join(wantIndepSubpathDir, "main.go")); err != nil {
+		t.Fatalf("expected main.go inside %s: %v", wantIndepSubpathDir, err)
+	}
+
+	// 6c. Symlink escape on project directory under workspaces_root must be rejected
+	projSymlink := &Project{WorkspaceID: ws.ID, Name: "symlink-proj"}
+	if err := db.CreateProject(projSymlink); err != nil {
+		t.Fatalf("CreateProject projSymlink: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(wsRoot, "Modemobile", "symlink-proj")); err != nil {
+		t.Fatalf("create project symlink: %v", err)
+	}
+	rec, _ = spawn(map[string]any{"project_id": projSymlink.ID})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for symlink escape on project dir, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 6d. Concurrent monorepo subpath spawns serialize cleanly under repoDir lock
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, s := spawn(map[string]any{"subproject_id": subMono.ID})
+			if r.Code != http.StatusOK || s == nil || s.Cwd != wantMonoSub {
+				t.Errorf("concurrent monorepo spawn failed: code=%d sess=%+v", r.Code, s)
+			}
+		}()
+	}
+	wg.Wait()
 
 	// 7. Missing hierarchy ID rejected with 404
 	rec, _ = spawn(map[string]any{"project_id": "prj_missing123"})
@@ -637,5 +856,140 @@ func TestHandleSpawn_ManagedWorkspaces(t *testing.T) {
 	rec, sess = spawn(map[string]any{"project_id": projGit.ID, "cwd": explicitDir})
 	if rec.Code != http.StatusOK || sess == nil || sess.Cwd != explicitDir {
 		t.Fatalf("explicit cwd override failed: code=%d sess=%+v body=%s", rec.Code, sess, rec.Body.String())
+	}
+}
+
+func TestHierarchyIDs_PreservedAcrossAdoptionRotationAndReconciliation(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "hierarchy_preserve.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	srv.SetHostIdentity("local", "Local")
+	cwd := t.TempDir()
+	t0 := time.Now().UTC().Add(-time.Minute)
+
+	// 1. EngineTmux spawning session adoption via resolveOrAdoptHookSession
+	spawning := &Session{
+		ID:           "claude-code:local:temp-uuid-1",
+		Agent:        "claude-code",
+		Host:         "local",
+		NativeID:     "temp-uuid-1",
+		Managed:      true,
+		EngineType:   EngineTmux,
+		State:        StateUnknown,
+		TmuxName:     "ackbar-claude-code-temp-uuid-1",
+		Cwd:          cwd,
+		NodePath:     "Modemobile/ackbar/ios",
+		WorkspaceID:  "ws_adopt",
+		ProjectID:    "prj_adopt",
+		SubprojectID: "sub_adopt",
+		StartedAt:    t0,
+		LastEventAt:  t0,
+	}
+	if err := db.SaveSession(spawning); err != nil {
+		t.Fatalf("SaveSession spawning: %v", err)
+	}
+
+	adopted, ok := srv.resolveOrAdoptHookSession(&Event{
+		Agent:    "claude-code",
+		NativeID: "real-native-1",
+		Cwd:      cwd,
+	}, "local", "claude-code:local:real-native-1", "")
+	if !ok || adopted == nil {
+		t.Fatalf("expected spawning tmux session adoption to succeed")
+	}
+	if adopted.WorkspaceID != "ws_adopt" || adopted.ProjectID != "prj_adopt" || adopted.SubprojectID != "sub_adopt" {
+		t.Fatalf("adopted tmux session dropped hierarchy IDs: ws=%q prj=%q sub=%q", adopted.WorkspaceID, adopted.ProjectID, adopted.SubprojectID)
+	}
+
+	// 2. EngineTmux /clear rotation via resolveOrAdoptHookSession
+	adopted.State = StateWorking
+	if err := db.SaveSession(adopted); err != nil {
+		t.Fatalf("SaveSession adopted: %v", err)
+	}
+	rotated, ok := srv.resolveOrAdoptHookSession(&Event{
+		Agent:    "claude-code",
+		NativeID: "real-native-2",
+		Cwd:      cwd,
+	}, "local", "claude-code:local:real-native-2", "")
+	if !ok || rotated == nil {
+		t.Fatalf("expected tmux /clear rotation to succeed")
+	}
+	if rotated.WorkspaceID != "ws_adopt" || rotated.ProjectID != "prj_adopt" || rotated.SubprojectID != "sub_adopt" {
+		t.Fatalf("tmux /clear rotation dropped hierarchy IDs: ws=%q prj=%q sub=%q", rotated.WorkspaceID, rotated.ProjectID, rotated.SubprojectID)
+	}
+
+	// 3. Headless conversation rotation preserves hierarchy IDs
+	headlessSess := &Session{
+		ID:           "claude-code:local:headless-1",
+		Agent:        "claude-code",
+		Host:         "local",
+		NativeID:     "headless-1",
+		Managed:      true,
+		EngineType:   EngineHeadless,
+		State:        StateIdle,
+		Cwd:          cwd,
+		NodePath:     "Modemobile/ackbar/ios",
+		WorkspaceID:  "ws_hl",
+		ProjectID:    "prj_hl",
+		SubprojectID: "sub_hl",
+		StartedAt:    t0,
+		LastEventAt:  t0,
+	}
+	if err := db.SaveSession(headlessSess); err != nil {
+		t.Fatalf("SaveSession headless: %v", err)
+	}
+	newHeadless, err := srv.rotateHeadlessConversation(context.Background(), headlessSess, "Cleared (context reset)", "", true)
+	if err != nil || newHeadless == nil {
+		t.Fatalf("rotateHeadlessConversation failed: %v", err)
+	}
+	if newHeadless.WorkspaceID != "ws_hl" || newHeadless.ProjectID != "prj_hl" || newHeadless.SubprojectID != "sub_hl" {
+		t.Fatalf("rotateHeadlessConversation dropped hierarchy IDs: ws=%q prj=%q sub=%q", newHeadless.WorkspaceID, newHeadless.ProjectID, newHeadless.SubprojectID)
+	}
+
+	// 4. reconcileAntigravityTmuxSession merges hierarchy IDs onto existingReal
+	oldID := "antigravity:local:temp-agy-1"
+	realID := "antigravity:local:real-agy-1"
+	oldAgy := &Session{
+		ID:           oldID,
+		Agent:        "antigravity",
+		Host:         "local",
+		NativeID:     "temp-agy-1",
+		Cwd:          cwd,
+		NodePath:     "Modemobile/ackbar/ios",
+		WorkspaceID:  "ws_agy",
+		ProjectID:    "prj_agy",
+		SubprojectID: "sub_agy",
+		Managed:      true,
+		TmuxName:     "ackbar-antigravity-temp-agy-1",
+		StartedAt:    t0,
+		LastEventAt:  t0,
+	}
+	realAgy := &Session{
+		ID:          realID,
+		Agent:       "antigravity",
+		Host:        "local",
+		NativeID:    "real-agy-1",
+		Cwd:         cwd,
+		Managed:     false,
+		StartedAt:   t0,
+		LastEventAt: t0,
+	}
+	_ = db.SaveSession(oldAgy)
+	_ = db.SaveSession(realAgy)
+
+	state := &ScanState{
+		hostName:        "local",
+		knownIDs:        map[string]*Session{oldID: oldAgy, realID: realAgy},
+		knownByNativeID: map[string]*Session{"temp-agy-1": oldAgy, "real-agy-1": realAgy},
+		knownByTmux:     map[string]*Session{},
+	}
+	srv.reconcileAntigravityTmuxSession(context.Background(), state, "antigravity", oldAgy.TmuxName, "temp-agy-1", "real-agy-1", 12345)
+	persistedReal, _ := db.GetSession(realID)
+	if persistedReal == nil || persistedReal.WorkspaceID != "ws_agy" || persistedReal.ProjectID != "prj_agy" || persistedReal.SubprojectID != "sub_agy" {
+		t.Fatalf("reconcileAntigravityTmuxSession dropped hierarchy IDs: %+v", persistedReal)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPhase4_SupervisorSessionTools(t *testing.T) {
@@ -334,6 +335,33 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		}
 		if lastSpawnPayload["host"] != "auto" {
 			t.Errorf("expected default host 'auto' when hierarchy IDs provided, got: %v", lastSpawnPayload["host"])
+		}
+	})
+
+	t.Run("spawn_session overrides short HTTPClient timeout", func(t *testing.T) {
+		slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(120 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "claude-code:local:slow-clone",
+				"status": "spawning",
+			})
+		}))
+		defer slowSrv.Close()
+
+		slowClient := &DaemonClient{
+			BaseURL:    slowSrv.URL,
+			HTTPClient: &http.Client{Timeout: 40 * time.Millisecond},
+		}
+		if err := slowClient.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", map[string]any{}, nil); err == nil {
+			t.Fatalf("expected standard doRequest to time out at 40ms")
+		}
+		res, err := ExecuteTool(ctx, slowClient, "spawn_session", map[string]any{
+			"project_id": "prj_slow",
+			"headless":   true,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("expected executeSpawnSession to override short client timeout, got err=%v res=%+v", err, res)
 		}
 	})
 

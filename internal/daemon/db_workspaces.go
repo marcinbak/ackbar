@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -63,6 +64,9 @@ func ValidateHierarchyName(name string) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return fmt.Errorf("%w: name cannot be empty", ErrHierarchyInvalid)
+	}
+	if trimmed == "." {
+		return fmt.Errorf("%w: name cannot be '.'", ErrHierarchyInvalid)
 	}
 	if len([]rune(trimmed)) > 64 {
 		return fmt.Errorf("%w: name exceeds 64 characters", ErrHierarchyInvalid)
@@ -146,6 +150,11 @@ func validateHierarchyMeta(projectDir, gitURL string) error {
 			if seg == ".." {
 				return fmt.Errorf("%w: project_dir cannot contain '..' segments", ErrHierarchyInvalid)
 			}
+		}
+	}
+	if gitURL != "" {
+		if err := validateGitCloneURL(gitURL); err != nil {
+			return fmt.Errorf("%w: %w", ErrHierarchyInvalid, err)
 		}
 	}
 	return nil
@@ -1295,11 +1304,11 @@ func (d *DB) BackfillHierarchyGitURLs(localHost string) (int, error) {
 	}
 
 	type subItem struct {
-		id, workspaceID, projectName, name, projectDir string
+		id, projectID, workspaceID, projectName, name, projectDir, parentDir, parentGitURL string
 	}
 	var subs []subItem
 	sRows, err := d.db.Query(`
-		SELECT s.id, p.workspace_id, p.name, s.name, COALESCE(s.project_dir, '')
+		SELECT s.id, s.project_id, p.workspace_id, p.name, s.name, COALESCE(s.project_dir, ''), COALESCE(p.project_dir, ''), COALESCE(p.git_url, '')
 		FROM subprojects s
 		JOIN projects p ON p.id = s.project_id
 		WHERE s.deleted_at IS NULL AND p.deleted_at IS NULL
@@ -1311,17 +1320,52 @@ func (d *DB) BackfillHierarchyGitURLs(localHost string) (int, error) {
 	}
 	for sRows.Next() {
 		var s subItem
-		if sRows.Scan(&s.id, &s.workspaceID, &s.projectName, &s.name, &s.projectDir) == nil {
+		if sRows.Scan(&s.id, &s.projectID, &s.workspaceID, &s.projectName, &s.name, &s.projectDir, &s.parentDir, &s.parentGitURL) == nil {
 			subs = append(subs, s)
 		}
 	}
 	sRows.Close()
 
 	for _, s := range subs {
+		wsName := wsNames[s.workspaceID]
 		nodePath := ""
-		if wsName := wsNames[s.workspaceID]; wsName != "" {
-			nodePath = wsName + "/" + s.projectName + "/" + s.name
+		parentNodePath := ""
+		if wsName != "" {
+			parentNodePath = wsName + "/" + s.projectName
+			nodePath = parentNodePath + "/" + s.name
 		}
+		if subDir := d.resolveDirOnDisk(s.projectDir, "", s.id, nodePath, localHost, homeDir); subDir != "" {
+			originURL, topLevel, isTopLevel := probeGitRepoOrigin(subDir)
+			if topLevel != "" && !isTopLevel {
+				// Never promote a monorepo root remote onto a subdirectory subproject.
+				sameRepo := false
+				if parentDir := d.resolveDirOnDisk(s.parentDir, s.projectID, "", parentNodePath, localHost, homeDir); parentDir != "" {
+					if _, pTop, _ := probeGitRepoOrigin(parentDir); pTop != "" && pTop == topLevel {
+						sameRepo = true
+					}
+				}
+				if !sameRepo && originURL != "" && s.parentGitURL != "" {
+					if stripHTTPGitCredentials(originURL) == stripHTTPGitCredentials(s.parentGitURL) {
+						sameRepo = true
+					}
+				}
+				if sameRepo {
+					if rel, err := filepath.Rel(topLevel, resolveCleanDir(subDir)); err == nil {
+						if cleanSub, vErr := validateSubpath(filepath.ToSlash(rel)); vErr == nil && cleanSub != "" {
+							now := time.Now().UTC()
+							res, err := d.db.Exec(`UPDATE subprojects SET subpath = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND COALESCE(TRIM(subpath), '') = '' AND COALESCE(TRIM(git_url), '') = '';`, cleanSub, now, s.id)
+							if err == nil {
+								if n, _ := res.RowsAffected(); n > 0 {
+									updated += int(n)
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+		}
+
 		gitURL := d.resolveBackfillGitURL("", s.id, nodePath, s.projectDir, localHost, homeDir)
 		if gitURL == "" {
 			continue
@@ -1338,12 +1382,19 @@ func (d *DB) BackfillHierarchyGitURLs(localHost string) (int, error) {
 	return updated, nil
 }
 
-func (d *DB) resolveBackfillGitURL(projectID, subprojectID, nodePath, projectDir, localHost, homeDir string) string {
-	if remote := d.lookupNodeHostGitRemote(projectID, subprojectID, nodePath, localHost); remote != "" {
-		if validateGitCloneURL(remote) == nil && validateHierarchyMeta("", remote) == nil {
-			return remote
-		}
+func stripHTTPGitCredentials(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
 	}
+	if (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return raw
+}
+
+func (d *DB) resolveDirOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir string) string {
 	dir := strings.TrimSpace(projectDir)
 	if dir == "" {
 		dir = d.lookupNodeHostProjectDir(projectID, subprojectID, nodePath, localHost)
@@ -1357,9 +1408,24 @@ func (d *DB) resolveBackfillGitURL(projectID, subprojectID, nodePath, projectDir
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return ""
 	}
+	return dir
+}
+
+func (d *DB) resolveBackfillGitURL(projectID, subprojectID, nodePath, projectDir, localHost, homeDir string) string {
+	if remote := d.lookupNodeHostGitRemote(projectID, subprojectID, nodePath, localHost); remote != "" {
+		sanitized := stripHTTPGitCredentials(remote)
+		if validateGitCloneURL(sanitized) == nil && validateHierarchyMeta("", sanitized) == nil {
+			return sanitized
+		}
+	}
+	dir := d.resolveDirOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir)
+	if dir == "" {
+		return ""
+	}
 	if cand := probeGitOriginURL(dir); cand != "" {
-		if validateGitCloneURL(cand) == nil && validateHierarchyMeta("", cand) == nil {
-			return cand
+		sanitized := stripHTTPGitCredentials(cand)
+		if validateGitCloneURL(sanitized) == nil && validateHierarchyMeta("", sanitized) == nil {
+			return sanitized
 		}
 	}
 	return ""
@@ -1420,13 +1486,41 @@ func (d *DB) lookupNodeHostProjectDir(projectID, subprojectID, nodePath, localHo
 	return strings.TrimSpace(raw)
 }
 
-func probeGitOriginURL(dir string) string {
+func resolveCleanDir(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+func probeGitRepoOrigin(dir string) (originURL, topLevel string, isTopLevel bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "config", "--get", "remote.origin.url")
-	out, err := cmd.Output()
+
+	topCmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	topOut, err := topCmd.Output()
 	if err != nil {
+		return "", "", false
+	}
+	topLevel = resolveCleanDir(strings.TrimSpace(string(topOut)))
+	if topLevel == "" {
+		return "", "", false
+	}
+	isTopLevel = resolveCleanDir(dir) == topLevel
+
+	urlCmd := exec.CommandContext(ctx, "git", "-C", dir, "config", "--get", "remote.origin.url")
+	urlOut, err := urlCmd.Output()
+	if err != nil {
+		return "", topLevel, isTopLevel
+	}
+	return strings.TrimSpace(string(urlOut)), topLevel, isTopLevel
+}
+
+func probeGitOriginURL(dir string) string {
+	originURL, _, isTopLevel := probeGitRepoOrigin(dir)
+	if !isTopLevel {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return originURL
 }

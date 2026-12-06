@@ -34,7 +34,7 @@ func (s *Server) broadcastWorkspacesUpdated(workspaceID, action string) {
 
 func writeHierarchyError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrHierarchyInvalid):
+	case errors.Is(err, ErrHierarchyInvalid), errors.Is(err, ErrInvalidGitURL):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrHierarchyConflict):
 		http.Error(w, err.Error(), http.StatusConflict)

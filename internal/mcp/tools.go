@@ -62,6 +62,14 @@ func NewDaemonClient(opts ...string) *DaemonClient {
 }
 
 func (c *DaemonClient) doRequest(ctx context.Context, method, endpoint string, reqBody any, respBody any) error {
+	return c.doRequestWithTimeout(ctx, 0, method, endpoint, reqBody, respBody)
+}
+
+func (c *DaemonClient) PostJSONWithTimeout(ctx context.Context, endpoint string, reqBody any, respBody any, timeout time.Duration) error {
+	return c.doRequestWithTimeout(ctx, timeout, http.MethodPost, endpoint, reqBody, respBody)
+}
+
+func (c *DaemonClient) doRequestWithTimeout(ctx context.Context, timeout time.Duration, method, endpoint string, reqBody any, respBody any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		data, err := json.Marshal(reqBody)
@@ -69,6 +77,12 @@ func (c *DaemonClient) doRequest(ctx context.Context, method, endpoint string, r
 			return fmt.Errorf("failed to marshal request: %w", err)
 		}
 		bodyReader = bytes.NewReader(data)
+	}
+
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
 
 	url := c.BaseURL + endpoint
@@ -85,7 +99,17 @@ func (c *DaemonClient) doRequest(ctx context.Context, method, endpoint string, r
 		req.Header.Set("X-Ackbar-Session-ID", c.SessionID)
 	}
 
-	res, err := c.HTTPClient.Do(req)
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+	if timeout > 0 {
+		cloned := *httpClient
+		cloned.Timeout = timeout
+		httpClient = &cloned
+	}
+
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -2087,7 +2111,7 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 	}
 
 	var res map[string]any
-	if err := client.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", payload, &res); err != nil {
+	if err := client.PostJSONWithTimeout(ctx, "/v1/sessions/spawn", payload, &res, 135*time.Second); err != nil {
 		return formatError(fmt.Sprintf("Failed to spawn session: %v", err)), nil
 	}
 

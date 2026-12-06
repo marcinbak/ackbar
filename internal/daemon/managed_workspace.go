@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +22,12 @@ const (
 )
 
 var (
-	ErrInvalidGitURL = errors.New("invalid git URL")
-	managedDirLocks  sync.Map
+	ErrInvalidGitURL          = errors.New("invalid git URL")
+	managedDirLocks           sync.Map
+	allowLocalGitCloneForTest bool
+	scpGitURLRe               = regexp.MustCompile(`^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:.+$`)
+	gitCredsInOutputRe        = regexp.MustCompile(`(?i)(https?|ssh)://[^\s@]+@`)
+	sensitiveHomeDotDirs      = []string{".ssh", ".claude", ".gemini", ".gnupg", ".aws"}
 )
 
 func lockManagedDir(dir string) func() {
@@ -36,35 +42,69 @@ func resolveWorkspacesRoot(raw string) (string, error) {
 	return resolveWorkspacesRootWithHome(raw, home)
 }
 
+func isSameOrChildPath(candidate, dir string) bool {
+	if candidate == "" || dir == "" {
+		return false
+	}
+	return candidate == dir || strings.HasPrefix(candidate, dir+string(filepath.Separator))
+}
+
 func resolveWorkspacesRootWithHome(raw, home string) (string, error) {
 	for _, r := range raw {
 		if unicode.IsControl(r) {
 			return "", fmt.Errorf("%w: workspaces_root cannot contain control characters", ErrHierarchyInvalid)
 		}
 	}
+	cleanHome := strings.TrimSpace(home)
+	if cleanHome == "" {
+		return "", fmt.Errorf("%w: cannot determine home directory for workspaces_root", ErrHierarchyInvalid)
+	}
+	cleanHome = filepath.Clean(cleanHome)
+
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		trimmed = defaultWorkspacesRoot
 	}
 	if trimmed == "~" {
-		if home == "" {
-			return "", fmt.Errorf("%w: cannot resolve home directory for workspaces_root", ErrHierarchyInvalid)
-		}
-		trimmed = home
+		trimmed = cleanHome
 	} else if strings.HasPrefix(trimmed, "~/") {
-		if home == "" {
-			return "", fmt.Errorf("%w: cannot resolve home directory for workspaces_root", ErrHierarchyInvalid)
-		}
-		trimmed = filepath.Join(home, trimmed[2:])
+		trimmed = filepath.Join(cleanHome, trimmed[2:])
 	}
 	if !filepath.IsAbs(trimmed) {
 		return "", fmt.Errorf("%w: workspaces_root must be an absolute path or start with ~/", ErrHierarchyInvalid)
 	}
 	cleaned := filepath.Clean(trimmed)
-	if cleaned == "/" {
-		return "", fmt.Errorf("%w: workspaces_root cannot be '/'", ErrHierarchyInvalid)
+	if err := validateWorkspacesRootPath(cleaned, cleanHome); err != nil {
+		return "", err
 	}
 	return cleaned, nil
+}
+
+func validateWorkspacesRootPath(cleaned, cleanHome string) error {
+	resolvedTarget, err := resolvePathWithExistingSymlinks(cleaned)
+	if err != nil {
+		return fmt.Errorf("%w: invalid workspaces_root path: %v", ErrHierarchyInvalid, err)
+	}
+	resolvedHome, err := resolvePathWithExistingSymlinks(cleanHome)
+	if err != nil {
+		resolvedHome = cleanHome
+	}
+
+	for _, candidate := range []string{cleaned, resolvedTarget} {
+		if candidate == "/" || candidate == cleanHome || candidate == resolvedHome {
+			return fmt.Errorf("%w: workspaces_root cannot be '/', '$HOME', or system temp directory", ErrHierarchyInvalid)
+		}
+		switch candidate {
+		case "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp":
+			return fmt.Errorf("%w: workspaces_root cannot be a shared system temp directory", ErrHierarchyInvalid)
+		}
+		for _, dot := range sensitiveHomeDotDirs {
+			if isSameOrChildPath(candidate, filepath.Join(cleanHome, dot)) || isSameOrChildPath(candidate, filepath.Join(resolvedHome, dot)) {
+				return fmt.Errorf("%w: workspaces_root cannot target %s", ErrHierarchyInvalid, dot)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) validateWorkspacesRootSetting(raw string) (string, error) {
@@ -78,8 +118,8 @@ func (s *Server) validateWorkspacesRootSetting(raw string) (string, error) {
 		return "", fmt.Errorf("%w: workspaces_root cannot be empty", ErrHierarchyInvalid)
 	}
 	home := s.effectiveHomeDir()
-	if home == "" {
-		home = "/tmp"
+	if strings.TrimSpace(home) == "" {
+		return "", fmt.Errorf("%w: cannot determine home directory for workspaces_root", ErrHierarchyInvalid)
 	}
 	if _, err := resolveWorkspacesRootWithHome(trimmed, home); err != nil {
 		return "", err
@@ -112,10 +152,37 @@ func validateGitCloneURL(raw string) error {
 	if strings.HasPrefix(raw, "-") {
 		return fmt.Errorf("%w: git URL cannot start with '-'", ErrInvalidGitURL)
 	}
-	if strings.HasPrefix(strings.ToLower(raw), "ext::") {
-		return fmt.Errorf("%w: unsupported git transport protocol", ErrInvalidGitURL)
+	if allowLocalGitCloneForTest && filepath.IsAbs(raw) && !strings.Contains(raw, "::") {
+		return nil
 	}
-	return nil
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "ssh://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || strings.HasPrefix(u.Hostname(), "-") || strings.HasPrefix(u.Host, "-") {
+			return fmt.Errorf("%w: invalid remote git URL", ErrInvalidGitURL)
+		}
+		return nil
+	}
+	if scpGitURLRe.MatchString(raw) && !strings.Contains(raw, "::") {
+		at := strings.IndexByte(raw, '@')
+		colon := strings.IndexByte(raw[at+1:], ':')
+		if colon > 0 {
+			host := raw[at+1 : at+1+colon]
+			if !strings.HasPrefix(host, "-") {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: git URL must use https://, ssh://, or SCP-style git@host:path", ErrInvalidGitURL)
+}
+
+func sanitizeGitErrorOutput(raw, gitURL string) string {
+	safeURL := gitCredsInOutputRe.ReplaceAllString(redactGitURL(gitURL), "${1}://***@")
+	out := raw
+	if gitURL != "" {
+		out = strings.ReplaceAll(out, gitURL, safeURL)
+	}
+	return gitCredsInOutputRe.ReplaceAllString(out, "${1}://***@")
 }
 
 func nonInteractiveGitEnv() []string {
@@ -139,6 +206,10 @@ func ensureManagedDir(ctx context.Context, targetDir, gitURL string) error {
 	unlock := lockManagedDir(cleanTarget)
 	defer unlock()
 
+	return ensureManagedDirLocked(ctx, cleanTarget, gitURL)
+}
+
+func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) error {
 	if info, err := os.Stat(cleanTarget); err == nil {
 		if info.IsDir() {
 			return nil
@@ -170,10 +241,11 @@ func ensureManagedDir(ctx context.Context, targetDir, gitURL string) error {
 			if errMsg == "" {
 				errMsg = strings.TrimSpace(stdout.String())
 			}
+			safeURL := sanitizeGitErrorOutput(gitURL, gitURL)
 			if errMsg != "" {
-				return fmt.Errorf("git clone %s failed: %w: %s", redactGitURL(gitURL), err, errMsg)
+				return fmt.Errorf("git clone %s failed: %w: %s", safeURL, err, sanitizeGitErrorOutput(errMsg, gitURL))
 			}
-			return fmt.Errorf("git clone %s failed: %w", redactGitURL(gitURL), err)
+			return fmt.Errorf("git clone %s failed: %w", safeURL, err)
 		}
 		return nil
 	}
@@ -192,36 +264,83 @@ func ensureWithinBase(baseDir, targetDir string) error {
 	return nil
 }
 
+// resolvePathWithExistingSymlinks resolves symlinks up to the deepest existing ancestor so containment checks
+// detect symlink escapes even before nested target directories are created.
+func resolvePathWithExistingSymlinks(p string) (string, error) {
+	clean := filepath.Clean(p)
+	var tail []string
+	cur := clean
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 func ensureContainedDir(baseDir, targetDir string) error {
 	if err := ensureWithinBase(baseDir, targetDir); err != nil {
 		return err
 	}
-	cleanBase := filepath.Clean(baseDir)
-	cleanTarget := filepath.Clean(targetDir)
-	realBase, err := filepath.EvalSymlinks(cleanBase)
+	realBase, err := resolvePathWithExistingSymlinks(baseDir)
 	if err != nil {
-		return fmt.Errorf("resolve repository directory: %w", err)
+		return fmt.Errorf("%w: resolve base directory: %v", ErrHierarchyInvalid, err)
 	}
-	probe := cleanTarget
-	for {
-		if _, statErr := os.Lstat(probe); statErr == nil {
-			realProbe, evalErr := filepath.EvalSymlinks(probe)
-			if evalErr != nil {
-				return fmt.Errorf("resolve subpath: %w", evalErr)
-			}
-			realRel, relErr := filepath.Rel(realBase, realProbe)
-			if relErr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || filepath.IsAbs(realRel) {
-				return fmt.Errorf("%w: subpath resolves outside repository directory", ErrHierarchyInvalid)
-			}
-			break
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe || parent == cleanBase {
-			break
-		}
-		probe = parent
+	realTarget, err := resolvePathWithExistingSymlinks(targetDir)
+	if err != nil {
+		return fmt.Errorf("%w: resolve target directory: %v", ErrHierarchyInvalid, err)
+	}
+	rel, relErr := filepath.Rel(realBase, realTarget)
+	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%w: target resolves outside base directory", ErrHierarchyInvalid)
 	}
 	return nil
+}
+
+func ensureManagedSubpathDir(ctx context.Context, repoDir, gitURL, rawSubpath string) (string, error) {
+	cleanRepo := filepath.Clean(repoDir)
+	unlock := lockManagedDir(cleanRepo)
+	defer unlock()
+
+	if err := ensureManagedDirLocked(ctx, cleanRepo, gitURL); err != nil {
+		return "", err
+	}
+	cleanSub, err := validateSubpath(rawSubpath)
+	if err != nil {
+		return "", err
+	}
+	targetDir := filepath.Clean(filepath.Join(cleanRepo, filepath.FromSlash(cleanSub)))
+	if err := ensureContainedDir(cleanRepo, targetDir); err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(targetDir); err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("managed subpath %q exists and is not a directory", targetDir)
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.MkdirAll(targetDir, 0755); err != nil {
+			return "", fmt.Errorf("create managed subpath directory %q: %w", targetDir, err)
+		}
+	} else {
+		return "", fmt.Errorf("stat managed subpath %q: %w", targetDir, err)
+	}
+	return targetDir, nil
 }
 
 func formatHierarchyNodePath(ws *Workspace, proj *Project, sub *Subproject) string {
@@ -354,38 +473,31 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	}
 
 	switch {
-	case sub != nil && proj != nil && sub.Subpath != "" && sub.GitURL == "":
-		repoDir := filepath.Join(root, ws.Name, proj.Name)
-		if err := ensureWithinBase(root, repoDir); err != nil {
+	case sub != nil && proj != nil && sub.GitURL != "" && sub.Subpath != "":
+		subDir := filepath.Join(root, ws.Name, proj.Name, sub.Name)
+		if err := ensureContainedDir(root, subDir); err != nil {
 			return false, err
 		}
-		if err := ensureManagedDir(ctx, repoDir, proj.GitURL); err != nil {
-			return false, err
-		}
-		cleanSub, err := validateSubpath(sub.Subpath)
+		targetDir, err := ensureManagedSubpathDir(ctx, subDir, sub.GitURL, sub.Subpath)
 		if err != nil {
 			return false, err
 		}
-		targetDir := filepath.Clean(filepath.Join(repoDir, filepath.FromSlash(cleanSub)))
-		if err := ensureContainedDir(repoDir, targetDir); err != nil {
+		req.Cwd = targetDir
+
+	case sub != nil && proj != nil && sub.Subpath != "" && sub.GitURL == "":
+		repoDir := filepath.Join(root, ws.Name, proj.Name)
+		if err := ensureContainedDir(root, repoDir); err != nil {
 			return false, err
 		}
-		if info, err := os.Stat(targetDir); err == nil {
-			if !info.IsDir() {
-				return false, fmt.Errorf("managed subpath %q exists and is not a directory", targetDir)
-			}
-		} else if os.IsNotExist(err) {
-			if err := os.MkdirAll(targetDir, 0755); err != nil {
-				return false, fmt.Errorf("create managed subpath directory %q: %w", targetDir, err)
-			}
-		} else {
-			return false, fmt.Errorf("stat managed subpath %q: %w", targetDir, err)
+		targetDir, err := ensureManagedSubpathDir(ctx, repoDir, proj.GitURL, sub.Subpath)
+		if err != nil {
+			return false, err
 		}
 		req.Cwd = targetDir
 
 	case sub != nil && proj != nil:
 		targetDir := filepath.Join(root, ws.Name, proj.Name, sub.Name)
-		if err := ensureWithinBase(root, targetDir); err != nil {
+		if err := ensureContainedDir(root, targetDir); err != nil {
 			return false, err
 		}
 		if err := ensureManagedDir(ctx, targetDir, sub.GitURL); err != nil {
@@ -395,7 +507,7 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 
 	case proj != nil:
 		targetDir := filepath.Join(root, ws.Name, proj.Name)
-		if err := ensureWithinBase(root, targetDir); err != nil {
+		if err := ensureContainedDir(root, targetDir); err != nil {
 			return false, err
 		}
 		if err := ensureManagedDir(ctx, targetDir, proj.GitURL); err != nil {
@@ -405,7 +517,7 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 
 	default:
 		targetDir := filepath.Join(root, ws.Name)
-		if err := ensureWithinBase(root, targetDir); err != nil {
+		if err := ensureContainedDir(root, targetDir); err != nil {
 			return false, err
 		}
 		if err := ensureManagedDir(ctx, targetDir, ""); err != nil {
