@@ -658,6 +658,8 @@ test('api.js createProject/createSubproject and modals/tasks/palette managed wor
     ];
     renderCommandPaletteResults('');
     const renderedEmptyQueryHtml = cmdResultsEl.children.map(c => c._innerHTML || c.innerHTML || '').join('\n');
+    assert.ok(!renderedEmptyQueryHtml.includes('&lt;span'));
+    assert.ok(renderedEmptyQueryHtml.includes('<span title="Idle (ready for prompt)">✅</span>'));
     assert.ok(!renderedEmptyQueryHtml.includes('<img src=x'));
     assert.ok(!renderedEmptyQueryHtml.includes('<script>'));
     assert.ok(!renderedEmptyQueryHtml.includes('<svg onload='));

@@ -316,7 +316,8 @@ function renderCommandPaletteResults(query) {
                         (sess.agent && sess.agent.toLowerCase().includes(q));
     if (match) {
       state.cmdPaletteItems.push({
-        title: `${getStateEmoji(sess)} ${sess.name || sess.agent}`,
+        prefixHtml: getStateEmoji(sess),
+        title: sess.name || sess.agent,
         subtitle: `${sess.host ? '@' + formatHostLabel(sess.host) : '@local'}${sess.git_branch ? ' • ⎇ ' + sess.git_branch : ''} • ${sess.cwd || ''}`,
         action: () => openSessionInTab(sess)
       });
@@ -342,8 +343,9 @@ function renderCommandPaletteResults(query) {
   state.cmdPaletteItems.slice(0, 15).forEach((item, idx) => {
     const itemEl = document.createElement('div');
     itemEl.className = `cmd-item ${item.isDispatch ? 'dispatch-item' : ''} ${idx === 0 ? 'selected' : ''}`;
+    const prefix = item.prefixHtml ? `${item.prefixHtml} ` : '';
     itemEl.innerHTML = `
-      <div class="cmd-item-left">${escapeHtml(item.title)}</div>
+      <div class="cmd-item-left">${prefix}${escapeHtml(item.title)}</div>
       <div class="cmd-item-right">${escapeHtml(item.subtitle)}</div>
     `;
     itemEl.addEventListener('click', () => {
