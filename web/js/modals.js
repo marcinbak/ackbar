@@ -1186,9 +1186,9 @@ async function showNewSessionModal(prefillGroup = '') {
     });
   }
 
+  const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
   if (wsSelect) {
     wsSelect.innerHTML = '';
-    const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
     const noneOpt = document.createElement('option');
     noneOpt.value = '';
     noneOpt.textContent = workspaces.length === 0 ? '(No workspaces)' : '(Unassigned)';
@@ -1202,11 +1202,16 @@ async function showNewSessionModal(prefillGroup = '') {
       wsSelect.appendChild(opt);
     });
     const activeWs = getActiveWorkspace(state);
-    const defaultWsId = initialHierarchy.workspaceId || (activeWs ? activeWs.id : '');
+    const hasLegacyNodePath = !initialHierarchy.workspaceId && Boolean(initialHierarchy.nodePath);
+    const defaultWsId = initialHierarchy.workspaceId || (hasLegacyNodePath ? '' : (activeWs ? activeWs.id : ''));
     wsSelect.value = (defaultWsId && workspaces.some(w => w && w.id === defaultWsId)) ? defaultWsId : '';
+    if (modal.dataset) {
+      modal.dataset.legacyNodePath = hasLegacyNodePath ? initialHierarchy.nodePath : '';
+    }
     populateProjectSelect(wsSelect.value, initialHierarchy.projectId, initialHierarchy.subprojectId);
 
     wsSelect.onchange = () => {
+      if (modal.dataset) modal.dataset.legacyNodePath = '';
       populateProjectSelect(wsSelect.value, '', '');
       applyHierarchyChange();
     };
@@ -1226,12 +1231,14 @@ async function showNewSessionModal(prefillGroup = '') {
   const initialGroupPrefs = getGroupPreferences(initialGroupPath, currentSelectedHost);
   updateFolderSuggestions(currentSelectedHost, null, initialGroupPath);
 
-  if (advDetails) advDetails.open = false;
+  if (advDetails) advDetails.open = workspaces.length === 0;
   if (folderInput) folderInput.value = '';
 
   modal.style.display = 'flex';
   setTimeout(() => {
-    if (projSelect && !projSelect.disabled) {
+    if (workspaces.length === 0 && folderInput) {
+      folderInput.focus();
+    } else if (projSelect && !projSelect.disabled) {
       projSelect.focus();
     } else if (wsSelect) {
       wsSelect.focus();
@@ -1253,6 +1260,7 @@ function hideNewSessionModal() {
 }
 
 async function handleSpawnNewSession() {
+  const modal = document.getElementById('modalNewSession');
   const wsSelect = document.getElementById('newSessionWorkspace');
   const projSelect = document.getElementById('newSessionProject');
   const subSelect = document.getElementById('newSessionSubproject');
@@ -1271,11 +1279,18 @@ async function handleSpawnNewSession() {
   const cwd = folderInput ? folderInput.value.trim() : '';
   const engine_type = engineSelect ? engineSelect.value : 'headless';
 
-  const hierarchy = resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, {
-    workspaceId: wsSelect ? wsSelect.value : '',
-    projectId: projSelect ? projSelect.value : '',
-    subprojectId: subSelect ? subSelect.value : '',
-  });
+  const selectedWsId = wsSelect ? wsSelect.value : '';
+  const selectedProjId = projSelect ? projSelect.value : '';
+  const selectedSubId = subSelect ? subSelect.value : '';
+  const legacyNodePath = (!selectedWsId && modal && modal.dataset) ? (modal.dataset.legacyNodePath || '').trim() : '';
+
+  const hierarchy = (selectedWsId || selectedProjId || selectedSubId)
+    ? resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, {
+        workspaceId: selectedWsId,
+        projectId: selectedProjId,
+        subprojectId: selectedSubId,
+      })
+    : { workspaceId: '', projectId: '', subprojectId: '', nodePath: legacyNodePath };
 
   if (!cwd && !hierarchy.workspaceId && !hierarchy.projectId && !hierarchy.subprojectId && !hierarchy.nodePath) {
     alert('Please select a workspace/project or enter a custom working directory.');
@@ -1327,7 +1342,7 @@ async function handleSpawnNewSession() {
     const spawnResult = await res.json();
     const spawnedNativeId = spawnResult.session_id || spawnResult.native_id || '';
     const spawnedSessId = spawnResult.id || `${agent}:${host}:${spawnedNativeId}`;
-    const resolvedCwd = spawnResult.cwd || cwd;
+    const resolvedCwd = spawnResult.cwd || (spawnResult.session && spawnResult.session.cwd) || cwd;
 
     hideNewSessionModal();
 

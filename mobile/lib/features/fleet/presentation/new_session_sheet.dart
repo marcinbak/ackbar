@@ -175,10 +175,11 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
 
     final workspaces = ref.read(workspacesProvider);
     final sel = _resolveCurrentSelection(workspaces);
+    final effectiveGroup = workspaces.isEmpty ? group : '';
     final hasTarget = sel.ws != null ||
         sel.proj != null ||
         sel.sub != null ||
-        group.isNotEmpty;
+        effectiveGroup.isNotEmpty;
 
     if (!hasTarget && cwd.isEmpty) {
       setState(() {
@@ -197,7 +198,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
             if (sel.proj != null) sel.proj!.name,
             if (sel.sub != null) sel.sub!.name,
           ].join('/')
-        : group;
+        : effectiveGroup;
 
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -819,6 +820,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                               (val != null && val.isNotEmpty) ? val : null;
                           _selectedProjectId = null;
                           _selectedSubprojectId = null;
+                          _groupController.clear();
                           _errorMessage = null;
                         });
                       },
@@ -1086,7 +1088,8 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                       color: AppColors.textPrimary, fontFamily: 'monospace'),
                   validator: (val) {
                     final hasTarget = _hasSelectedHierarchy ||
-                        _groupController.text.trim().isNotEmpty;
+                        (workspaces.isEmpty &&
+                            _groupController.text.trim().isNotEmpty);
                     if (!hasTarget && (val == null || val.trim().isEmpty)) {
                       return 'Select a workspace/project or enter a custom working directory.';
                     }

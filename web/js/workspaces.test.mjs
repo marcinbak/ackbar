@@ -379,6 +379,7 @@ test('api.js createProject/createSubproject and modals/tasks/palette managed wor
     ['folderSuggestions', makeNode('datalist', 'folderSuggestions')],
     ['btnSubmitNewSession', makeNode('button', 'btnSubmitNewSession')],
     ['cmdPaletteOverlay', makeNode('div', 'cmdPaletteOverlay')],
+    ['cmdPaletteResults', makeNode('div', 'cmdPaletteResults')],
     ['dispatchHost', makeNode('select', 'dispatchHost')],
     ['dispatchAgent', makeNode('select', 'dispatchAgent')],
     ['dispatchGroup', makeNode('select', 'dispatchGroup')],
@@ -474,7 +475,7 @@ test('api.js createProject/createSubproject and modals/tasks/palette managed wor
     const { createProject, createSubproject } = await import('./api.js');
     const { showNewSessionModal, handleSpawnNewSession, showNewGroupModal } = await import('./modals.js');
     const { showStartTaskModal } = await import('./tasks.js');
-    const { executeDispatchLaunch } = await import('./palette.js');
+    const { executeDispatchLaunch, renderCommandPaletteResults } = await import('./palette.js');
 
     state.workspaces = structuredClone(sampleWorkspaces);
     state.activeWorkspaceId = 'ws_mode';
@@ -626,6 +627,113 @@ test('api.js createProject/createSubproject and modals/tasks/palette managed wor
     assert.equal(dispatchSpawn.body.project_id, 'prj_ngl');
     assert.equal(dispatchSpawn.body.subproject_id, 'sub_android');
     assert.equal(dispatchSpawn.body.node_path, 'Modemobile/ngl-app/android');
+
+    // 7. executeDispatchLaunch rejects empty group + empty cwd without falling back to activeWorkspaceId
+    calls.length = 0;
+    alerts.length = 0;
+    staticIds.get('btnDispatchLaunch').disabled = false;
+    staticIds.get('dispatchGroup').value = '';
+    staticIds.get('dispatchCwd').value = '';
+    staticIds.get('dispatchPrompt').value = 'No target';
+    await executeDispatchLaunch();
+    assert.equal(calls.some(c => c.url === '/v1/sessions/spawn'), false);
+    assert.equal(alerts.length, 1);
+    alerts.length = 0;
+
+    // 8. renderCommandPaletteResults escapes HTML in title and subtitle (prevents XSS)
+    const cmdResultsEl = staticIds.get('cmdPaletteResults');
+    state.sessions = [
+      {
+        id: 'sess_xss',
+        name: '<img src=x onerror=alert(1)>',
+        agent: 'claude-code',
+        host: 'local',
+        git_branch: '<script>alert(2)</script>',
+        cwd: '/work/<b>dir</b>',
+        state: 3,
+      },
+    ];
+    state.treeNodes = [
+      { path: 'Ws/<svg onload=alert(3)>', project_dir: '/tmp/<marquee>' },
+    ];
+    renderCommandPaletteResults('');
+    const renderedEmptyQueryHtml = cmdResultsEl.children.map(c => c._innerHTML || c.innerHTML || '').join('\n');
+    assert.ok(!renderedEmptyQueryHtml.includes('<img src=x'));
+    assert.ok(!renderedEmptyQueryHtml.includes('<script>'));
+    assert.ok(!renderedEmptyQueryHtml.includes('<svg onload='));
+    assert.ok(renderedEmptyQueryHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(renderedEmptyQueryHtml.includes('&lt;script&gt;alert(2)&lt;/script&gt;'));
+    assert.ok(renderedEmptyQueryHtml.includes('&lt;svg onload=alert(3)&gt;'));
+
+    cmdResultsEl.children.length = 0;
+    renderCommandPaletteResults('<script>q</script>');
+    const renderedQueryHtml = cmdResultsEl.children.map(c => c._innerHTML || c.innerHTML || '').join('\n');
+    assert.ok(!renderedQueryHtml.includes('<script>'));
+    assert.ok(renderedQueryHtml.includes('&lt;script&gt;q&lt;/script&gt;'));
+    assert.ok(!renderedQueryHtml.includes('&amp;lt;script&amp;gt;q'));
+
+    // 9. handleSpawnNewSession and executeDispatchLaunch read nested spawnResult.session.cwd
+    calls.length = 0;
+    state.sessions = [];
+    state.openTabs.clear();
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      const method = opts?.method || 'GET';
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      calls.push({ url: u, method, body });
+      if (u.includes('/v1/agents/discovery')) {
+        return { ok: true, json: async () => [{ agent: 'claude-code', installed: true }] };
+      }
+      if (u === '/v1/sessions/spawn') {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'claude-code:local:nested_cwd_1',
+            session_id: 'nested_cwd_1',
+            session: {
+              id: 'claude-code:local:nested_cwd_1',
+              cwd: '/managed/from/session',
+            },
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    };
+    await showNewSessionModal('Modemobile/ngl-app/ios');
+    await handleSpawnNewSession();
+    const modalTab = Array.from(state.openTabs.values()).pop();
+    assert.equal(modalTab.session.cwd, '/managed/from/session');
+
+    state.openTabs.clear();
+    staticIds.get('btnDispatchLaunch').disabled = false;
+    staticIds.get('dispatchGroup').value = 'Modemobile/ngl-app/ios';
+    staticIds.get('dispatchCwd').value = '';
+    await executeDispatchLaunch();
+    const dispatchTab = Array.from(state.openTabs.values()).pop();
+    assert.equal(dispatchTab.session.cwd, '/managed/from/session');
+
+    // 10. showNewSessionModal opens Advanced when workspaces is empty and preserves legacy non-workspace prefillGroup
+    calls.length = 0;
+    state.workspaces = structuredClone(sampleWorkspaces);
+    state.activeWorkspaceId = 'ws_mode';
+    await showNewSessionModal('LegacyGroup/foo');
+    assert.equal(staticIds.get('newSessionWorkspace').value, '');
+    assert.equal(staticIds.get('newSessionAdvancedDetails').open, false);
+    await handleSpawnNewSession();
+    const legacySpawn = calls.find(c => c.url === '/v1/sessions/spawn');
+    assert.equal(legacySpawn.body.workspace_id, '');
+    assert.equal(legacySpawn.body.node_path, 'LegacyGroup/foo');
+
+    staticIds.get('newSessionWorkspace').value = 'ws_mode';
+    await staticIds.get('newSessionWorkspace').onchange();
+    await handleSpawnNewSession();
+    const switchedSpawn = calls.filter(c => c.url === '/v1/sessions/spawn').pop();
+    assert.equal(switchedSpawn.body.workspace_id, 'ws_mode');
+    assert.equal(switchedSpawn.body.node_path, 'Modemobile');
+
+    state.workspaces = [];
+    await showNewSessionModal('');
+    assert.equal(staticIds.get('newSessionAdvancedDetails').open, true);
 
     assert.deepEqual(alerts, []);
   } finally {

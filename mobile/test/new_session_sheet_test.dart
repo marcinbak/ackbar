@@ -256,6 +256,93 @@ void main() {
       expect(spawnBody!['project_id'], equals('prj_ackbar'));
     });
 
+    testWidgets(
+        'selecting (Unassigned) clears prefilled folder and rejects empty cwd without stale node_path',
+        (tester) async {
+      bool spawnCalled = false;
+      Map<String, dynamic>? spawnBody;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          spawnCalled = true;
+          spawnBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-unassigned-1',
+              'id': 'claude-code:local:sess-unassigned-1',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_mode',
+          name: 'Modemobile',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ngl',
+              workspaceId: 'ws_mode',
+              name: 'ngl-app',
+            ),
+          ],
+        ),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      await tester.pumpWidget(
+        _wrapWithScope(
+          const NewSessionSheet(
+            initialNodePath: 'Modemobile/ngl-app',
+            prefillFolder: 'Modemobile/ngl-app',
+          ),
+          overrides: [
+            apiClientProvider.overrideWithValue(testApi),
+            sseClientProvider.overrideWithValue(testSse),
+            workspacesProvider.overrideWith((ref) {
+              final notifier = WorkspacesNotifier(testApi, ref);
+              // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+              notifier.state = sampleWorkspaces;
+              return notifier;
+            }),
+            activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('new_session_workspace_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('(Unassigned)').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnCalled, isFalse);
+      expect(
+        find.text(
+            'Select a workspace/project or enter a custom working directory.'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+          find.byKey(const Key('new_session_cwd_input')), '/tmp/unassigned');
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnCalled, isTrue);
+      expect(spawnBody, isNotNull);
+      expect(spawnBody!['cwd'], equals('/tmp/unassigned'));
+      expect(spawnBody!.containsKey('node_path'), isFalse);
+    });
+
     testWidgets('allows toggling execution engine between tmux and headless',
         (tester) async {
       await tester.pumpWidget(_wrapWithScope(const NewSessionSheet()));

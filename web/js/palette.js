@@ -194,7 +194,7 @@ async function executeDispatchLaunch() {
         subprojectId: activeDispatchResolution.subproject_id || '',
         nodePath: node_path,
       }
-    : node_path;
+    : (node_path ? node_path : { workspaceId: '', projectId: '', subprojectId: '', nodePath: '' });
   const hierarchy = resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, hierarchyInput);
 
   if (!cwd && !hierarchy.workspaceId && !hierarchy.projectId && !hierarchy.subprojectId && !hierarchy.nodePath && !node_path) {
@@ -233,7 +233,7 @@ async function executeDispatchLaunch() {
     const spawnResult = await res.json();
     const spawnedNativeId = spawnResult.session_id || spawnResult.native_id || '';
     const spawnedSessId = spawnResult.id || `${agent}:${host}:${spawnedNativeId}`;
-    const resolvedCwd = spawnResult.cwd || cwd;
+    const resolvedCwd = spawnResult.cwd || (spawnResult.session && spawnResult.session.cwd) || cwd;
 
     el.cmdPaletteOverlay.style.display = 'none';
 
@@ -276,7 +276,7 @@ function renderCommandPaletteResults(query) {
   // 0. Primary Dispatcher Action if query is non-empty
   if (query.trim()) {
     state.cmdPaletteItems.push({
-      title: `⚡ Dispatch Task: "${escapeHtml(query.trim())}"`,
+      title: `⚡ Dispatch Task: "${query.trim()}"`,
       subtitle: '↵ Enter to Resolve with Jev AI',
       isDispatch: true,
       action: () => triggerDispatcherResolve(query.trim())
@@ -343,8 +343,8 @@ function renderCommandPaletteResults(query) {
     const itemEl = document.createElement('div');
     itemEl.className = `cmd-item ${item.isDispatch ? 'dispatch-item' : ''} ${idx === 0 ? 'selected' : ''}`;
     itemEl.innerHTML = `
-      <div class="cmd-item-left">${item.title}</div>
-      <div class="cmd-item-right">${item.subtitle}</div>
+      <div class="cmd-item-left">${escapeHtml(item.title)}</div>
+      <div class="cmd-item-right">${escapeHtml(item.subtitle)}</div>
     `;
     itemEl.addEventListener('click', () => {
       if (!item.isDispatch) {

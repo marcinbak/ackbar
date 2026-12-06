@@ -116,10 +116,11 @@ class _FleetTreePaneState extends ConsumerState<FleetTreePane> {
                     final m = all
                         .where((s) => s.nodePath.startsWith(dir))
                         .firstOrNull;
-                    NewSessionSheet.show(context,
-                        prefillFolder: dir,
-                        prefillCwd: m?.cwd,
-                        prefillHost: m?.host);
+                    NewSessionSheet.show(
+                      context,
+                      initialNodePath: dir,
+                      prefillHost: m?.host,
+                    );
                   },
                 ),
               ),
