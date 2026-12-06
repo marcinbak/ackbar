@@ -22,7 +22,17 @@ void main() {
           'workspace_id': 'ws_mode',
           'name': 'mode-mobile-app',
           'subprojects': [
-            {'id': 'sub_ios', 'project_id': 'prj_app', 'name': 'ios'},
+            {
+              'id': 'sub_ios',
+              'project_id': 'prj_app',
+              'name': 'ios',
+              'subpath': 'apps/ios',
+            },
+            {
+              'id': 'sub_android',
+              'project_id': 'prj_app',
+              'name': 'android',
+            },
           ],
         },
       ],
@@ -32,6 +42,59 @@ void main() {
     expect(ws.agentAccounts['claude-code'], 'claude-code:work');
     expect(ws.projects.length, 1);
     expect(ws.projects.first.subprojects.first.name, 'ios');
+    expect(ws.projects.first.subprojects.first.subpath, 'apps/ios');
+    expect(ws.projects.first.subprojects.last.subpath, '');
+  });
+
+  test('resolveWorkspaceHierarchyTarget resolves IDs and node paths', () {
+    const workspaces = [
+      Workspace(
+        id: 'ws_mode',
+        name: 'Modemobile',
+        projects: [
+          WorkspaceProject(
+            id: 'prj_ngl',
+            workspaceId: 'ws_mode',
+            name: 'ngl-app',
+            subprojects: [
+              WorkspaceSubproject(
+                id: 'sub_ios',
+                projectId: 'prj_ngl',
+                name: 'ios',
+                subpath: 'apps/ios',
+              ),
+            ],
+          ),
+        ],
+      ),
+      Workspace(id: 'ws_pers', name: 'Personal'),
+    ];
+
+    final byPath = resolveWorkspaceHierarchyTarget(
+      workspaces,
+      'ws_pers',
+      nodePath: 'modemobile/ngl-app/ios',
+    );
+    expect(byPath.workspaceId, 'ws_mode');
+    expect(byPath.projectId, 'prj_ngl');
+    expect(byPath.subprojectId, 'sub_ios');
+    expect(byPath.nodePath, 'Modemobile/ngl-app/ios');
+
+    final byIds = resolveWorkspaceHierarchyTarget(
+      workspaces,
+      'ws_pers',
+      subprojectId: 'sub_ios',
+      nodePath: 'OldName/old-proj/ios',
+    );
+    expect(byIds.workspaceId, 'ws_mode');
+    expect(byIds.projectId, 'prj_ngl');
+    expect(byIds.subprojectId, 'sub_ios');
+    expect(byIds.nodePath, 'Modemobile/ngl-app/ios');
+
+    final fallback = resolveWorkspaceHierarchyTarget(workspaces, 'ws_pers');
+    expect(fallback.workspaceId, 'ws_pers');
+    expect(fallback.projectId, '');
+    expect(fallback.subprojectId, '');
   });
 
   test('resolveActiveWorkspace restores persisted ID or falls back to first',

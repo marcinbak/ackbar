@@ -815,6 +815,9 @@ class ApiClient {
     String cwd = '',
     String? host,
     String? nodePath,
+    String? workspaceId,
+    String? projectId,
+    String? subprojectId,
     String? name,
     String? accountId,
     String engineType = 'tmux',
@@ -825,11 +828,17 @@ class ApiClient {
     final clean = _cleanUrl(hostUrl);
     final uri = Uri.parse('$clean/v1/sessions/spawn');
     try {
+      final cleanCwd = cwd.trim();
       final payload = <String, dynamic>{
         'agent': agent,
-        if (cwd.isNotEmpty || !isSupervisor) 'cwd': cwd,
+        if (cleanCwd.isNotEmpty) 'cwd': cleanCwd,
         if (host != null && host.isNotEmpty) 'host': host,
         if (nodePath != null && nodePath.isNotEmpty) 'node_path': nodePath,
+        if (workspaceId != null && workspaceId.isNotEmpty)
+          'workspace_id': workspaceId,
+        if (projectId != null && projectId.isNotEmpty) 'project_id': projectId,
+        if (subprojectId != null && subprojectId.isNotEmpty)
+          'subproject_id': subprojectId,
         if (name != null && name.isNotEmpty) 'name': name,
         if (accountId != null && accountId.isNotEmpty) 'account_id': accountId,
         'engine_type': engineType,
@@ -842,7 +851,7 @@ class ApiClient {
             headers: _headers(authToken, {'Content-Type': 'application/json'}),
             body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 135));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }

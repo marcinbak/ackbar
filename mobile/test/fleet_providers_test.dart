@@ -773,6 +773,87 @@ void main() {
     });
 
     test(
+        'FleetSessionsNotifier.spawnSession forwards workspaceId, projectId, subprojectId and omits empty cwd',
+        () async {
+      Map<String, dynamic>? capturedBody;
+
+      final customMock = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'managed-sess-1',
+              'id': 'claude-code:local:managed-sess-1',
+              'cwd': '/Users/dev/Ackbar/workspaces/Modemobile/ngl-app/ios',
+            }),
+            200,
+          );
+        } else if (request.url.path == '/v1/sessions') {
+          return http.Response('[]', 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final testApi = ApiClient(client: customMock);
+      final testSse = SSEClient(client: customMock);
+      addTearDown(() {
+        testApi.dispose();
+        testSse.dispose();
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(testApi),
+          sseClientProvider.overrideWithValue(testSse),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).addHost(
+            HostRecord(
+              name: 'local',
+              url: 'http://127.0.0.1:7777',
+              online: true,
+              latencyMs: 1,
+              version: 'v0.2.1',
+              uptime: 'Active',
+              sessionsCount: 0,
+              createdAt: DateTime.now(),
+            ),
+          );
+
+      final result =
+          await container.read(fleetSessionsProvider.notifier).spawnSession(
+                hostName: 'local',
+                agent: 'claude-code',
+                cwd: '',
+                nodePath: 'Modemobile/ngl-app/ios',
+                workspaceId: 'ws_mode',
+                projectId: 'prj_ngl',
+                subprojectId: 'sub_ios',
+              );
+
+      expect(result, isNotNull);
+      expect(capturedBody, isNotNull);
+      expect(capturedBody!.containsKey('cwd'), isFalse);
+      expect(capturedBody!['workspace_id'], equals('ws_mode'));
+      expect(capturedBody!['project_id'], equals('prj_ngl'));
+      expect(capturedBody!['subproject_id'], equals('sub_ios'));
+      expect(capturedBody!['node_path'], equals('Modemobile/ngl-app/ios'));
+
+      final sessions = container.read(fleetSessionsProvider);
+      final spawned = sessions.firstWhere(
+        (s) => s.id == 'claude-code:local:managed-sess-1',
+      );
+      expect(spawned.workspaceId, equals('ws_mode'));
+      expect(spawned.projectId, equals('prj_ngl'));
+      expect(spawned.subprojectId, equals('sub_ios'));
+      expect(spawned.cwd,
+          equals('/Users/dev/Ackbar/workspaces/Modemobile/ngl-app/ios'));
+    });
+
+    test(
         'hostAgentDiscoveryProvider fetches agent discovery using matching host url and token',
         () async {
       SharedPreferences.setMockInitialValues({});

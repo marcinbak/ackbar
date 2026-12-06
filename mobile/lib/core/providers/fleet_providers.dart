@@ -887,8 +887,11 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
   Future<Map<String, dynamic>?> spawnSession({
     required String hostName,
     required String agent,
-    required String cwd,
+    String cwd = '',
     String? nodePath,
+    String? workspaceId,
+    String? projectId,
+    String? subprojectId,
     String? name,
     String? accountId,
     String engineType = 'tmux',
@@ -905,6 +908,9 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       cwd: cwd,
       host: 'local',
       nodePath: nodePath,
+      workspaceId: workspaceId,
+      projectId: projectId,
+      subprojectId: subprojectId,
       name: name,
       accountId: accountId,
       engineType: engineType,
@@ -927,16 +933,26 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
         final sessionId =
             result['id']?.toString() ?? '$agent:$resolvedHostName:$nativeId';
         final now = DateTime.now();
+        final resolvedCwd = result['cwd']?.toString() ?? cwd;
+        final resolvedNodePath =
+            result['node_path']?.toString() ?? nodePath ?? '';
+        final pathBasis =
+            resolvedCwd.isNotEmpty ? resolvedCwd : resolvedNodePath;
         final fallbackTitle = (name != null && name.trim().isNotEmpty)
             ? name.trim()
-            : cwd.split('/').where((p) => p.isNotEmpty).lastOrNull ?? agent;
+            : pathBasis.split('/').where((p) => p.isNotEmpty).lastOrNull ??
+                agent;
         spawnedSession = Session(
           id: sessionId,
           agent: agent,
           host: resolvedHostName,
           nativeId: nativeId,
-          cwd: cwd,
-          nodePath: nodePath ?? '',
+          cwd: resolvedCwd,
+          nodePath: resolvedNodePath,
+          workspaceId: result['workspace_id']?.toString() ?? workspaceId ?? '',
+          projectId: result['project_id']?.toString() ?? projectId ?? '',
+          subprojectId:
+              result['subproject_id']?.toString() ?? subprojectId ?? '',
           name: fallbackTitle,
           customTitle: name ?? '',
           firstPrompt: prompt ?? '',

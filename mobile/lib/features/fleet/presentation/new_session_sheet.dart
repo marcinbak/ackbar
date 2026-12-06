@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/models/host.dart';
 import '../../../core/models/session.dart';
+import '../../../core/models/workspace.dart';
 import '../../../core/providers/fleet_providers.dart';
+import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
@@ -15,12 +17,20 @@ class NewSessionSheet extends ConsumerStatefulWidget {
   final String? prefillCwd;
   final String? prefillFolder;
   final String? prefillHost;
+  final String? initialNodePath;
+  final String? initialWorkspaceId;
+  final String? initialProjectId;
+  final String? initialSubprojectId;
 
   const NewSessionSheet({
     super.key,
     this.prefillCwd,
     this.prefillFolder,
     this.prefillHost,
+    this.initialNodePath,
+    this.initialWorkspaceId,
+    this.initialProjectId,
+    this.initialSubprojectId,
   });
 
   static Future<Session?> show(
@@ -28,6 +38,10 @@ class NewSessionSheet extends ConsumerStatefulWidget {
     String? prefillCwd,
     String? prefillFolder,
     String? prefillHost,
+    String? initialNodePath,
+    String? initialWorkspaceId,
+    String? initialProjectId,
+    String? initialSubprojectId,
   }) {
     return AdaptiveSideSheet.show<Session>(
       context,
@@ -35,6 +49,10 @@ class NewSessionSheet extends ConsumerStatefulWidget {
         prefillCwd: prefillCwd,
         prefillFolder: prefillFolder,
         prefillHost: prefillHost,
+        initialNodePath: initialNodePath,
+        initialWorkspaceId: initialWorkspaceId,
+        initialProjectId: initialProjectId,
+        initialSubprojectId: initialSubprojectId,
       ),
     );
   }
@@ -53,6 +71,10 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
   String _selectedAgent = 'claude-code';
   String _selectedHost = 'local';
   String _engineType = 'tmux';
+  String? _selectedWorkspaceId;
+  String? _selectedProjectId;
+  String? _selectedSubprojectId;
+  bool _hierarchyInitialized = false;
   bool _showAdvanced = false;
   bool _isLaunching = false;
   String? _errorMessage;
@@ -80,10 +102,15 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
   @override
   void initState() {
     super.initState();
-    _cwdController = TextEditingController(text: widget.prefillCwd ?? '');
+    final initialCwd = widget.prefillCwd ?? '';
+    final initialGroup = widget.initialNodePath ?? widget.prefillFolder ?? '';
+    _cwdController = TextEditingController(text: initialCwd);
     _titleController = TextEditingController();
     _promptController = TextEditingController();
-    _groupController = TextEditingController(text: widget.prefillFolder ?? '');
+    _groupController = TextEditingController(text: initialGroup);
+    if (initialCwd.isNotEmpty) {
+      _showAdvanced = true;
+    }
 
     if (widget.prefillHost != null && widget.prefillHost!.isNotEmpty) {
       _selectedHost = widget.prefillHost!;
@@ -99,13 +126,78 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
     super.dispose();
   }
 
-  void _onLaunch() async {
-    if (!_formKey.currentState!.validate()) return;
+  ({Workspace? ws, WorkspaceProject? proj, WorkspaceSubproject? sub})
+      _resolveCurrentSelection(List<Workspace> workspaces) {
+    Workspace? ws;
+    if (_selectedWorkspaceId != null && _selectedWorkspaceId!.isNotEmpty) {
+      for (final w in workspaces) {
+        if (w.id == _selectedWorkspaceId) {
+          ws = w;
+          break;
+        }
+      }
+    }
+    WorkspaceProject? proj;
+    if (ws != null &&
+        _selectedProjectId != null &&
+        _selectedProjectId!.isNotEmpty) {
+      for (final p in ws.projects) {
+        if (p.id == _selectedProjectId) {
+          proj = p;
+          break;
+        }
+      }
+    }
+    WorkspaceSubproject? sub;
+    if (proj != null &&
+        _selectedSubprojectId != null &&
+        _selectedSubprojectId!.isNotEmpty) {
+      for (final s in proj.subprojects) {
+        if (s.id == _selectedSubprojectId) {
+          sub = s;
+          break;
+        }
+      }
+    }
+    return (ws: ws, proj: proj, sub: sub);
+  }
 
+  bool get _hasSelectedHierarchy =>
+      (_selectedWorkspaceId?.isNotEmpty ?? false) ||
+      (_selectedProjectId?.isNotEmpty ?? false) ||
+      (_selectedSubprojectId?.isNotEmpty ?? false);
+
+  void _onLaunch() async {
     final cwd = _cwdController.text.trim();
     final title = _titleController.text.trim();
     final prompt = _promptController.text.trim();
     final group = _groupController.text.trim();
+
+    final workspaces = ref.read(workspacesProvider);
+    final sel = _resolveCurrentSelection(workspaces);
+    final hasTarget = sel.ws != null ||
+        sel.proj != null ||
+        sel.sub != null ||
+        group.isNotEmpty;
+
+    if (!hasTarget && cwd.isEmpty) {
+      setState(() {
+        _showAdvanced = true;
+        _errorMessage =
+            'Select a workspace/project or enter a custom working directory.';
+      });
+      return;
+    }
+
+    if (_showAdvanced && !(_formKey.currentState?.validate() ?? true)) return;
+
+    final resolvedNodePath = sel.ws != null
+        ? [
+            sel.ws!.name,
+            if (sel.proj != null) sel.proj!.name,
+            if (sel.sub != null) sel.sub!.name,
+          ].join('/')
+        : group;
 
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -122,7 +214,10 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
         cwd: cwd,
         name: title.isNotEmpty ? title : null,
         prompt: prompt.isNotEmpty ? prompt : null,
-        nodePath: group.isNotEmpty ? group : null,
+        nodePath: resolvedNodePath.isNotEmpty ? resolvedNodePath : null,
+        workspaceId: sel.ws?.id,
+        projectId: sel.proj?.id,
+        subprojectId: sel.sub?.id,
         engineType: _engineType,
       );
     } catch (_) {
@@ -158,15 +253,25 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
         spawnedSession = spawnedSession.copyWith(host: _selectedHost);
       }
 
+      final resolvedCwd = result['cwd']?.toString() ?? cwd;
+      final fallbackNameBasis =
+          resolvedCwd.isNotEmpty ? resolvedCwd : resolvedNodePath;
       spawnedSession ??= Session(
         id: result['id']?.toString() ??
             '$_selectedAgent-$_selectedHost-${result['session_id'] ?? ''}',
         nativeId: result['session_id']?.toString() ?? '',
         agent: _selectedAgent,
-        cwd: cwd,
+        cwd: resolvedCwd,
+        nodePath: resolvedNodePath,
+        workspaceId: sel.ws?.id ?? '',
+        projectId: sel.proj?.id ?? '',
+        subprojectId: sel.sub?.id ?? '',
         name: title.isNotEmpty
             ? title
-            : cwd.split('/').where((p) => p.isNotEmpty).lastOrNull ??
+            : fallbackNameBasis
+                    .split('/')
+                    .where((p) => p.isNotEmpty)
+                    .lastOrNull ??
                 _selectedAgent,
         host: _selectedHost.isNotEmpty ? _selectedHost : 'local',
         engineType: _engineType,
@@ -219,6 +324,34 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
   Widget build(BuildContext context) {
     final hosts = ref.watch(hostsListProvider);
     final knownPaths = ref.watch(knownProjectPathsProvider);
+    final workspaces = ref.watch(workspacesProvider);
+    final activeWorkspace = ref.watch(activeWorkspaceProvider);
+
+    if (!_hierarchyInitialized && workspaces.isNotEmpty) {
+      final resolved = resolveWorkspaceHierarchyTarget(
+        workspaces,
+        activeWorkspace?.id,
+        nodePath: widget.initialNodePath ?? widget.prefillFolder,
+        workspaceId: widget.initialWorkspaceId,
+        projectId: widget.initialProjectId,
+        subprojectId: widget.initialSubprojectId,
+      );
+      _selectedWorkspaceId =
+          resolved.workspaceId.isNotEmpty ? resolved.workspaceId : null;
+      _selectedProjectId =
+          resolved.projectId.isNotEmpty ? resolved.projectId : null;
+      _selectedSubprojectId =
+          resolved.subprojectId.isNotEmpty ? resolved.subprojectId : null;
+      _hierarchyInitialized = true;
+    }
+
+    final selection = _resolveCurrentSelection(workspaces);
+    final selectedWs = selection.ws;
+    final selectedProj = selection.proj;
+    final selectedSub = selection.sub;
+    _selectedWorkspaceId = selectedWs?.id;
+    _selectedProjectId = selectedProj?.id;
+    _selectedSubprojectId = selectedSub?.id;
 
     // Ensure selected host is valid and normalized case-insensitively before watching discovery
     if (hosts.isNotEmpty) {
@@ -643,87 +776,156 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                 ),
               AppSpacing.gapH16,
 
-              // Working Directory Input
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('WORKING DIRECTORY (REQUIRED)',
+              if (workspaces.isNotEmpty) ...[
+                Text('WORKSPACE',
+                    style: AppTypography.codeXs.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: AppSpacing.roundedMd,
+                    border:
+                        Border.all(color: AppColors.outlineSubtle, width: 1),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const Key('new_session_workspace_dropdown'),
+                      value: selectedWs?.id ?? '',
+                      isExpanded: true,
+                      dropdownColor: AppColors.surface,
+                      items: [
+                        DropdownMenuItem<String>(
+                          value: '',
+                          child: Text('(Unassigned)',
+                              style: AppTypography.bodySmall
+                                  .copyWith(color: AppColors.textMuted)),
+                        ),
+                        ...workspaces.map((ws) {
+                          return DropdownMenuItem<String>(
+                            value: ws.id,
+                            child: Text(ws.name,
+                                style: AppTypography.bodySmall
+                                    .copyWith(color: AppColors.textPrimary)),
+                          );
+                        }),
+                      ],
+                      onChanged: (val) {
+                        setState(() {
+                          _hierarchyInitialized = true;
+                          _selectedWorkspaceId =
+                              (val != null && val.isNotEmpty) ? val : null;
+                          _selectedProjectId = null;
+                          _selectedSubprojectId = null;
+                          _errorMessage = null;
+                        });
+                      },
+                    ),
+                  ),
+                ),
+                AppSpacing.gapH12,
+                if (selectedWs != null) ...[
+                  Text('PROJECT',
                       style: AppTypography.codeXs.copyWith(
                           color: AppColors.textSecondary,
                           fontWeight: FontWeight.w700)),
-                  if (_cwdController.text.isNotEmpty)
-                    InkWell(
-                      onTap: () => setState(() => _cwdController.clear()),
-                      child: Text('CLEAR',
-                          style: AppTypography.codeXs.copyWith(
-                              color: AppColors.infoCyan, fontSize: 10)),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: AppSpacing.roundedMd,
+                      border:
+                          Border.all(color: AppColors.outlineSubtle, width: 1),
                     ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              TextFormField(
-                controller: _cwdController,
-                style: AppTypography.bodySmall.copyWith(
-                    color: AppColors.textPrimary, fontFamily: 'monospace'),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Working directory is required';
-                  }
-                  return null;
-                },
-                decoration: InputDecoration(
-                  hintText: 'e.g. ~/Work/Ackbar or /Users/dev/project',
-                  hintStyle: AppTypography.bodySmall
-                      .copyWith(color: AppColors.textMuted),
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.folder_open_rounded,
-                      size: 18, color: AppColors.infoCyan),
-                  suffixIcon: _cwdController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded,
-                              size: 16, color: AppColors.textMuted),
-                          onPressed: () =>
-                              setState(() => _cwdController.clear()),
-                        )
-                      : null,
-                ),
-              ),
-
-              // Recent project path suggestions
-              if (knownPaths.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 28,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: knownPaths.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 6),
-                    itemBuilder: (context, idx) {
-                      final path = knownPaths[idx];
-                      final basename = path
-                              .split('/')
-                              .where((p) => p.isNotEmpty)
-                              .lastOrNull ??
-                          path;
-                      return ActionChip(
-                        label: Text(basename,
-                            style: AppTypography.codeXs.copyWith(
-                                fontSize: 10, color: AppColors.textSecondary)),
-                        backgroundColor: AppColors.surfaceHighlight,
-                        side: const BorderSide(
-                            color: AppColors.outlineSubtle, width: 0.8),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        onPressed: () {
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        key: const Key('new_session_project_dropdown'),
+                        value: selectedProj?.id ?? '',
+                        isExpanded: true,
+                        dropdownColor: AppColors.surface,
+                        items: [
+                          DropdownMenuItem<String>(
+                            value: '',
+                            child: Text('(Workspace root)',
+                                style: AppTypography.bodySmall
+                                    .copyWith(color: AppColors.textMuted)),
+                          ),
+                          ...selectedWs.projects.map((proj) {
+                            return DropdownMenuItem<String>(
+                              value: proj.id,
+                              child: Text(proj.name,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: AppColors.textPrimary)),
+                            );
+                          }),
+                        ],
+                        onChanged: (val) {
                           setState(() {
-                            _cwdController.text = path;
+                            _selectedProjectId =
+                                (val != null && val.isNotEmpty) ? val : null;
+                            _selectedSubprojectId = null;
+                            _errorMessage = null;
                           });
                         },
-                      );
-                    },
+                      ),
+                    ),
                   ),
-                ),
+                  AppSpacing.gapH12,
+                ],
+                if (selectedProj != null &&
+                    selectedProj.subprojects.isNotEmpty) ...[
+                  Text('SUBPROJECT (OPTIONAL)',
+                      style: AppTypography.codeXs.copyWith(
+                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: AppSpacing.roundedMd,
+                      border:
+                          Border.all(color: AppColors.outlineSubtle, width: 1),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        key: const Key('new_session_subproject_dropdown'),
+                        value: selectedSub?.id ?? '',
+                        isExpanded: true,
+                        dropdownColor: AppColors.surface,
+                        items: [
+                          DropdownMenuItem<String>(
+                            value: '',
+                            child: Text('(Project root)',
+                                style: AppTypography.bodySmall
+                                    .copyWith(color: AppColors.textMuted)),
+                          ),
+                          ...selectedProj.subprojects.map((sub) {
+                            return DropdownMenuItem<String>(
+                              value: sub.id,
+                              child: Text(sub.name,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: AppColors.textPrimary)),
+                            );
+                          }),
+                        ],
+                        onChanged: (val) {
+                          setState(() {
+                            _selectedSubprojectId =
+                                (val != null && val.isNotEmpty) ? val : null;
+                            _errorMessage = null;
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  AppSpacing.gapH12,
+                ],
+                AppSpacing.gapH4,
               ],
-              AppSpacing.gapH16,
 
               // Engine Type Toggle (Tmux vs Headless)
               Text('EXECUTION ENGINE',
@@ -848,8 +1050,8 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                       const SizedBox(width: 4),
                       Text(
                         _showAdvanced
-                            ? 'HIDE OPTIONS'
-                            : 'OPTIONAL CONFIGURATION (Title, Prompt, Group)',
+                            ? 'HIDE ADVANCED OPTIONS'
+                            : 'ADVANCED (Custom Directory, Title, Prompt)',
                         style: AppTypography.codeXs
                             .copyWith(color: AppColors.textMuted, fontSize: 10),
                       ),
@@ -860,7 +1062,88 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
 
               if (_showAdvanced) ...[
                 AppSpacing.gapH12,
-                // Session Custom Title
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('CUSTOM WORKING DIRECTORY (OPTIONAL)',
+                        style: AppTypography.codeXs.copyWith(
+                            color: AppColors.textSecondary,
+                            fontWeight: FontWeight.w700)),
+                    if (_cwdController.text.isNotEmpty)
+                      InkWell(
+                        onTap: () => setState(() => _cwdController.clear()),
+                        child: Text('CLEAR',
+                            style: AppTypography.codeXs.copyWith(
+                                color: AppColors.infoCyan, fontSize: 10)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                TextFormField(
+                  key: const Key('new_session_cwd_input'),
+                  controller: _cwdController,
+                  style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.textPrimary, fontFamily: 'monospace'),
+                  validator: (val) {
+                    final hasTarget = _hasSelectedHierarchy ||
+                        _groupController.text.trim().isNotEmpty;
+                    if (!hasTarget && (val == null || val.trim().isEmpty)) {
+                      return 'Select a workspace/project or enter a custom working directory.';
+                    }
+                    return null;
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Managed workspace (auto)',
+                    hintStyle: AppTypography.bodySmall
+                        .copyWith(color: AppColors.textMuted),
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.folder_open_rounded,
+                        size: 18, color: AppColors.infoCyan),
+                    suffixIcon: _cwdController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded,
+                                size: 16, color: AppColors.textMuted),
+                            onPressed: () =>
+                                setState(() => _cwdController.clear()),
+                          )
+                        : null,
+                  ),
+                ),
+                if (knownPaths.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 28,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: knownPaths.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      itemBuilder: (context, idx) {
+                        final path = knownPaths[idx];
+                        final basename = path
+                                .split('/')
+                                .where((p) => p.isNotEmpty)
+                                .lastOrNull ??
+                            path;
+                        return ActionChip(
+                          label: Text(basename,
+                              style: AppTypography.codeXs.copyWith(
+                                  fontSize: 10,
+                                  color: AppColors.textSecondary)),
+                          backgroundColor: AppColors.surfaceHighlight,
+                          side: const BorderSide(
+                              color: AppColors.outlineSubtle, width: 0.8),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          onPressed: () {
+                            setState(() {
+                              _cwdController.text = path;
+                            });
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                AppSpacing.gapH12,
                 Text('SESSION TITLE (OPTIONAL)',
                     style: AppTypography.codeXs
                         .copyWith(color: AppColors.textSecondary)),
@@ -874,8 +1157,6 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                   ),
                 ),
                 AppSpacing.gapH12,
-
-                // Initial Prompt
                 Text('INITIAL PROMPT (OPTIONAL)',
                     style: AppTypography.codeXs
                         .copyWith(color: AppColors.textSecondary)),
@@ -889,21 +1170,21 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                     isDense: true,
                   ),
                 ),
-                AppSpacing.gapH12,
-
-                // Group / Category
-                Text('PROJECT GROUP (OPTIONAL)',
-                    style: AppTypography.codeXs
-                        .copyWith(color: AppColors.textSecondary)),
-                const SizedBox(height: 4),
-                TextFormField(
-                  controller: _groupController,
-                  style: AppTypography.bodySmall,
-                  decoration: const InputDecoration(
-                    hintText: 'e.g. Ackbar / Mobile',
-                    isDense: true,
+                if (workspaces.isEmpty) ...[
+                  AppSpacing.gapH12,
+                  Text('PROJECT GROUP (OPTIONAL)',
+                      style: AppTypography.codeXs
+                          .copyWith(color: AppColors.textSecondary)),
+                  const SizedBox(height: 4),
+                  TextFormField(
+                    controller: _groupController,
+                    style: AppTypography.bodySmall,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. Ackbar / Mobile',
+                      isDense: true,
+                    ),
                   ),
-                ),
+                ],
               ],
               AppSpacing.gapH20,
 
