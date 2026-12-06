@@ -36,6 +36,8 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 
 ### 🖥️ 1. Multi-Tab Terminal Multiplexer
 * **Header Workspace Switcher & Defaults ([`workspaces.js`](../web/js/workspaces.js), [`index.html`](../web/index.html), [`modals.js`](../web/js/modals.js)):** `#workspaceSelect` sits between `#appVersion` and `#appModeSwitcher`, persists the selected `workspace_id` in `localStorage` (`ackbar.active_workspace_id`), scopes the sidebar tree (`Project` → optional `Subproject`) and Work Board strictly to the active workspace, refreshes on `workspaces_updated` SSE events, and exposes workspace `default_agent` / per-agent `account_id` configuration in **⚙️ Settings**.
+* **Managed Workspace Spawn Modal ([`modals.js`](../web/js/modals.js), [`workspaces.js`](../web/js/workspaces.js)):** Uses Workspace/Project/Subproject selectors with an optional collapsed Advanced directory override (`Managed workspace (auto)`).
+* **Project & Subproject Modal ([`modals.js`](../web/js/modals.js), [`api.js`](../web/js/api.js)):** Calls `/v1/workspaces/{id}/projects` and `/v1/projects/{id}/subprojects` with `git_url` and optional monorepo `subpath`.
 * **Multi-Tab Terminal Multiplexer:** Powered by `xterm.js` with `FitAddon`, `WebLinksAddon`, and `WebglAddon` (where hardware acceleration is available).
 * **OSC 8 Hyperlinks ([`terminal.js`](../web/js/terminal.js), [`tabs.js`](../web/js/tabs.js)):** `createTerminalLinkHandler` opens `http:`/`https:` links with `noopener,noreferrer` and shows hover URL tooltips.
 * Attach simultaneously to multiple local and remote agent sessions.
@@ -77,7 +79,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 
 ### ⚡ 3. Command Palette (`Cmd+K` / `Ctrl+K`)
 * Instant fuzzy search across all sessions, projects, and remote hosts.
-* Quick actions: spawn session, switch tab, open in VS Code, and filter by status.
+* Quick actions: spawn session (forwarding `workspace_id`, `project_id`, `subproject_id`; omitting empty `cwd`), switch tab, open VS Code, filter status.
 
 ### 💻 4. One-Click VS Code Bridge
 * Right-click any session or click the editor button to open the exact workspace in VS Code.
@@ -111,7 +113,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **Canonical `tree_nodes` Scoping & Moves (`web/js/tasks-project.js`):** Tasks bind to canonical `tree_nodes` paths. Project filters match descendants. Clicking `.task-project-tag` opens `showMoveTaskModal` to move tasks.
 * **Unified Project Node Selector:** Modal pickers in New Task, Edit Task, and Move Task share canonical `tree_nodes` options (`buildProjectNodeSelectorHtml`).
 * **4-Pillar Lifecycle Columns:**
-  * `NEW`: Backlog & proposed items (`ready` / `discovered`) with a 1-click **`[▶ Start]`** button that opens a lightweight Start modal pre-filled from `node_host_paths`, spawns a dedicated `📋 Task` session bound to `task.id`, transitions the task to `IN_PROGRESS`, and opens the session tab.
+  * `NEW`: Backlog items with **[▶ Start]** modal forwarding `workspace_id`, `project_id`, `subproject_id` (omitting empty `cwd`) to spawn bound `📋 Task` sessions.
   * `IN_PROGRESS`: Active agent execution (`active`, `blocked`, `question`, `stalled`). If all worker sessions for an `IN_PROGRESS` task end without reaching `REVIEW` or `DONE`, the card is marked `stalled` with 1-click **`[▶ Resume]`**, **`[✓ Done]`**, and **`[🗑️ Delete]`** actions.
   * `REVIEW`: Human checkpoint for plans (`plan_review`), designs (`design_review`), and pull requests (`pr_review` / `in_review`).
   * `DONE`: Completed & merged tasks. Capped by default to tasks completed in the last 7 days with a **`[Show older (N)]`** toggle at the bottom of the column.
@@ -243,7 +245,7 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **`api.js`**: REST client endpoints (`/v1/sessions`, `/v1/hosts`, `/v1/nodes`, `/v1/settings`, etc.).
 * **`sse.js`**: Server-Sent Events multi-host subscriber and real-time state synchronization.
 * **`tree.js`**: Sidebar tree hierarchy, drag-and-drop reordering, O(1) tab selection, and coalesced RAF rendering.
-* **`tasks.js`**: Work & Fleet Overview Kanban board, 4-pillar task lifecycle, organization/project filters, and zero context-switch workspace tab navigation.
+* **`tasks.js`**: Work & Fleet Kanban board, 4-pillar lifecycle, workspace filters, and hierarchy-aware `[▶ Start]` launch.
 * **`tabs.js`**: Terminal and chat tab strip lifecycle, batched single-view closing, overflow menu, and persistence.
 * **`terminal.js`**: `xterm.js` terminal tabs, WebSocket PTY streams, resizing, attachment uploads, and OSC 8 link handling.
 * **`chat.js`**: Interactive chat interface, progressive reverse-NDJSON streaming, tool call formatters, and composer queue.
@@ -254,10 +256,11 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **`chat-auth.js`**: Headless OAuth login flows, `.card-auth` cards, callback relay, and `/config` popover MCP and plugin health pills.
 * **`mermaid.js`**: Mermaid flowchart and diagram parser, dark-theme renderer, zero-flicker SVG cache, and interactive Diagram/Code view switcher.
 * **`details.js`**: Right Inspector Pane (`#inspectorPanel`) controller (`openInspectorPane`, `closeInspectorPane`, `refitActiveTerminal`), session details view (`openSessionDetailsTab`), markdown plan/doc viewer (`openDocViewerTab`), and rich transcript viewer (`openTranscriptViewerTab`).
-* **`palette.js`**: Command palette fuzzy search (`Cmd+K` / `Ctrl+K`) and dispatcher launcher.
+* **`palette.js`**: Command palette fuzzy search (`Cmd+K` / `Ctrl+K`) and workspace-aware dispatcher launcher.
 * **`context-menu.js`**: Context menus for sessions, groups, tabs, and chat files.
 * **[`theme.js`](../web/js/theme.js):** Theme preset registry (`THEMES`), `applyTheme`, `resolveThemeId`, `getActiveThemeId`, and `localStorage` / `<meta name="theme-color">` sync.
-* **`modals.js`:** Modal dialogs for sessions, groups, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
+* **`modals.js`:** Modals for workspace-scoped sessions, projects/subprojects, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
+* **`workspaces.js`**: Active workspace switcher, hierarchy target resolution, and session spawn payload builder.
 * **[`fleet-update.js`](../web/js/fleet-update.js)**: Leaf singleton controller for fleet and single-host update SSE streams, `100ms` timer, `1/N` progress, and `#updateBadge` background sync.
 * **`statusbar.js`**: Status bar indicators.
 * **`app.js`**: Main module entrypoint, event listeners, and lifecycle boot.
