@@ -661,9 +661,21 @@ func GetRegisteredTools() []Tool {
 						Type:        "string",
 						Description: "Logical tree node path (e.g. 'Personal/Ackbar' or 'Modemobile/NGL/ngl-ios').",
 					},
+					"workspace_id": {
+						Type:        "string",
+						Description: "Optional workspace ID (e.g. 'ws_...'). Resolves managed workspace checkout when directory is omitted.",
+					},
+					"project_id": {
+						Type:        "string",
+						Description: "Optional project ID (e.g. 'prj_...'). Resolves managed project checkout when directory is omitted.",
+					},
+					"subproject_id": {
+						Type:        "string",
+						Description: "Optional subproject ID (e.g. 'sub_...'). Resolves monorepo subpath or independent subproject checkout.",
+					},
 					"directory": {
 						Type:        "string",
-						Description: "Working directory on the target host. Optional if node_path is provided.",
+						Description: "Working directory on the target host. Optional when node_path or hierarchy IDs are provided.",
 					},
 					"agent": {
 						Type:        "string",
@@ -2030,9 +2042,12 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 	targetHost := getString(args, "target_host")
 	reqCaps := getStringSlice(args, "required_capabilities")
 	nodePath := getString(args, "node_path")
+	workspaceID := getString(args, "workspace_id")
+	projectID := getString(args, "project_id")
+	subprojectID := getString(args, "subproject_id")
 	isSupervisor, _ := getBool(args, "is_supervisor")
 	if targetHost == "" {
-		if len(reqCaps) > 0 || (nodePath != "" && !isSupervisor) {
+		if len(reqCaps) > 0 || ((nodePath != "" || workspaceID != "" || projectID != "" || subprojectID != "") && !isSupervisor) {
 			targetHost = "auto"
 		} else {
 			targetHost = "local"
@@ -2060,6 +2075,9 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 		"agent":                 agent,
 		"cwd":                   directory,
 		"node_path":             nodePath,
+		"workspace_id":          workspaceID,
+		"project_id":            projectID,
+		"subproject_id":         subprojectID,
 		"name":                  title,
 		"prompt":                prompt,
 		"is_supervisor":         isSupervisor,

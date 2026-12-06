@@ -464,6 +464,7 @@ func (s *Server) handleProjectSubprojects(w http.ResponseWriter, r *http.Request
 			Name       string `json:"name"`
 			ProjectDir string `json:"project_dir"`
 			GitURL     string `json:"git_url"`
+			Subpath    string `json:"subpath"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
@@ -475,6 +476,7 @@ func (s *Server) handleProjectSubprojects(w http.ResponseWriter, r *http.Request
 			Name:       dto.Name,
 			ProjectDir: dto.ProjectDir,
 			GitURL:     dto.GitURL,
+			Subpath:    dto.Subpath,
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
@@ -533,6 +535,7 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 			Name       *string `json:"name"`
 			ProjectDir *string `json:"project_dir"`
 			GitURL     *string `json:"git_url"`
+			Subpath    *string `json:"subpath"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
@@ -546,6 +549,9 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.GitURL != nil {
 			existing.GitURL = *req.GitURL
+		}
+		if req.Subpath != nil {
+			existing.Subpath = *req.Subpath
 		}
 		existing.UpdatedAt = time.Now().UTC()
 		if err := s.db.UpdateSubproject(existing); err != nil {

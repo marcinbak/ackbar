@@ -145,6 +145,13 @@ func NewServerWithPlugins(db *DB, plugins ...agent.Plugin) (*Server, error) {
 		_ = db.MigrateLocalSessions(host)
 		s.pruneForeignSessions()
 	}
+	if db != nil {
+		if count, err := db.BackfillHierarchyGitURLs(s.HostName()); err != nil {
+			log.Printf("[Daemon] Warning: git_url backfill failed: %v", err)
+		} else if count > 0 {
+			log.Printf("[Daemon] Backfilled git_url on %d hierarchy entries", count)
+		}
+	}
 	s.headless.ReattachLiveWorkers()
 	return s, nil
 }
@@ -234,6 +241,9 @@ func (s *Server) SetHostIdentity(hostName, displayName string) {
 		if s.HostName() != "local" {
 			_ = s.db.MigrateLocalSessions(s.HostName())
 			s.pruneForeignSessions()
+			if count, err := s.db.BackfillHierarchyGitURLs(s.HostName()); err == nil && count > 0 {
+				log.Printf("[Daemon] Backfilled git_url on %d hierarchy entries", count)
+			}
 		}
 	}
 }
@@ -937,11 +947,15 @@ func (s *Server) populateDefaultSettings(settings map[string]string) map[string]
 		"ntfy_server":                 "https://ntfy.sh",
 		"ntfy_topic":                  "",
 		"web_theme":                   "warm-dark",
+		"workspaces_root":             defaultWorkspacesRoot,
 	}
 	for k, v := range defaults {
 		if _, exists := settings[k]; !exists {
 			settings[k] = v
 		}
+	}
+	if strings.TrimSpace(settings["workspaces_root"]) == "" {
+		settings["workspaces_root"] = defaultWorkspacesRoot
 	}
 	settings["web_theme"] = normalizeWebTheme(settings["web_theme"])
 	settings["host_name"] = s.HostName()
@@ -982,6 +996,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if theme, ok := req["web_theme"]; ok {
 			req["web_theme"] = normalizeWebTheme(theme)
+		}
+		if rawRoot, ok := req["workspaces_root"]; ok {
+			cleanedRoot, err := s.validateWorkspacesRootSetting(rawRoot)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			req["workspaces_root"] = cleanedRoot
 		}
 
 		if err := s.db.SetSettings(req); err != nil {

@@ -1767,37 +1767,39 @@ func (s *Server) deleteSessionFilesOnDisk(sess *Session) {
 	}
 }
 
+type spawnRequest struct {
+	Agent                string   `json:"agent"`
+	Cwd                  string   `json:"cwd"`
+	Host                 string   `json:"host"`
+	TargetHost           string   `json:"target_host"`
+	RequiredCapabilities []string `json:"required_capabilities"`
+	NodePath             string   `json:"node_path"`
+	Name                 string   `json:"name"`
+	AccountID            string   `json:"account_id"`
+	EngineType           string   `json:"engine_type"`
+	Prompt               string   `json:"prompt"`
+	IsSupervisor         bool     `json:"is_supervisor"`
+	TaskID               string   `json:"task_id"`
+	CurrentTaskID        string   `json:"current_task_id"`
+	TaskKind             string   `json:"task_kind"`
+	RepoNodePath         string   `json:"repo_node_path"`
+	WorkspaceID          string   `json:"workspace_id"`
+	ProjectID            string   `json:"project_id"`
+	SubprojectID         string   `json:"subproject_id"`
+	Model                string   `json:"model"`
+	Effort               string   `json:"effort"`
+	PermissionMode       string   `json:"permission_mode"`
+	YoloMode             *bool    `json:"yolo_mode"`
+	ExtraDirs            []string `json:"extra_dirs"`
+}
+
 func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	var req struct {
-		Agent                string   `json:"agent"`
-		Cwd                  string   `json:"cwd"`
-		Host                 string   `json:"host"`
-		TargetHost           string   `json:"target_host"`
-		RequiredCapabilities []string `json:"required_capabilities"`
-		NodePath             string   `json:"node_path"`
-		Name                 string   `json:"name"`
-		AccountID            string   `json:"account_id"`
-		EngineType           string   `json:"engine_type"`
-		Prompt               string   `json:"prompt"`
-		IsSupervisor         bool     `json:"is_supervisor"`
-		TaskID               string   `json:"task_id"`
-		CurrentTaskID        string   `json:"current_task_id"`
-		TaskKind             string   `json:"task_kind"`
-		RepoNodePath         string   `json:"repo_node_path"`
-		WorkspaceID          string   `json:"workspace_id"`
-		ProjectID            string   `json:"project_id"`
-		SubprojectID         string   `json:"subproject_id"`
-		Model                string   `json:"model"`
-		Effort               string   `json:"effort"`
-		PermissionMode       string   `json:"permission_mode"`
-		YoloMode             *bool    `json:"yolo_mode"`
-		ExtraDirs            []string `json:"extra_dirs"`
-	}
+	var req spawnRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid payload", http.StatusBadRequest)
@@ -1809,7 +1811,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.NodePath == "" && req.RepoNodePath != "" {
 		req.NodePath = req.RepoNodePath
 	}
-	if req.NodePath == "" && (req.WorkspaceID != "" || req.ProjectID != "") && s.db != nil {
+	if req.NodePath == "" && (req.WorkspaceID != "" || req.ProjectID != "" || req.SubprojectID != "") && s.db != nil {
 		req.NodePath = s.db.ResolveHierarchyNodePath(req.WorkspaceID, req.ProjectID, req.SubprojectID)
 	}
 	if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
@@ -1907,8 +1909,8 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		req.Model = normalized
 	}
 
-	if req.Cwd == "" && req.NodePath == "" && req.RepoNodePath == "" {
-		http.Error(w, "Missing cwd or node_path", http.StatusBadRequest)
+	if req.Cwd == "" && req.NodePath == "" && req.RepoNodePath == "" && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" {
+		http.Error(w, "Missing cwd, node_path, or hierarchy target", http.StatusBadRequest)
 		return
 	}
 
@@ -2045,47 +2047,66 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		return ""
 	}
 
-	if req.Cwd == "" || !filepath.IsAbs(req.Cwd) || req.Cwd == req.NodePath || req.Cwd == req.RepoNodePath {
-		for _, cand := range []string{req.NodePath, req.RepoNodePath, req.Cwd} {
-			if dir := resolveCwdFromNode(cand); dir != "" {
-				req.Cwd = dir
-				break
+	managedCwdResolved := false
+	cwdTrimmed := strings.TrimSpace(req.Cwd)
+	shouldTryManaged := !req.IsSupervisor && (cwdTrimmed == "" ||
+		(req.NodePath != "" && cwdTrimmed == req.NodePath) ||
+		(req.RepoNodePath != "" && cwdTrimmed == req.RepoNodePath))
+	if shouldTryManaged {
+		resolved, mErr := s.resolveManagedSpawnCwd(r.Context(), &req)
+		if mErr != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(mErr, ErrHierarchyNotFound):
+				status = http.StatusNotFound
+			case errors.Is(mErr, ErrHierarchyInvalid), errors.Is(mErr, ErrInvalidGitURL):
+				status = http.StatusBadRequest
+			}
+			http.Error(w, mErr.Error(), status)
+			return
+		}
+		managedCwdResolved = resolved
+	}
+
+	home := s.effectiveHomeDir()
+	if !managedCwdResolved {
+		if req.Cwd == "" || !filepath.IsAbs(req.Cwd) || req.Cwd == req.NodePath || req.Cwd == req.RepoNodePath {
+			for _, cand := range []string{req.NodePath, req.RepoNodePath, req.Cwd} {
+				if dir := resolveCwdFromNode(cand); dir != "" {
+					req.Cwd = dir
+					break
+				}
 			}
 		}
-	}
 
-	if req.Cwd == "" {
-		req.Cwd = "~"
-	}
-
-	// Expand ~ to user home directory and ensure directory exists
-	home := s.homeDir
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if strings.HasPrefix(req.Cwd, "~/") && home != "" {
-		req.Cwd = filepath.Join(home, req.Cwd[2:])
-	} else if req.Cwd == "~" && home != "" {
-		req.Cwd = home
-	}
-	if !filepath.IsAbs(req.Cwd) {
-		if home != "" {
-			req.Cwd = home
-		} else {
-			cwd, _ := os.Getwd()
-			req.Cwd = cwd
+		if req.Cwd == "" {
+			req.Cwd = "~"
 		}
-	}
-	_ = os.MkdirAll(req.Cwd, 0755)
-	if req.IsSupervisor && filepath.Clean(req.Cwd) == filepath.Clean(DefaultSupervisorDir(home)) {
-		s.ensureSupervisorWorkspace(req.Cwd)
+
+		if strings.HasPrefix(req.Cwd, "~/") && home != "" {
+			req.Cwd = filepath.Join(home, req.Cwd[2:])
+		} else if req.Cwd == "~" && home != "" {
+			req.Cwd = home
+		}
+		if !filepath.IsAbs(req.Cwd) {
+			if home != "" {
+				req.Cwd = home
+			} else {
+				cwd, _ := os.Getwd()
+				req.Cwd = cwd
+			}
+		}
+		_ = os.MkdirAll(req.Cwd, 0755)
+		if req.IsSupervisor && filepath.Clean(req.Cwd) == filepath.Clean(DefaultSupervisorDir(home)) {
+			s.ensureSupervisorWorkspace(req.Cwd)
+		}
 	}
 
 	if req.NodePath == "" && !req.IsSupervisor && req.Cwd != "" {
 		req.NodePath = s.resolveSessionNodePath(req.Cwd)
 	}
 
-	if req.NodePath != "" {
+	if !managedCwdResolved && req.NodePath != "" {
 		if existingNode, _ := s.db.GetNode(req.NodePath); existingNode == nil {
 			_ = s.db.SaveNode(&TreeNode{
 				Path:       req.NodePath,

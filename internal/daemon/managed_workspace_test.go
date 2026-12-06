@@ -1,0 +1,641 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+func createBareGitRepoFixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "origin.git")
+	workDir := filepath.Join(tmp, "seed")
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+	}
+
+	if err := os.MkdirAll(bareDir, 0755); err != nil {
+		t.Fatalf("mkdir bare: %v", err)
+	}
+	runGit(bareDir, "init", "--bare", "-b", "main")
+
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatalf("mkdir seed: %v", err)
+	}
+	runGit(workDir, "init", "-b", "main")
+	runGit(workDir, "config", "user.name", "Test User")
+	runGit(workDir, "config", "user.email", "test@example.com")
+
+	for rel, content := range files {
+		full := filepath.Join(workDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("mkdir file parent: %v", err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatalf("write fixture file: %v", err)
+		}
+	}
+	runGit(workDir, "add", ".")
+	runGit(workDir, "commit", "-m", "initial fixture commit")
+	runGit(workDir, "remote", "add", "origin", bareDir)
+	runGit(workDir, "push", "origin", "main")
+	return bareDir
+}
+
+func TestSubpath_Migration_CRUD_Validation_And_LWWSync(t *testing.T) {
+	// 1. Idempotent migration on pre-subpath DB
+	dbPath := filepath.Join(t.TempDir(), "legacy_subprojects.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	legacyDDL := `
+		CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, default_agent TEXT NOT NULL DEFAULT '', agent_accounts TEXT NOT NULL DEFAULT '{}', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, deleted_at TIMESTAMP);
+		CREATE TABLE projects (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, project_dir TEXT DEFAULT '', git_url TEXT DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, deleted_at TIMESTAMP);
+		CREATE TABLE subprojects (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, project_dir TEXT DEFAULT '', git_url TEXT DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, deleted_at TIMESTAMP);
+	`
+	if _, err := rawDB.Exec(legacyDDL); err != nil {
+		t.Fatalf("seed legacy schema: %v", err)
+	}
+	_ = rawDB.Close()
+
+	dbA, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB migration failed: %v", err)
+	}
+	_ = dbA.Close()
+	dbA, err = InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("second InitDB (idempotency) failed: %v", err)
+	}
+	defer dbA.Close()
+
+	srv := NewServer(dbA)
+	mux := srv.Mux()
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	ws := &Workspace{Name: "Modemobile"}
+	if err := dbA.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	proj := &Project{WorkspaceID: ws.ID, Name: "monorepo", GitURL: "https://github.com/org/monorepo.git"}
+	if err := dbA.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// 2. Traversal / invalid subpath rejection
+	badSubpaths := []string{
+		"/etc/passwd",
+		"../escape",
+		"apps/../secret",
+		"apps/../../etc",
+		`apps\ios`,
+		"apps\x00ios",
+		"apps\nios",
+		".",
+	}
+	for _, bad := range badSubpaths {
+		resp := doJSON(http.MethodPost, "/v1/projects/"+proj.ID+"/subprojects", map[string]any{
+			"name":    "bad-sub",
+			"subpath": bad,
+		})
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bad subpath %q, got %d (%s)", bad, resp.Code, resp.Body.String())
+		}
+	}
+
+	// 3. Create + Get + Put valid subpath
+	resp := doJSON(http.MethodPost, "/v1/projects/"+proj.ID+"/subprojects", map[string]any{
+		"name":    "ios",
+		"subpath": "apps/ios/",
+	})
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("create subproject failed: %d %s", resp.Code, resp.Body.String())
+	}
+	var created Subproject
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	if created.Subpath != "apps/ios" {
+		t.Fatalf("expected normalized subpath 'apps/ios', got %q", created.Subpath)
+	}
+
+	resp = doJSON(http.MethodPut, "/v1/subprojects/"+created.ID, map[string]any{
+		"subpath": "packages/ios-app",
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("update subproject subpath failed: %d %s", resp.Code, resp.Body.String())
+	}
+	loaded, err := dbA.GetSubproject(created.ID)
+	if err != nil || loaded == nil || loaded.Subpath != "packages/ios-app" {
+		t.Fatalf("expected updated subpath 'packages/ios-app', got %+v err=%v", loaded, err)
+	}
+
+	// Reject bad subpath on PUT
+	resp = doJSON(http.MethodPut, "/v1/subprojects/"+created.ID, map[string]any{
+		"subpath": "../outside",
+	})
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal subpath on PUT, got %d", resp.Code)
+	}
+
+	// 4. LWW sync replicates subpath and ignores malformed incoming subpath
+	dbB, err := InitDB(filepath.Join(t.TempDir(), "sync_peer.db"))
+	if err != nil {
+		t.Fatalf("InitDB peer: %v", err)
+	}
+	defer dbB.Close()
+
+	state, err := dbA.GetSyncStateSince(time.Time{}, "host-a")
+	if err != nil {
+		t.Fatalf("GetSyncStateSince: %v", err)
+	}
+	if _, err := dbB.ApplySyncState(state); err != nil {
+		t.Fatalf("ApplySyncState: %v", err)
+	}
+	syncedSub, err := dbB.GetSubproject(created.ID)
+	if err != nil || syncedSub == nil || syncedSub.Subpath != "packages/ios-app" {
+		t.Fatalf("expected synced subpath 'packages/ios-app', got %+v err=%v", syncedSub, err)
+	}
+
+	dbB.applyHierarchySync(nil, nil, []Subproject{{
+		ID:        created.ID,
+		ProjectID: proj.ID,
+		Name:      created.Name,
+		Subpath:   "../../etc",
+		UpdatedAt: time.Now().UTC().Add(time.Minute),
+	}})
+	afterBadSync, _ := dbB.GetSubproject(created.ID)
+	if afterBadSync == nil || afterBadSync.Subpath != "packages/ios-app" {
+		t.Fatalf("malformed subpath in sync payload should be rejected, got %+v", afterBadSync)
+	}
+}
+
+func TestWorkspacesRoot_Default_Override_And_Validation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	gotDefault, err := resolveWorkspacesRoot("")
+	if err != nil {
+		t.Fatalf("resolveWorkspacesRoot default failed: %v", err)
+	}
+	wantDefault := filepath.Join(home, "Ackbar", "workspaces")
+	if gotDefault != wantDefault {
+		t.Fatalf("default workspaces_root = %q, want %q", gotDefault, wantDefault)
+	}
+
+	gotTilde, err := resolveWorkspacesRoot("~/custom/repos/")
+	if err != nil {
+		t.Fatalf("resolveWorkspacesRoot ~/ failed: %v", err)
+	}
+	if gotTilde != filepath.Join(home, "custom", "repos") {
+		t.Fatalf("tilde workspaces_root = %q", gotTilde)
+	}
+
+	for _, bad := range []string{"/", "///", "relative/dir", "/tmp/bad\x00path", "/tmp/bad\npath"} {
+		if _, err := resolveWorkspacesRoot(bad); err == nil {
+			t.Errorf("expected resolveWorkspacesRoot(%q) to fail", bad)
+		}
+	}
+
+	db, err := InitDB(filepath.Join(t.TempDir(), "settings.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv := NewServer(db)
+	srv.homeDir = home
+
+	// GET settings includes default workspaces_root
+	recGet := httptest.NewRecorder()
+	srv.handleSettings(recGet, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /v1/settings failed: %d", recGet.Code)
+	}
+	var gotSettings map[string]string
+	_ = json.Unmarshal(recGet.Body.Bytes(), &gotSettings)
+	if gotSettings["workspaces_root"] != "~/Ackbar/workspaces" {
+		t.Fatalf("expected default workspaces_root '~/Ackbar/workspaces', got %q", gotSettings["workspaces_root"])
+	}
+
+	// Reject invalid workspaces_root updates
+	for _, bad := range []string{"", "   ", "/", "///", "/bad\x00dir", "bad\ndir", "relative/ws"} {
+		body, _ := json.Marshal(map[string]string{"workspaces_root": bad})
+		rec := httptest.NewRecorder()
+		srv.handleSettings(rec, httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 for workspaces_root=%q, got %d (%s)", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Accept valid override
+	customRoot := filepath.Join(t.TempDir(), "my-workspaces")
+	body, _ := json.Marshal(map[string]string{"workspaces_root": customRoot})
+	recPost := httptest.NewRecorder()
+	srv.handleSettings(recPost, httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(body)))
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("POST /v1/settings valid workspaces_root failed: %d %s", recPost.Code, recPost.Body.String())
+	}
+	var updated map[string]string
+	_ = json.Unmarshal(recPost.Body.Bytes(), &updated)
+	if updated["workspaces_root"] != customRoot {
+		t.Fatalf("expected workspaces_root %q, got %q", customRoot, updated["workspaces_root"])
+	}
+}
+
+func TestBackfillHierarchyGitURLs_NodeHostPathsAndLocalGitRepo(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "backfill.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	ws := &Workspace{Name: "Personal"}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	// 1. Project backfilled from node_host_paths.git_remote
+	pNHP := &Project{WorkspaceID: ws.ID, Name: "from-nhp"}
+	if err := db.CreateProject(pNHP); err != nil {
+		t.Fatalf("CreateProject pNHP: %v", err)
+	}
+	if err := db.SaveNodeHostPath(&NodeHostPath{
+		NodePath:   "Personal/from-nhp",
+		Host:       "macbook",
+		ProjectDir: "/nonexistent/from-nhp",
+		GitRemote:  "https://github.com/org/from-nhp.git",
+	}); err != nil {
+		t.Fatalf("SaveNodeHostPath: %v", err)
+	}
+
+	// 2. Project backfilled from real local git repo on disk
+	localRepo := filepath.Join(t.TempDir(), "local-repo")
+	if err := os.MkdirAll(localRepo, 0755); err != nil {
+		t.Fatalf("mkdir localRepo: %v", err)
+	}
+	initCmd := exec.Command("git", "-C", localRepo, "init", "-b", "main")
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, string(out))
+	}
+	remoteCmd := exec.Command("git", "-C", localRepo, "remote", "add", "origin", "git@github.com:org/local-proj.git")
+	if out, err := remoteCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v %s", err, string(out))
+	}
+	pLocal := &Project{WorkspaceID: ws.ID, Name: "from-local", ProjectDir: localRepo}
+	if err := db.CreateProject(pLocal); err != nil {
+		t.Fatalf("CreateProject pLocal: %v", err)
+	}
+
+	// 3. Project with existing git_url must NOT be overwritten
+	pExisting := &Project{WorkspaceID: ws.ID, Name: "already-set", ProjectDir: localRepo, GitURL: "https://github.com/org/keep-existing.git"}
+	if err := db.CreateProject(pExisting); err != nil {
+		t.Fatalf("CreateProject pExisting: %v", err)
+	}
+
+	// 4. Project whose subproject has node_host_paths.git_remote: parent must NOT inherit subproject remote
+	pParent := &Project{WorkspaceID: ws.ID, Name: "parent-clean"}
+	if err := db.CreateProject(pParent); err != nil {
+		t.Fatalf("CreateProject pParent: %v", err)
+	}
+	subNHP := &Subproject{ProjectID: pParent.ID, Name: "sub-nhp"}
+	if err := db.CreateSubproject(subNHP); err != nil {
+		t.Fatalf("CreateSubproject subNHP: %v", err)
+	}
+	if _, err := db.db.Exec(`
+		INSERT INTO node_host_paths (node_path, host, project_dir, git_remote, workspace_id, project_id, subproject_id, updated_at)
+		VALUES ('Personal/parent-clean/sub-nhp', 'macbook', '/tmp/sub', 'https://github.com/org/sub-nhp.git', ?, ?, ?, ?);
+	`, ws.ID, pParent.ID, subNHP.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("insert sub node_host_paths: %v", err)
+	}
+
+	// 5. Independent subproject backfilled from local git repo; monorepo subproject skipped
+	subLocalRepo := filepath.Join(t.TempDir(), "sub-local-repo")
+	_ = os.MkdirAll(subLocalRepo, 0755)
+	_ = exec.Command("git", "-C", subLocalRepo, "init", "-b", "main").Run()
+	_ = exec.Command("git", "-C", subLocalRepo, "remote", "add", "origin", "https://github.com/org/sub-local.git").Run()
+	subLocal := &Subproject{ProjectID: pParent.ID, Name: "sub-local", ProjectDir: subLocalRepo}
+	if err := db.CreateSubproject(subLocal); err != nil {
+		t.Fatalf("CreateSubproject subLocal: %v", err)
+	}
+	subMono := &Subproject{ProjectID: pParent.ID, Name: "sub-mono", ProjectDir: subLocalRepo, Subpath: "apps/api"}
+	if err := db.CreateSubproject(subMono); err != nil {
+		t.Fatalf("CreateSubproject subMono: %v", err)
+	}
+
+	_ = db.SetSetting("host_name", "macbook")
+
+	// Startup via NewServerWithPlugins invokes BackfillHierarchyGitURLs automatically
+	_, err = NewServerWithPlugins(db)
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+
+	gotNHP, _ := db.GetProject(pNHP.ID)
+	if gotNHP.GitURL != "https://github.com/org/from-nhp.git" {
+		t.Errorf("pNHP.GitURL = %q, want https://github.com/org/from-nhp.git", gotNHP.GitURL)
+	}
+	gotLocal, _ := db.GetProject(pLocal.ID)
+	if gotLocal.GitURL != "git@github.com:org/local-proj.git" {
+		t.Errorf("pLocal.GitURL = %q, want git@github.com:org/local-proj.git", gotLocal.GitURL)
+	}
+	gotExisting, _ := db.GetProject(pExisting.ID)
+	if gotExisting.GitURL != "https://github.com/org/keep-existing.git" {
+		t.Errorf("pExisting.GitURL overwritten: %q", gotExisting.GitURL)
+	}
+	gotParent, _ := db.GetProject(pParent.ID)
+	if gotParent.GitURL != "" {
+		t.Errorf("pParent.GitURL should remain empty, got %q", gotParent.GitURL)
+	}
+	gotSubNHP, _ := db.GetSubproject(subNHP.ID)
+	if gotSubNHP.GitURL != "https://github.com/org/sub-nhp.git" {
+		t.Errorf("subNHP.GitURL = %q, want https://github.com/org/sub-nhp.git", gotSubNHP.GitURL)
+	}
+	gotSubLocal, _ := db.GetSubproject(subLocal.ID)
+	if gotSubLocal.GitURL != "https://github.com/org/sub-local.git" {
+		t.Errorf("subLocal.GitURL = %q, want https://github.com/org/sub-local.git", gotSubLocal.GitURL)
+	}
+	gotSubMono, _ := db.GetSubproject(subMono.ID)
+	if gotSubMono.GitURL != "" {
+		t.Errorf("monorepo subproject should not backfill git_url, got %q", gotSubMono.GitURL)
+	}
+
+	// Second backfill call must be idempotent (0 updates)
+	secondCount, err := db.BackfillHierarchyGitURLs("macbook")
+	if err != nil || secondCount != 0 {
+		t.Fatalf("expected 0 updates on second backfill, got %d err=%v", secondCount, err)
+	}
+}
+
+func TestEnsureManagedDir_Validation_Clone_Reuse_And_FailureCleanup(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		"   ",
+		"--upload-pack=touch /tmp/pwned",
+		"-c",
+		"https://example.com/repo.git --bad",
+		"https://example.com/repo\n",
+		"https://example.com/\x00repo",
+		"ext::sh -c id",
+	} {
+		if err := validateGitCloneURL(bad); !errors.Is(err, ErrInvalidGitURL) {
+			t.Errorf("expected ErrInvalidGitURL for %q, got %v", bad, err)
+		}
+	}
+
+	bareRepo := createBareGitRepoFixture(t, map[string]string{"README.md": "hello\n"})
+	base := t.TempDir()
+	ctx := context.Background()
+
+	// 1. Fresh clone succeeds
+	clonedDir := filepath.Join(base, "cloned")
+	if err := ensureManagedDir(ctx, clonedDir, bareRepo); err != nil {
+		t.Fatalf("ensureManagedDir clone failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(clonedDir, "README.md")); err != nil {
+		t.Fatalf("expected cloned README.md: %v", err)
+	}
+
+	// 2. Existing directory is reused without overwrite
+	marker := filepath.Join(clonedDir, "local-marker.txt")
+	_ = os.WriteFile(marker, []byte("keep"), 0644)
+	if err := ensureManagedDir(ctx, clonedDir, filepath.Join(base, "nonexistent-remote.git")); err != nil {
+		t.Fatalf("expected existing directory reuse without touching remote: %v", err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "keep" {
+		t.Fatalf("existing dir marker was disturbed: err=%v data=%q", err, string(data))
+	}
+
+	// 3. Failed clone cleans up partial directory
+	badTarget := filepath.Join(base, "failed-clone")
+	err := ensureManagedDir(ctx, badTarget, filepath.Join(base, "missing-bare.git"))
+	if err == nil {
+		t.Fatalf("expected error cloning missing repo")
+	}
+	if !strings.Contains(err.Error(), "git clone") {
+		t.Errorf("expected clear git clone error, got: %v", err)
+	}
+	if _, statErr := os.Stat(badTarget); !os.IsNotExist(statErr) {
+		t.Fatalf("expected partial directory %q cleaned up, stat err=%v", badTarget, statErr)
+	}
+}
+
+func TestHandleSpawn_ManagedWorkspaces(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "managed_spawn.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	wsRoot := filepath.Join(t.TempDir(), "workspaces-root")
+	if err := db.SetSetting("workspaces_root", wsRoot); err != nil {
+		t.Fatalf("SetSetting workspaces_root: %v", err)
+	}
+
+	projRepo := createBareGitRepoFixture(t, map[string]string{
+		"README.md": "project root\n",
+	})
+	subRepo := createBareGitRepoFixture(t, map[string]string{
+		"go.mod": "module sub\n",
+	})
+	monoRepo := createBareGitRepoFixture(t, map[string]string{
+		"apps/ios/Podfile": "platform :ios\n",
+		"apps/web/pkg.txt": "web\n",
+	})
+
+	ws := &Workspace{Name: "Modemobile"}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	projGit := &Project{WorkspaceID: ws.ID, Name: "ackbar", GitURL: projRepo}
+	if err := db.CreateProject(projGit); err != nil {
+		t.Fatalf("CreateProject projGit: %v", err)
+	}
+	projMono := &Project{WorkspaceID: ws.ID, Name: "ngl-mono", GitURL: monoRepo}
+	if err := db.CreateProject(projMono); err != nil {
+		t.Fatalf("CreateProject projMono: %v", err)
+	}
+	projNonGit := &Project{WorkspaceID: ws.ID, Name: "scratch"}
+	if err := db.CreateProject(projNonGit); err != nil {
+		t.Fatalf("CreateProject projNonGit: %v", err)
+	}
+	subIndep := &Subproject{ProjectID: projGit.ID, Name: "worker", GitURL: subRepo}
+	if err := db.CreateSubproject(subIndep); err != nil {
+		t.Fatalf("CreateSubproject subIndep: %v", err)
+	}
+	subMono := &Subproject{ProjectID: projMono.ID, Name: "ios", Subpath: "apps/ios"}
+	if err := db.CreateSubproject(subMono); err != nil {
+		t.Fatalf("CreateSubproject subMono: %v", err)
+	}
+	projBadURL := &Project{WorkspaceID: ws.ID, Name: "malicious", GitURL: "--upload-pack=touch /tmp/bad"}
+	if err := db.CreateProject(projBadURL); err != nil {
+		t.Fatalf("CreateProject projBadURL: %v", err)
+	}
+
+	spawn := func(payload map[string]any) (*httptest.ResponseRecorder, *Session) {
+		t.Helper()
+		payload["agent"] = "claude-code"
+		payload["engine_type"] = EngineHeadless
+		body, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		srv.handleSpawn(rec, req)
+		if rec.Code != http.StatusOK {
+			return rec, nil
+		}
+		var out struct {
+			Session *Session `json:"session"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode spawn response: %v", err)
+		}
+		return rec, out.Session
+	}
+
+	// 1. Project git clone via project_id (empty cwd and node_path)
+	rec, sess := spawn(map[string]any{"project_id": projGit.ID})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("project clone spawn failed: %d %s", rec.Code, rec.Body.String())
+	}
+	wantProjDir := filepath.Join(wsRoot, "Modemobile", "ackbar")
+	if sess.Cwd != wantProjDir {
+		t.Fatalf("sess.Cwd = %q, want %q", sess.Cwd, wantProjDir)
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != projGit.ID || sess.NodePath != "Modemobile/ackbar" {
+		t.Fatalf("unexpected hierarchy metadata on session: %+v", sess)
+	}
+	if _, err := os.Stat(filepath.Join(wantProjDir, "README.md")); err != nil {
+		t.Fatalf("expected cloned README.md in %s: %v", wantProjDir, err)
+	}
+	// Verify tree_nodes and node_host_paths were NOT written
+	if n, _ := db.GetNode("Modemobile/ackbar"); n != nil {
+		t.Fatalf("managed spawn must not write tree_nodes, got: %+v", n)
+	}
+	if nhps, _ := db.ListNodeHostPaths("Modemobile/ackbar"); len(nhps) != 0 {
+		t.Fatalf("managed spawn must not write node_host_paths, got: %+v", nhps)
+	}
+
+	// 2. Existing directory reuse when cwd == node_path
+	marker := filepath.Join(wantProjDir, "dirty-work.txt")
+	_ = os.WriteFile(marker, []byte("unsaved"), 0644)
+	rec, sess = spawn(map[string]any{"node_path": "Modemobile/ackbar", "cwd": "Modemobile/ackbar"})
+	if rec.Code != http.StatusOK || sess == nil || sess.Cwd != wantProjDir {
+		t.Fatalf("existing dir reuse failed: code=%d body=%s sess=%+v", rec.Code, rec.Body.String(), sess)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "unsaved" {
+		t.Fatalf("existing directory content modified: err=%v data=%q", err, string(data))
+	}
+
+	// 3. Independent subproject clone via subproject_id only
+	rec, sess = spawn(map[string]any{"subproject_id": subIndep.ID})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("independent subproject spawn failed: %d %s", rec.Code, rec.Body.String())
+	}
+	wantSubDir := filepath.Join(wsRoot, "Modemobile", "ackbar", "worker")
+	if sess.Cwd != wantSubDir {
+		t.Fatalf("independent subproject Cwd = %q, want %q", sess.Cwd, wantSubDir)
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != projGit.ID || sess.SubprojectID != subIndep.ID {
+		t.Fatalf("expected all 3 hierarchy IDs populated, got ws=%q prj=%q sub=%q", sess.WorkspaceID, sess.ProjectID, sess.SubprojectID)
+	}
+	if _, err := os.Stat(filepath.Join(wantSubDir, "go.mod")); err != nil {
+		t.Fatalf("expected cloned go.mod in %s: %v", wantSubDir, err)
+	}
+
+	// 4. Monorepo subpath clones parent repo and resolves subpath inside it
+	rec, sess = spawn(map[string]any{"subproject_id": subMono.ID})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("monorepo subproject spawn failed: %d %s", rec.Code, rec.Body.String())
+	}
+	wantMonoRoot := filepath.Join(wsRoot, "Modemobile", "ngl-mono")
+	wantMonoSub := filepath.Join(wantMonoRoot, "apps", "ios")
+	if sess.Cwd != wantMonoSub {
+		t.Fatalf("monorepo Cwd = %q, want %q", sess.Cwd, wantMonoSub)
+	}
+	if _, err := os.Stat(filepath.Join(wantMonoSub, "Podfile")); err != nil {
+		t.Fatalf("expected Podfile in monorepo subpath %s: %v", wantMonoSub, err)
+	}
+	if _, err := os.Stat(filepath.Join(wantMonoRoot, "ios")); !os.IsNotExist(err) {
+		t.Fatalf("monorepo subproject should not create duplicate dir at %s", filepath.Join(wantMonoRoot, "ios"))
+	}
+
+	// Symlink escape inside monorepo subpath must be rejected
+	outsideDir := t.TempDir()
+	escapeLink := filepath.Join(wantMonoRoot, "apps", "escape-link")
+	if err := os.Symlink(outsideDir, escapeLink); err != nil {
+		t.Fatalf("create test symlink: %v", err)
+	}
+	subEscape := &Subproject{ProjectID: projMono.ID, Name: "escape", Subpath: "apps/escape-link"}
+	if err := db.CreateSubproject(subEscape); err != nil {
+		t.Fatalf("CreateSubproject subEscape: %v", err)
+	}
+	rec, _ = spawn(map[string]any{"subproject_id": subEscape.ID})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for symlink escape subpath, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 5. Non-git project & workspace-only mkdir
+	rec, sess = spawn(map[string]any{"project_id": projNonGit.ID})
+	if rec.Code != http.StatusOK || sess == nil || sess.Cwd != filepath.Join(wsRoot, "Modemobile", "scratch") {
+		t.Fatalf("non-git project spawn failed: code=%d sess=%+v body=%s", rec.Code, sess, rec.Body.String())
+	}
+	if info, err := os.Stat(sess.Cwd); err != nil || !info.IsDir() {
+		t.Fatalf("expected non-git project dir created: %v", err)
+	}
+
+	rec, sess = spawn(map[string]any{"workspace_id": ws.ID})
+	if rec.Code != http.StatusOK || sess == nil || sess.Cwd != filepath.Join(wsRoot, "Modemobile") {
+		t.Fatalf("workspace-only spawn failed: code=%d sess=%+v body=%s", rec.Code, sess, rec.Body.String())
+	}
+
+	// 6. Malicious git_url rejected with 400 and no directory created
+	rec, _ = spawn(map[string]any{"project_id": projBadURL.ID})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malicious git_url, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(wsRoot, "Modemobile", "malicious")); !os.IsNotExist(err) {
+		t.Fatalf("malicious git_url should not create directory")
+	}
+
+	// 7. Missing hierarchy ID rejected with 404
+	rec, _ = spawn(map[string]any{"project_id": "prj_missing123"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown project_id, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 8. Explicit absolute cwd override bypasses managed root
+	explicitDir := filepath.Join(t.TempDir(), "custom-override")
+	rec, sess = spawn(map[string]any{"project_id": projGit.ID, "cwd": explicitDir})
+	if rec.Code != http.StatusOK || sess == nil || sess.Cwd != explicitDir {
+		t.Fatalf("explicit cwd override failed: code=%d sess=%+v body=%s", rec.Code, sess, rec.Body.String())
+	}
+}
