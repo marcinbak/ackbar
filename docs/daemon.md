@@ -44,14 +44,15 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 * **`server_accounts.go`:** Multi-account profile management (`/v1/accounts`), agent discovery (`/v1/agents/discovery`), provider catalog (`/v1/providers`), and fleet propagation.
 * **`server_hosts.go` & `daemon_restart.go`:** Remote host health tracking, SSH target resolution, host CRUD (`/v1/hosts`), remote platform binary prepare/deploy helpers, service-manager-aware restart scripts, and resilient SSH tunnel management (`/v1/hosts/reconnect`, `ensureHostTunnels`).
 * **`server_projects.go`:** Workspace document discovery (`/v1/documents`, pruned via `IsProtectedHomeWalkDir`), tree node CRUD and move (`/v1/nodes`), project creation (`/v1/projects/create`), worktree/path normalization, and VS Code URI launching (`/v1/editor/open`).
-* **`server_workspaces.go` & `db_workspaces.go`:** 3-level relational hierarchy (`workspaces` → `projects` → optional `subprojects`) with deterministic startup migration from `tree_nodes`, workspace defaults (`default_agent`, `agent_accounts`), CRUD endpoints (`/v1/workspaces`, `/v1/projects/{id}`, `/v1/subprojects/{id}`), and LWW peer sync.
+* **`server_workspaces.go` & `db_workspaces.go`:** 3-level hierarchy (`workspaces` → `projects` → `subprojects` with `subpath`), CRUD endpoints, `BackfillHierarchyGitURLs`, and LWW peer sync.
+* **[`managed_workspace.go`](../internal/daemon/managed_workspace.go):** Resolves managed checkouts under `workspaces_root`, runs `git clone --` with credential redaction, and enforces symlink containment.
 * **`tcc_guard.go`:** Prunes `$HOME` TCC-protected containers (`Library`, `Pictures`, `Music`, `Movies`, `Desktop`, `Documents`, `Downloads`, `Public`, `.Trash`) and media bundles (`*.photoslibrary`, `*.photolibrary`, `*.aplibrary`, `*.musiclibrary`, `*.tvlibrary`, `*.theater`) during directory walks.
 * **`files.go`, `files_resolve.go`, & `files_resolve_artifacts.go`:** Workspace file serving (`GET /v1/files/content`), external launching (`POST /v1/files/open`), sandbox CSP headers, and path resolution (nested worktrees, session transcripts, Claude `dev-workflow-runs`/`plans`, Antigravity brain/scratch/subagents/profiles, and cross-OS homes).
 * **`server_tasks.go` & `task_scope.go`:** Task CRUD (`/v1/tasks`), canonical project node scope resolution (`resolveTaskNodeScope`), task moves, and subproject normalization.
 * **`server_notes.go` & `db_notes.go`:** Keep-style scratchpad notes & structured checklists CRUD (`/v1/notes`), server-side input bounds validation, `notes_changed` SSE broadcasts, and LWW peer replication.
 * **`server_deliverables.go`, `db_deliverables.go`, `deliverables_retro.go`:** Task deliverable endpoints (`/v1/deliverables`, `/v1/retros`, `/v1/tasks/deliverable`), rune-safe cursor pagination, auto-ingested `.retro.md` & `run-state.json` parsing, and LWW deliverable replication.
 * **`server_sync.go`:** Uniform 3-way Last-Write-Wins (LWW) peer-to-peer sync engine (`/v1/sync/state`, `/v1/sync/push`, `/v1/nodes/paths`) and background delta reconciliation.
-* **`session_scanner.go`:** Liveness verification (`verifySessionLiveness`, preserving headless blocks across `IsBlockedControl`, `HasInteractiveBlock`, and a 5s hook-block grace) and background session scanner (`scanObservedSessions` decomposed into `refreshExistingSessions`, `scanTmuxPanes` with orphaned managed session reconstruction, and `scanDiskSessions` for managed sessions).
+* **`session_scanner.go`:** Liveness verification (`verifySessionLiveness`, preserving headless blocks across `IsBlockedControl`, `HasInteractiveBlock`, and a 5s hook-block grace) and background session scanner (`scanObservedSessions` decomposed into `refreshExistingSessions`, `scanTmuxPanes` with orphaned managed session reconstruction, `reconcileAntigravityTmuxSession` preserving hierarchy IDs, and `scanDiskSessions` for managed sessions).
 * **`telemetry_tasks.go` & `workflow_watcher.go`:** Monotonic workflow node (`N0`–`N15`) and task/workstream status synchronization (`SyncSessionTaskWorker`, `IngestBoundTaskTelemetry`), canonical pillar substatus normalization (`normalizeTaskStatusAndSubstatus`), single active worker enforcement per `(task_id, repo_node_path)`, and update-only `dev-workflow` run watcher (`IngestDevWorkflowRuns` scanning `~/.claude/dev-workflow-runs/*.json` strictly for existing non-`DONE` tasks and auto-attaching `.brief.md`, `.impl-notes.md`, and `.retro.md` deliverables without auto-creating ambient tasks).
 * **`ntfy.go`:** `ntfy.sh` push notification dispatcher for PR/Plan Review transitions (`REVIEW`) and Task/Session blockers (`StateBlocked` / `substatus == "blocked"`), emitting `ackbar://` mobile deep-links, Ackbar notification icons, session-title + group-path subtitles, test notification dispatch (`POST /v1/notifications/test`), and fleet-wide `ntfy` settings propagation.
 * **`provisioner.go`:** Agent configuration provisioner injecting MCP servers, skills, and rules (including macOS home-search safety rule), delegating plugin agents via `agent.Provisioner` and `internal/agentutil`.
@@ -69,7 +70,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/prompt` | Submits prompt to headless or tmux session (supports `delay_seconds`, `deliver_at`, and idempotent `client_turn_id` deduplication). |
 | `GET` | `/v1/sessions/chat/stream` | SSE stream for real-time turn text, thoughts, subagents, and keepalive heartbeats (supports `?after_seq=<n>`, `?turn_id=<id>`, and `Last-Event-ID`). |
 | `GET` | `/v1/sessions/pty` | WebSocket endpoint streaming interactive PTY data to `xterm.js`. |
-| `POST` | `/v1/sessions/spawn` | Spawns a new agent process (tmux or headless) using RFC 4122 UUIDv4 (supports `prompt`, `yolo_mode`, `is_supervisor`). |
+| `POST` | `/v1/sessions/spawn` | Spawns a new agent process (tmux or headless) using RFC 4122 UUIDv4; resolves managed hierarchy checkouts (`workspace_id`, `project_id`, `subproject_id`) when `cwd` is omitted. |
 | `POST` | `/v1/sessions/bind-supervisor` | Auto-binds a Supervisor session (`is_supervisor = true`) to a logical project `node_path` and `title` on Turn 1, broadcasting SSE and LWW sync. |
 | `POST` | `/v1/meta/resolve` | Derives host, agent, group, and existing session match from prompt via Jev AI / heuristics. |
 | `POST` | `/v1/hooks/{agent}` | Ingests agent lifecycle and tool hook events with in-place `/clear` rotation detection. |
@@ -88,7 +89,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/mark-read` | Marks a session as read (`is_unread = false`), clearing visual unread cues. |
 | `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (supports pagination `max_chars`, `offset`, `char_offset`, `role`, `format=ndjson`, gzip, and tmux fallback). |
 | `POST` | `/v1/sessions/upload` | Uploads allowed images, `PDF`, text/HTML, and XML/JSON/YAML/CSV attachments to `/tmp/ackbar-uploads/` ([`upload.go`](../internal/daemon/upload.go)). |
-| `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, handover, `ntfy_*`). |
+| `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, `workspaces_root`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, handover, `ntfy_*`). |
 | `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite (supports `propagate_ntfy: "true"` to push `ntfy_topic` and `ntfy_server` to all connected fleet hosts). |
 | `POST` | `/v1/notifications/test` | Dispatches an immediate test push notification to `ntfy.sh` (or custom server) to verify mobile/desktop configuration. |
 | `GET` | `/v1/nodes` | Returns configured logical tree nodes and custom groups with host paths (supports `?federated=true`). |
@@ -101,7 +102,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET/PUT/DELETE` | `/v1/workspaces/{id}` | Reads, updates/renames (O(1)), or cascade soft-deletes a workspace and syncs to peers. |
 | `GET/POST` | `/v1/workspaces/{id}/projects` | Lists or creates projects under a workspace. |
 | `GET/PUT/DELETE` | `/v1/projects/{id}` | Reads, updates/renames, or cascade soft-deletes a project. |
-| `GET/POST` | `/v1/projects/{id}/subprojects` | Lists or creates optional subprojects under a project. |
+| `GET/POST` | `/v1/projects/{id}/subprojects` | Lists or creates optional subprojects (supporting `git_url` and monorepo `subpath`) under a project. |
 | `GET/PUT/DELETE` | `/v1/subprojects/{id}` | Reads, updates/renames, or soft-deletes a subproject. |
 | `GET` | `/v1/hosts` | Returns registered local and remote compute hosts. |
 | `POST` | `/v1/hosts/update` | Upgrades and restarts `ackbard` on a target remote host; streams `UpdateProgressEvent` SSE when `?stream=true` or `Accept: text/event-stream` is set. |
@@ -228,7 +229,7 @@ When an agent resets its conversation context in-place (e.g. `/clear` in Claude 
 
 1. **Rotation Detection (`findActiveManagedSessionInCwd`):** When a telemetry hook arrives with a new native UUID from a working directory with an active managed tmux session:
 2. **Archiving Previous Turn:** The previous turn is decoupled from tmux supervision (`managed = false`), marked as `⏹️ StateEnded` (`state: 4`) with `activity = "Cleared (context reset)"`, and renamed with the suffix `(Conv 1)` (or prior turn number) with its full token history and transcripts preserved.
-3. **Adopting Live Supervisor:** The new session turn inherits the live managed tmux window (`managed = true`), tree group node path, and project key, and is titled `"<Base Title> (Conv 2)"` (or `Conv 3` on subsequent clears).
+3. **Adopting Live Supervisor:** The new session turn inherits the live managed tmux window (`managed = true`), tree group node path, hierarchy IDs (`workspace_id`, `project_id`, `subproject_id`), and project key, and is titled `"<Base Title> (Conv 2)"` (or `Conv 3` on subsequent clears).
 4. **Resuming Cleared Sessions:** Any historic turn can be resumed anytime into a dedicated new tmux tab via `POST /v1/sessions/control?action=resume&id=...`.
 
 ---
@@ -264,6 +265,7 @@ When long-running autonomous sessions consume significant token context (`contex
 * `later_collapsed_by_default`: `"true"` | `"false"` (default: `"false"`) — whether the ⏳ Later subsections start collapsed by default.
 * `hide_session_tabs`: `"true"` | `"false"` (default: `"false"`) — hides the Web UI top session tab bar (`.tab-strip-wrapper`) and enables Single-View Mode where opening a session replaces the previously open view.
 * `web_theme`: `"warm-dark"` | `"paper-light"` | `"high-contrast-dark"` (default: `"warm-dark"`) — Web UI preset normalized by [`normalizeWebTheme`](../internal/daemon/server.go#L891-L898).
+* `workspaces_root`: Path (default: `~/Ackbar/workspaces`) — root directory for managed checkouts; rejects `/`, `$HOME`, temp dirs, and sensitive dotfiles.
 
 ---
 
@@ -289,6 +291,7 @@ The SQLite database (`~/.config/ackbar/ackbard.db`) uses CGO-free pure Go SQLite
 * `yolo_mode`: Persists boolean opt-in (`0` default) to pass `--always-approve` on ACP/Grok launches.
 * `model`: Stores explicit model override. Empty string tracks agent default; `resolved_model` dynamically exposes active model without database migration.
 * `task_deliverables` LWW columns: Adds `updated_at`, `provider`, `content_md`, `deleted_at` (tombstone for LWW sync), `metadata_json` (structured `RetroMetrics`), and `dedup_key` with indexes for peer replication.
+* `subprojects.subpath`: Relative monorepo directory synced via LWW; [`BackfillHierarchyGitURLs`](../internal/daemon/db_workspaces.go) populates missing `git_url` values from local remotes at startup.
 
 ---
 
@@ -398,7 +401,7 @@ If `skills_repo_path` is not set in SQLite, [`collectSkillDirsWithRegistry`](../
 Exposes JSON-RPC 2.0 MCP capabilities over HTTP for supervisor sessions and external connectors (e.g. Claude Desktop, mobile companions).
 * **Protocol Methods:** `initialize` (returns protocol `2024-11-05` and server info `ackbar-mcp`), `ping`, `tools/list`, and `tools/call`.
 * **Security & SSRF Mitigation:** Loopback listener address is extracted directly from the request context (`http.LocalAddrContextKey`) rather than the unvalidated client `Host` header, preventing internal loopback SSRF, reverse-proxy hairpinning, and token leakage. Request bodies are constrained with `http.MaxBytesReader(w, r.Body, 2<<20)`.
-* **Exposed Supervisor Tools:** `list_sessions`, `get_session_output` (paginated via `max_chars`, `offset`, `char_offset`, `include_all_roles`), `send_session_input` (with automatic `select_option -> answer` routing and blocked-state detection), `spawn_session`, `control_session`, and `bind_supervisor_session` (with `client.SessionID` fallback and automatic fallback binding via `create_task`).
+* **Exposed Supervisor Tools:** `list_sessions`, `get_session_output` (paginated via `max_chars`, `offset`, `char_offset`, `include_all_roles`), `send_session_input` (with automatic `select_option -> answer` routing and blocked-state detection), `spawn_session` (accepts optional `workspace_id`, `project_id`, `subproject_id`; 135s HTTP timeout), `control_session`, and `bind_supervisor_session` (with `client.SessionID` fallback and automatic fallback binding via `create_task`).
 * **Dedicated Supervisor Dispatcher Workspace (`~/.ackbar/supervisor/`):** Zero-input supervisor sessions default to `~/.ackbar/supervisor/` with generated `CLAUDE.md` and `AGENTS.md` containing dispatcher rules and dynamic project tree nodes catalog. Spawns inject `BuildSupervisorSystemPrompt` and `ACKBAR_IS_SUPERVISOR=1`.
 * **Task Worker Auto-Dispatch:** `create_task` supports optional `agent` (`claude-code`, `antigravity`, `codex`) and `prompt` forwarding, auto-binding supervisor sessions to project groups. Conversation rotation (`/clear`) strictly preserves `IsSupervisor` and `CurrentTaskID`.
 
