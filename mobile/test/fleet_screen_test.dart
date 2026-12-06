@@ -8,13 +8,16 @@ import 'package:http/testing.dart';
 import 'package:ackbar_mobile/core/models/host.dart';
 import 'package:ackbar_mobile/core/models/session.dart';
 import 'package:ackbar_mobile/core/models/tree_node.dart';
+import 'package:ackbar_mobile/core/models/workspace.dart';
 import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
+import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/features/chat/presentation/chat_screen.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/fleet_screen.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/fleet_tree_view.dart';
+import 'package:ackbar_mobile/features/fleet/presentation/new_session_sheet.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/session_detail_sheet.dart';
 import 'package:ackbar_mobile/features/terminal/presentation/terminal_screen.dart';
 
@@ -352,6 +355,59 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(find.byType(SessionDetailSheet), findsOneWidget);
+    });
+
+    testWidgets(
+        'tapping folder add button opens NewSessionSheet with initialNodePath without overriding cwd',
+        (tester) async {
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_mode',
+          name: 'Modemobile',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ngl',
+              workspaceId: 'ws_mode',
+              name: 'NGL',
+            ),
+          ],
+        ),
+      ];
+
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(mockApiClient),
+          sseClientProvider.overrideWithValue(mockSseClient),
+          workspacesProvider.overrideWith((ref) {
+            final notifier = WorkspacesNotifier(mockApiClient, ref);
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            notifier.state = sampleWorkspaces;
+            return notifier;
+          }),
+          activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts(testHosts);
+      container.read(fleetNodesProvider.notifier).setNodes(testNodes);
+      container.read(fleetSessionsProvider.notifier).setSessions(testSessions);
+
+      await tester.pumpWidget(
+        _wrapScreen(
+          const FleetScreen(),
+          container,
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+
+      await tester.tap(find.byIcon(Icons.add_circle_outline_rounded).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.byType(NewSessionSheet), findsOneWidget);
+      expect(find.byKey(const Key('new_session_cwd_input')), findsNothing);
+      expect(find.text('Modemobile'), findsWidgets);
     });
   });
 }

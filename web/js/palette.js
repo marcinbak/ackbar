@@ -12,6 +12,11 @@ import {
 } from './modals.js';
 import { fetchSessions } from './api.js';
 import { renderTree } from './tree.js';
+import {
+  resolveWorkspaceHierarchyTarget,
+  collectWorkspaceHierarchyPaths,
+  buildSessionSpawnPayload,
+} from './workspaces.js';
 
 
 function toggleCommandPalette() {
@@ -95,18 +100,27 @@ async function triggerDispatcherResolve(promptText) {
       el.dispatchAgent.value = data.agent || 'claude-code';
     }
 
-    // 4. Populate Group Dropdown
     if (el.dispatchGroup) {
       el.dispatchGroup.innerHTML = '';
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = '(None / Auto)';
+      el.dispatchGroup.appendChild(emptyOpt);
+
+      const groupPaths = new Set(collectWorkspaceHierarchyPaths(state.workspaces));
       (state.treeNodes || []).forEach(n => {
-        const opt = document.createElement('option');
-        opt.value = n.path;
-        opt.textContent = n.path;
-        el.dispatchGroup.appendChild(opt);
+        if (n && n.path) groupPaths.add(n.path);
       });
       if (data.node_path) {
-        el.dispatchGroup.value = data.node_path;
+        groupPaths.add(data.node_path);
       }
+      Array.from(groupPaths).sort((a, b) => a.localeCompare(b)).forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p;
+        el.dispatchGroup.appendChild(opt);
+      });
+      el.dispatchGroup.value = data.node_path || '';
     }
 
     // 5. Populate Cwd & Prompt
@@ -165,41 +179,85 @@ async function triggerDispatcherResolve(promptText) {
 async function executeDispatchLaunch() {
   if (!el.btnDispatchLaunch || el.btnDispatchLaunch.disabled) return;
 
-  el.btnDispatchLaunch.disabled = true;
-  el.btnDispatchLaunch.textContent = '🚀 Launching...';
-
   const host = el.dispatchHost ? el.dispatchHost.value : 'local';
   const agent = el.dispatchAgent ? el.dispatchAgent.value : 'claude-code';
-  const node_path = el.dispatchGroup ? el.dispatchGroup.value : '';
-  const cwd = el.dispatchCwd ? el.dispatchCwd.value : '';
+  const node_path = el.dispatchGroup ? el.dispatchGroup.value.trim() : '';
+  const cwd = el.dispatchCwd ? el.dispatchCwd.value.trim() : '';
   const prompt = el.dispatchPrompt ? el.dispatchPrompt.value : '';
   const name = activeDispatchResolution && activeDispatchResolution.name ? activeDispatchResolution.name : prompt;
 
+  const sameAsResolved = Boolean(activeDispatchResolution && node_path === (activeDispatchResolution.node_path || '').trim());
+  const hierarchyInput = sameAsResolved
+    ? {
+        workspaceId: activeDispatchResolution.workspace_id || '',
+        projectId: activeDispatchResolution.project_id || '',
+        subprojectId: activeDispatchResolution.subproject_id || '',
+        nodePath: node_path,
+      }
+    : (node_path ? node_path : { workspaceId: '', projectId: '', subprojectId: '', nodePath: '' });
+  const hierarchy = resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, hierarchyInput);
+
+  if (!cwd && !hierarchy.workspaceId && !hierarchy.projectId && !hierarchy.subprojectId && !hierarchy.nodePath && !node_path) {
+    alert('Please select a group/workspace or enter a working directory.');
+    return;
+  }
+
+  el.btnDispatchLaunch.disabled = true;
+  el.btnDispatchLaunch.textContent = '⏳ Starting...';
+
   try {
+    const payload = buildSessionSpawnPayload({
+      host,
+      agent,
+      cwd,
+      hierarchy,
+      nodePath: hierarchy.nodePath || node_path,
+      name,
+      prompt,
+    });
     const res = await fetch('/v1/sessions/spawn', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ host, agent, cwd, node_path, name, prompt })
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.message || errData.error || `HTTP ${res.status}`);
+      const errText = await res.text();
+      let msg = errText;
+      try {
+        const errData = JSON.parse(errText);
+        if (errData.message || errData.error) msg = errData.message || errData.error;
+      } catch (_) {}
+      throw new Error(msg || `HTTP ${res.status}`);
     }
 
     const spawnResult = await res.json();
     const spawnedNativeId = spawnResult.session_id || spawnResult.native_id || '';
     const spawnedSessId = spawnResult.id || `${agent}:${host}:${spawnedNativeId}`;
+    const resolvedCwd = spawnResult.cwd || (spawnResult.session && spawnResult.session.cwd) || cwd;
 
     el.cmdPaletteOverlay.style.display = 'none';
 
-    // Refresh sessions
     await fetchSessions();
 
     const newSess = state.sessions.find(s => s.id === spawnedSessId || s.native_id === spawnedNativeId || (spawnedNativeId && s.id.includes(spawnedNativeId)));
     if (newSess) {
       openSessionInTab(newSess);
     } else {
-      openSessionInTab({ id: spawnedSessId, host, agent, native_id: spawnedNativeId, name, cwd, managed: true, engine_type: 'headless', state: 3 });
+      openSessionInTab({
+        id: spawnedSessId,
+        host,
+        agent,
+        native_id: spawnedNativeId,
+        name,
+        cwd: resolvedCwd,
+        node_path: hierarchy.nodePath || node_path,
+        workspace_id: hierarchy.workspaceId,
+        project_id: hierarchy.projectId,
+        subproject_id: hierarchy.subprojectId,
+        managed: true,
+        engine_type: 'headless',
+        state: 3,
+      });
     }
   } catch (err) {
     alert(`Failed to launch session: ${err.message}`);
@@ -218,7 +276,7 @@ function renderCommandPaletteResults(query) {
   // 0. Primary Dispatcher Action if query is non-empty
   if (query.trim()) {
     state.cmdPaletteItems.push({
-      title: `⚡ Dispatch Task: "${escapeHtml(query.trim())}"`,
+      title: `⚡ Dispatch Task: "${query.trim()}"`,
       subtitle: '↵ Enter to Resolve with Jev AI',
       isDispatch: true,
       action: () => triggerDispatcherResolve(query.trim())
@@ -258,7 +316,8 @@ function renderCommandPaletteResults(query) {
                         (sess.agent && sess.agent.toLowerCase().includes(q));
     if (match) {
       state.cmdPaletteItems.push({
-        title: `${getStateEmoji(sess)} ${sess.name || sess.agent}`,
+        prefixHtml: getStateEmoji(sess),
+        title: sess.name || sess.agent,
         subtitle: `${sess.host ? '@' + formatHostLabel(sess.host) : '@local'}${sess.git_branch ? ' • ⎇ ' + sess.git_branch : ''} • ${sess.cwd || ''}`,
         action: () => openSessionInTab(sess)
       });
@@ -284,9 +343,10 @@ function renderCommandPaletteResults(query) {
   state.cmdPaletteItems.slice(0, 15).forEach((item, idx) => {
     const itemEl = document.createElement('div');
     itemEl.className = `cmd-item ${item.isDispatch ? 'dispatch-item' : ''} ${idx === 0 ? 'selected' : ''}`;
+    const prefix = item.prefixHtml ? `${item.prefixHtml} ` : '';
     itemEl.innerHTML = `
-      <div class="cmd-item-left">${item.title}</div>
-      <div class="cmd-item-right">${item.subtitle}</div>
+      <div class="cmd-item-left">${prefix}${escapeHtml(item.title)}</div>
+      <div class="cmd-item-right">${escapeHtml(item.subtitle)}</div>
     `;
     itemEl.addEventListener('click', () => {
       if (!item.isDispatch) {

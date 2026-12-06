@@ -370,9 +370,23 @@
         <div class="modal-body">
           <form id="formNewSession" onsubmit="return false;">
             <div class="form-group" style="margin-bottom: 14px;">
-              <label class="form-label" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Group / Subgroup</label>
-              <select id="newSessionGroup" class="form-input" style="width: 100%; cursor: pointer;">
-                <option value="">(Default / Unassigned)</option>
+              <label class="form-label" for="newSessionWorkspace" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Workspace</label>
+              <select id="newSessionWorkspace" class="form-input" style="width: 100%; cursor: pointer;">
+                <option value="">(None)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 14px;">
+              <label class="form-label" for="newSessionProject" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Project</label>
+              <select id="newSessionProject" class="form-input" style="width: 100%; cursor: pointer;">
+                <option value="">(None — Workspace root)</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="newSessionSubprojectGroup" style="margin-bottom: 14px;">
+              <label class="form-label" for="newSessionSubproject" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Subproject (Optional)</label>
+              <select id="newSessionSubproject" class="form-input" style="width: 100%; cursor: pointer;">
+                <option value="">(None — Project root)</option>
               </select>
             </div>
 
@@ -410,12 +424,15 @@
               <span style="display: block; font-size: 11px; color: var(--text-muted); margin-top: 4px;">Headless mode protects flat-rate Claude subscriptions and renders real-time chat with collapsible tools.</span>
             </div>
 
-            <div class="form-group" style="margin-bottom: 10px;">
-              <label class="form-label" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Working Directory / Project Path</label>
-              <input type="text" id="newSessionFolder" class="form-input" list="folderSuggestions" placeholder="/Users/dev4u/Work/..." style="width: 100%;" required />
-              <datalist id="folderSuggestions"></datalist>
-              <span style="display: block; font-size: 11px; color: var(--text-muted); margin-top: 4px;">Choose from existing project folders or type a custom directory path</span>
-            </div>
+            <details id="newSessionAdvancedDetails" style="margin-bottom: 10px;">
+              <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-dim); margin-bottom: 8px; user-select: none;">Advanced: Custom Working Directory</summary>
+              <div class="form-group" style="margin-bottom: 6px; margin-top: 6px;">
+                <label class="form-label" for="newSessionFolder" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; color: var(--text-dim);">Working Directory Override (Optional)</label>
+                <input type="text" id="newSessionFolder" class="form-input" list="folderSuggestions" placeholder="Managed workspace (auto)" style="width: 100%;" />
+                <datalist id="folderSuggestions"></datalist>
+                <span style="display: block; font-size: 11px; color: var(--text-muted); margin-top: 4px;">Leave empty to automatically use or clone the managed workspace directory</span>
+              </div>
+            </details>
           </form>
         </div>
         <div class="modal-footer">
@@ -472,7 +489,7 @@
             </div>
             <div class="form-group">
               <label for="dispatchCwd">Directory</label>
-              <input type="text" id="dispatchCwd" class="form-control" placeholder="~/path/to/project" />
+              <input type="text" id="dispatchCwd" class="form-control" placeholder="Managed workspace (auto)" />
             </div>
           </div>
 

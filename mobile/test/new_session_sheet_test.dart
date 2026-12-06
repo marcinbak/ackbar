@@ -7,9 +7,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ackbar_mobile/core/models/host.dart';
 import 'package:ackbar_mobile/core/models/session.dart';
+import 'package:ackbar_mobile/core/models/workspace.dart';
 import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
+import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/new_session_sheet.dart';
 
@@ -34,24 +36,30 @@ void main() {
       expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('Antigravity'), findsOneWidget);
       expect(find.text('Codex'), findsOneWidget);
-      expect(find.text('WORKING DIRECTORY (REQUIRED)'), findsOneWidget);
       expect(find.text('TMUX (Live PTY)'), findsOneWidget);
       expect(find.text('HEADLESS (Chat)'), findsOneWidget);
+      expect(find.text('ADVANCED (Custom Directory, Title, Prompt)'),
+          findsOneWidget);
       expect(find.text('LAUNCH SESSION'), findsOneWidget);
     });
 
-    testWidgets('validates empty working directory on submission',
+    testWidgets(
+        'validates missing hierarchy target and empty working directory on submission',
         (tester) async {
       await tester.pumpWidget(_wrapWithScope(const NewSessionSheet()));
       await tester.pumpAndSettle();
 
-      // Tap Launch without entering cwd
       final launchBtn = find.text('LAUNCH SESSION');
       expect(launchBtn, findsOneWidget);
       await tester.tap(launchBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Working directory is required'), findsOneWidget);
+      expect(
+        find.text(
+            'Select a workspace/project or enter a custom working directory.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('new_session_cwd_input')), findsOneWidget);
     });
 
     testWidgets('honors prefilled cwd and folder parameters', (tester) async {
@@ -63,13 +71,276 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('~/Work/Ackbar/mobile'), findsOneWidget);
+      expect(find.text('Ackbar Mobile'), findsOneWidget);
+    });
 
-      // Open optional configuration accordion
-      await tester
-          .tap(find.text('OPTIONAL CONFIGURATION (Title, Prompt, Group)'));
+    testWidgets(
+        'renders workspace, project, and subproject selectors and spawns with empty cwd',
+        (tester) async {
+      Map<String, dynamic>? spawnBody;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          spawnBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-managed-99',
+              'id': 'claude-code:local:sess-managed-99',
+              'cwd': '/Users/dev/Ackbar/workspaces/Modemobile/ngl-app/ios',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_mode',
+          name: 'Modemobile',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ngl',
+              workspaceId: 'ws_mode',
+              name: 'ngl-app',
+              subprojects: [
+                WorkspaceSubproject(
+                  id: 'sub_ios',
+                  projectId: 'prj_ngl',
+                  name: 'ios',
+                  subpath: 'apps/ios',
+                ),
+                WorkspaceSubproject(
+                  id: 'sub_android',
+                  projectId: 'prj_ngl',
+                  name: 'android',
+                  subpath: 'apps/android',
+                ),
+              ],
+            ),
+          ],
+        ),
+        Workspace(id: 'ws_pers', name: 'Personal'),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      await tester.pumpWidget(
+        _wrapWithScope(
+          Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => NewSessionSheet.show(
+                context,
+                initialNodePath: 'Modemobile/ngl-app',
+              ),
+              child: const Text('OPEN MANAGED'),
+            ),
+          ),
+          overrides: [
+            apiClientProvider.overrideWithValue(testApi),
+            sseClientProvider.overrideWithValue(testSse),
+            workspacesProvider.overrideWith((ref) {
+              final notifier = WorkspacesNotifier(testApi, ref);
+              // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+              notifier.state = sampleWorkspaces;
+              return notifier;
+            }),
+            activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.last),
+          ],
+        ),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('Ackbar Mobile'), findsOneWidget);
+      await tester.tap(find.text('OPEN MANAGED'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('new_session_workspace_dropdown')),
+          findsOneWidget);
+      expect(find.byKey(const Key('new_session_project_dropdown')),
+          findsOneWidget);
+      expect(find.byKey(const Key('new_session_subproject_dropdown')),
+          findsOneWidget);
+
+      await tester
+          .tap(find.byKey(const Key('new_session_subproject_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ios').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnBody, isNotNull);
+      expect(spawnBody!.containsKey('cwd'), isFalse);
+      expect(spawnBody!['workspace_id'], equals('ws_mode'));
+      expect(spawnBody!['project_id'], equals('prj_ngl'));
+      expect(spawnBody!['subproject_id'], equals('sub_ios'));
+      expect(spawnBody!['node_path'], equals('Modemobile/ngl-app/ios'));
+    });
+
+    testWidgets(
+        'prefills from initial IDs and supports custom cwd override in Advanced',
+        (tester) async {
+      Map<String, dynamic>? spawnBody;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          spawnBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-custom-1',
+              'id': 'claude-code:local:sess-custom-1',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_pers',
+          name: 'Personal',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ackbar',
+              workspaceId: 'ws_pers',
+              name: 'ackbar',
+            ),
+          ],
+        ),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      await tester.pumpWidget(
+        _wrapWithScope(
+          const NewSessionSheet(
+            initialWorkspaceId: 'ws_pers',
+            initialProjectId: 'prj_ackbar',
+          ),
+          overrides: [
+            apiClientProvider.overrideWithValue(testApi),
+            sseClientProvider.overrideWithValue(testSse),
+            workspacesProvider.overrideWith((ref) {
+              final notifier = WorkspacesNotifier(testApi, ref);
+              // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+              notifier.state = sampleWorkspaces;
+              return notifier;
+            }),
+            activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+          find.text('ADVANCED (Custom Directory, Title, Prompt)'));
+      await tester.tap(find.text('ADVANCED (Custom Directory, Title, Prompt)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Managed workspace (auto)'), findsOneWidget);
+      await tester.enterText(
+          find.byKey(const Key('new_session_cwd_input')), '/custom/override');
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnBody, isNotNull);
+      expect(spawnBody!['cwd'], equals('/custom/override'));
+      expect(spawnBody!['workspace_id'], equals('ws_pers'));
+      expect(spawnBody!['project_id'], equals('prj_ackbar'));
+    });
+
+    testWidgets(
+        'selecting (Unassigned) clears prefilled folder and rejects empty cwd without stale node_path',
+        (tester) async {
+      bool spawnCalled = false;
+      Map<String, dynamic>? spawnBody;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          spawnCalled = true;
+          spawnBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-unassigned-1',
+              'id': 'claude-code:local:sess-unassigned-1',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_mode',
+          name: 'Modemobile',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ngl',
+              workspaceId: 'ws_mode',
+              name: 'ngl-app',
+            ),
+          ],
+        ),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      await tester.pumpWidget(
+        _wrapWithScope(
+          const NewSessionSheet(
+            initialNodePath: 'Modemobile/ngl-app',
+            prefillFolder: 'Modemobile/ngl-app',
+          ),
+          overrides: [
+            apiClientProvider.overrideWithValue(testApi),
+            sseClientProvider.overrideWithValue(testSse),
+            workspacesProvider.overrideWith((ref) {
+              final notifier = WorkspacesNotifier(testApi, ref);
+              // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+              notifier.state = sampleWorkspaces;
+              return notifier;
+            }),
+            activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('new_session_workspace_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('(Unassigned)').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnCalled, isFalse);
+      expect(
+        find.text(
+            'Select a workspace/project or enter a custom working directory.'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+          find.byKey(const Key('new_session_cwd_input')), '/tmp/unassigned');
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pumpAndSettle();
+
+      expect(spawnCalled, isTrue);
+      expect(spawnBody, isNotNull);
+      expect(spawnBody!['cwd'], equals('/tmp/unassigned'));
+      expect(spawnBody!.containsKey('node_path'), isFalse);
     });
 
     testWidgets('allows toggling execution engine between tmux and headless',
@@ -137,6 +408,7 @@ void main() {
       expect(find.text('/my/test/project'), findsOneWidget);
 
       // Tap Launch Session
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
       await tester.tap(find.text('LAUNCH SESSION'));
       await tester.pumpAndSettle();
 
@@ -245,6 +517,7 @@ void main() {
       expect(find.text('Codex'), findsNothing);
 
       // Launch session and verify it spawned antigravity
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
       await tester.tap(find.text('LAUNCH SESSION'));
       await tester.pumpAndSettle();
 
@@ -423,10 +696,12 @@ void main() {
       expect(find.text('Legion'), findsWidgets);
 
       // Select Headless engine
+      await tester.ensureVisible(find.text('HEADLESS (Chat)'));
       await tester.tap(find.text('HEADLESS (Chat)'));
       await tester.pumpAndSettle();
 
       // Tap Launch Session
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
       await tester.tap(find.text('LAUNCH SESSION'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 600));
@@ -471,6 +746,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
       await tester.tap(find.text('LAUNCH SESSION'));
       await tester.pumpAndSettle();
 

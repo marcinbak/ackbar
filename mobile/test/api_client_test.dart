@@ -501,6 +501,44 @@ void main() {
       expect(res['id'], equals('claude-code:gpu-box:sess-uuid-99'));
     });
 
+    test(
+        'spawnSession omits cwd when empty and forwards workspace/project/subproject IDs',
+        () async {
+      final mockClient = MockClient((request) async {
+        expect(request.url.path, equals('/v1/sessions/spawn'));
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body.containsKey('cwd'), isFalse);
+        expect(body['workspace_id'], equals('ws_mode'));
+        expect(body['project_id'], equals('prj_ngl'));
+        expect(body['subproject_id'], equals('sub_ios'));
+        expect(body['node_path'], equals('Modemobile/ngl-app/ios'));
+        return http.Response(
+          jsonEncode({
+            'status': 'spawned',
+            'session_id': 'sess-managed-1',
+            'id': 'claude-code:local:sess-managed-1',
+            'cwd': '/Users/dev/Ackbar/workspaces/Modemobile/ngl-app/ios',
+          }),
+          200,
+        );
+      });
+
+      final api = ApiClient(client: mockClient);
+      final res = await api.spawnSession(
+        'http://127.0.0.1:7777',
+        agent: 'claude-code',
+        cwd: '',
+        nodePath: 'Modemobile/ngl-app/ios',
+        workspaceId: 'ws_mode',
+        projectId: 'prj_ngl',
+        subprojectId: 'sub_ios',
+      );
+
+      expect(res, isNotNull);
+      expect(res!['cwd'],
+          equals('/Users/dev/Ackbar/workspaces/Modemobile/ngl-app/ios'));
+    });
+
     test('spawnSession returns null on 500 error or failure', () async {
       final mockClient = MockClient((request) async {
         return http.Response('Internal Server Error', 500);

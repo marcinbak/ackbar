@@ -264,17 +264,34 @@ async function fetchWorkspaces() {
   }
 }
 
-async function createWorkspace(payload) {
-  const res = await fetch('/v1/workspaces', {
+async function postHierarchyJSON(url, payload) {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
+    let msg = errText;
+    try {
+      const errObj = JSON.parse(errText);
+      if (errObj.message || errObj.error) msg = errObj.message || errObj.error;
+    } catch (_) {}
+    throw new Error(msg || `HTTP ${res.status}`);
   }
   return res.json();
+}
+
+async function createWorkspace(payload) {
+  return postHierarchyJSON('/v1/workspaces', payload);
+}
+
+async function createProject(workspaceId, payload) {
+  return postHierarchyJSON(`/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`, payload);
+}
+
+async function createSubproject(projectId, payload) {
+  return postHierarchyJSON(`/v1/projects/${encodeURIComponent(projectId)}/subprojects`, payload);
 }
 
 async function updateWorkspace(id, payload) {
@@ -1073,6 +1090,8 @@ export {
   fetchTreeNodes,
   fetchWorkspaces,
   createWorkspace,
+  createProject,
+  createSubproject,
   updateWorkspace,
   deleteWorkspace,
   lastReconnectAttempt,

@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { getActiveWorkspace } from './workspaces.js';
+import { getActiveWorkspace, resolveWorkspaceHierarchyTarget, buildSessionSpawnPayload } from './workspaces.js';
 import { fetchTasks, createTask, updateTask, deleteTask, fetchStandup, mergeTaskPR, fetchAgentStatuses, provisionAgents, fetchAllAgentStatuses, provisionAllHosts, syncSkillsRepo, fetchTaskDeliverable, fetchSessions } from './api.js';
 import { escapeHtml, getSelfHostName, renderMarkdown } from './utils.js';
 import { attachCodeBlockCopyButtons, getChatFileContentUrl, linkifyChatFiles } from './chat.js';
@@ -975,22 +975,30 @@ export function showNewTaskModal() {
 export function showStartTaskModal(task) {
   if (!task) return;
 
-  const fullNodePath = task.group_name && task.project_name
-    ? (task.project_name.startsWith(task.group_name + '/') ? task.project_name : `${task.group_name}/${task.project_name}`)
-    : (task.project_name || '');
+  const hierarchy = resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, {
+    workspaceId: task.workspace_id || '',
+    projectId: task.project_id || '',
+    subprojectId: task.subproject_id || '',
+    group_name: task.group_name || '',
+    project_name: task.project_name || '',
+    subproject_name: task.subproject_name || '',
+  });
+  const fullNodePath = hierarchy.nodePath || (
+    task.group_name && task.project_name
+      ? (task.project_name.startsWith(task.group_name + '/') ? task.project_name : `${task.group_name}/${task.project_name}`)
+      : (task.project_name || '')
+  );
+  const hasHierarchyTarget = Boolean(hierarchy.projectId || hierarchy.subprojectId);
 
-  // Match against state.treeNodes
   let matchedNode = null;
   if (state.treeNodes && Array.isArray(state.treeNodes)) {
     matchedNode = state.treeNodes.find(n => n.path === fullNodePath || n.path === task.project_name || (task.project_name && n.path.endsWith('/' + task.project_name)));
   }
 
-  // Determine available hosts
   const availableHosts = (state.hosts && state.hosts.length > 0)
     ? state.hosts.map(h => h.name)
     : [getSelfHostName() || 'macbook'];
 
-  // Host paths from matched node
   const hostPathsMap = {};
   if (matchedNode) {
     if (matchedNode.project_dir) {
@@ -1005,14 +1013,16 @@ export function showStartTaskModal(task) {
     }
   }
 
-  // Pre-selected host
   let defaultHost = getSelfHostName() || 'macbook';
   if (matchedNode && matchedNode.host_paths && matchedNode.host_paths.length > 0) {
     const foundHost = matchedNode.host_paths.find(hp => hp.host === defaultHost) || matchedNode.host_paths[0];
     defaultHost = foundHost.host;
   }
 
-  const defaultCwd = hostPathsMap[defaultHost] || matchedNode?.project_dir || task.worktree_path || '';
+  const defaultCwd = hasHierarchyTarget
+    ? (task.worktree_path || '')
+    : (hostPathsMap[defaultHost] || matchedNode?.project_dir || task.worktree_path || '');
+  const cwdPlaceholder = hasHierarchyTarget ? 'Managed workspace (auto)' : 'e.g. /Users/dev4u/Work/repo';
 
   const hostOptionsHtml = availableHosts.map(h => {
     return `<option value="${escapeHtml(h)}" ${h === defaultHost ? 'selected' : ''}>${escapeHtml(h)}</option>`;
@@ -1050,7 +1060,7 @@ export function showStartTaskModal(task) {
       </div>
       <div>
         <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 4px;">WORKING DIRECTORY</label>
-        <input type="text" id="mStartTaskCwd" value="${escapeHtml(defaultCwd)}" placeholder="e.g. /Users/dev4u/Work/repo" style="width: 100%; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px; padding: 8px 10px; font-size: 12px;" />
+        <input type="text" id="mStartTaskCwd" value="${escapeHtml(defaultCwd)}" placeholder="${escapeHtml(cwdPlaceholder)}" style="width: 100%; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px; padding: 8px 10px; font-size: 12px;" />
       </div>
       <div>
         <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 4px;">INITIAL PROMPT</label>
@@ -1065,7 +1075,7 @@ export function showStartTaskModal(task) {
   const hostSelect = document.getElementById('mStartTaskHost');
   hostSelect?.addEventListener('change', () => {
     const selHost = hostSelect.value;
-    if (hostPathsMap[selHost]) {
+    if (!hasHierarchyTarget && hostPathsMap[selHost]) {
       const cwdInput = document.getElementById('mStartTaskCwd');
       if (cwdInput) cwdInput.value = hostPathsMap[selHost];
     }
@@ -1081,23 +1091,25 @@ export function showStartTaskModal(task) {
     const btn = document.getElementById('mBtnConfirmStartTask');
     if (btn) {
       btn.disabled = true;
-      btn.textContent = '🚀 Launching...';
+      btn.textContent = (!cwd && hasHierarchyTarget) ? '⏳ Cloning / Starting...' : '⏳ Starting...';
     }
 
     try {
+      const spawnPayload = buildSessionSpawnPayload({
+        host,
+        agent,
+        cwd,
+        hierarchy,
+        nodePath: fullNodePath,
+        name: task.title,
+        prompt: initialPrompt,
+        taskId: task.id,
+        currentTaskId: task.id,
+      });
       const spawnRes = await fetch('/v1/sessions/spawn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          host,
-          agent,
-          cwd,
-          name: task.title,
-          node_path: fullNodePath,
-          prompt: initialPrompt,
-          task_id: task.id,
-          current_task_id: task.id
-        })
+        body: JSON.stringify(spawnPayload),
       });
 
       if (!spawnRes.ok) {

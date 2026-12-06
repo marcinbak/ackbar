@@ -21,14 +21,15 @@ import {
   fetchTreeNodes,
   fetchWorkspaces,
   createWorkspace,
+  createProject,
+  createSubproject,
   updateWorkspace,
   deleteWorkspace,
   fetchSettings,
   updateSettings,
   handleReconnectHost,
   handleUpdateHost,
-  lastReconnectAttempt,
-  moveSessionToGroup
+  lastReconnectAttempt
 } from './api.js';
 import { renderTree } from './tree.js';
 import { openSessionInTab, setTabViewMode } from './tabs.js';
@@ -37,7 +38,15 @@ import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
 import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
-import { getActiveWorkspace, resolveWorkspaceSpawnDefaultsUI, saveStoredWorkspaceId, notifyWorkspaceSelectorRender } from './workspaces.js';
+import {
+  getActiveWorkspace,
+  resolveWorkspaceSpawnDefaultsUI,
+  saveStoredWorkspaceId,
+  notifyWorkspaceSelectorRender,
+  resolveWorkspaceHierarchyTarget,
+  resolveNewGroupModalTarget,
+  buildSessionSpawnPayload,
+} from './workspaces.js';
 import { syncWorkBoardToActiveWorkspace } from './tasks.js';
 
 
@@ -828,20 +837,93 @@ async function showNewSessionModal(prefillGroup = '') {
   const modal = document.getElementById('modalNewSession');
   if (!modal) return;
 
+  if (!Array.isArray(state.workspaces) || state.workspaces.length === 0) {
+    await fetchWorkspaces();
+  }
+
+  const wsSelect = document.getElementById('newSessionWorkspace');
+  const projSelect = document.getElementById('newSessionProject');
+  const subSelect = document.getElementById('newSessionSubproject');
+  const advDetails = document.getElementById('newSessionAdvancedDetails');
   const hostSelect = document.getElementById('newSessionHost');
   const agentSelect = document.getElementById('newSessionAgent');
   const folderInput = document.getElementById('newSessionFolder');
   const folderList = document.getElementById('folderSuggestions');
-  const groupSelect = document.getElementById('newSessionGroup');
 
   const submitBtn = document.getElementById('btnSubmitNewSession');
 
-  // If no group explicitly passed, check active tab's session group or last active group
   const activeTab = state.openTabs.get(state.activeTabId);
-  if (!prefillGroup && activeTab && activeTab.session && activeTab.session.node_path) {
-    prefillGroup = activeTab.session.node_path;
-  } else if (!prefillGroup && state.lastActiveGroup) {
-    prefillGroup = state.lastActiveGroup;
+  let targetInput = typeof prefillGroup === 'string' ? prefillGroup : '';
+  if (!targetInput && activeTab && activeTab.session) {
+    const sess = activeTab.session;
+    if (sess.workspace_id || sess.project_id || sess.subproject_id || sess.node_path) {
+      targetInput = {
+        workspaceId: sess.workspace_id || '',
+        projectId: sess.project_id || '',
+        subprojectId: sess.subproject_id || '',
+        nodePath: sess.node_path || '',
+      };
+    }
+  } else if (!targetInput && state.lastActiveGroup) {
+    targetInput = state.lastActiveGroup;
+  }
+
+  const initialHierarchy = resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, targetInput);
+  const initialGroupPath = initialHierarchy.nodePath || (typeof targetInput === 'string' ? targetInput : '');
+
+  function getSelectedWorkspace() {
+    const wsId = wsSelect ? wsSelect.value : '';
+    return (state.workspaces || []).find(w => w && w.id === wsId) || null;
+  }
+
+  function getSelectedHierarchy() {
+    return resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, {
+      workspaceId: wsSelect ? wsSelect.value : '',
+      projectId: projSelect ? projSelect.value : '',
+      subprojectId: subSelect ? subSelect.value : '',
+    });
+  }
+
+  function populateSubprojectSelect(ws, projId, selectedSubId = '') {
+    if (!subSelect) return;
+    const proj = ws ? (ws.projects || []).find(p => p && p.id === projId) : null;
+    const subs = proj && Array.isArray(proj.subprojects) ? proj.subprojects : [];
+    subSelect.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = subs.length === 0 ? '(No subprojects)' : '(None — Project root)';
+    subSelect.appendChild(noneOpt);
+    subs.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name;
+      if (s.id === selectedSubId) opt.selected = true;
+      subSelect.appendChild(opt);
+    });
+    subSelect.disabled = subs.length === 0;
+    subSelect.value = (selectedSubId && subs.some(s => s.id === selectedSubId)) ? selectedSubId : '';
+  }
+
+  function populateProjectSelect(wsId, selectedProjId = '', selectedSubId = '') {
+    if (!projSelect) return;
+    const ws = (state.workspaces || []).find(w => w && w.id === wsId) || null;
+    const projs = ws && Array.isArray(ws.projects) ? ws.projects : [];
+    projSelect.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '(None — Workspace root)';
+    projSelect.appendChild(noneOpt);
+    projs.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (p.id === selectedProjId) opt.selected = true;
+      projSelect.appendChild(opt);
+    });
+    projSelect.disabled = !ws;
+    const validProjId = (selectedProjId && projs.some(p => p.id === selectedProjId)) ? selectedProjId : '';
+    projSelect.value = validProjId;
+    populateSubprojectSelect(ws, validProjId, selectedSubId);
   }
 
   function updateEngineOptions(selectedAgent) {
@@ -961,41 +1043,24 @@ async function showNewSessionModal(prefillGroup = '') {
       folderList.appendChild(opt);
     });
 
-    // If user switched hosts, translate the current folder path or apply group preference
     if (prevHost && prevHost !== targetHost && folderInput) {
-      if (targetGroup && groupPrefs && groupPrefs.preferredPath) {
-        folderInput.value = groupPrefs.preferredPath;
-      } else {
-        const oldVal = folderInput.value.trim();
-        if (oldVal) {
-          const translated = translatePathForHost(oldVal, prevHost, targetHost);
-          if (translated && translated !== oldVal) {
-            folderInput.value = translated;
-          } else if (hostFolders.length > 0 && !hostFolders.includes(oldVal)) {
-            // Check if any host folder matches the basename
-            const base = oldVal.replace(/\/+$/, '').split('/').pop();
-            const matched = hostFolders.find(f => f.endsWith('/' + base) || f.split('/').pop() === base);
-            if (matched) {
-              folderInput.value = matched;
-            } else {
-              folderInput.value = hostFolders[0];
-            }
-          }
-        } else if (hostFolders.length > 0) {
-          folderInput.value = hostFolders[0];
+      const oldVal = folderInput.value.trim();
+      if (oldVal) {
+        const translated = translatePathForHost(oldVal, prevHost, targetHost);
+        if (translated && translated !== oldVal) {
+          folderInput.value = translated;
         }
       }
     }
   }
 
-  // 1. Determine initial active host based on group preference or active tab
   let currentSelectedHost = getSelfHostName();
-  if (prefillGroup) {
-    const groupPrefs = getGroupPreferences(prefillGroup, getSelfHostName());
+  if (initialGroupPath) {
+    const groupPrefs = getGroupPreferences(initialGroupPath, getSelfHostName());
     if (groupPrefs.preferredHost) {
       currentSelectedHost = groupPrefs.preferredHost;
     } else {
-      const matchedNode = (state.treeNodes || []).find(n => n.path === prefillGroup);
+      const matchedNode = (state.treeNodes || []).find(n => n.path === initialGroupPath);
       if (matchedNode && matchedNode.host) {
         currentSelectedHost = matchedNode.host;
       }
@@ -1004,7 +1069,6 @@ async function showNewSessionModal(prefillGroup = '') {
     currentSelectedHost = isLocalHost(activeTab.session.host) ? getSelfHostName() : activeTab.session.host;
   }
 
-  // 2. Populate Hosts
   if (hostSelect) {
     hostSelect.innerHTML = `<option value="${getSelfHostName()}">${getSelfDisplayName()} (This Machine)</option>`;
     (state.hosts || []).forEach(h => {
@@ -1018,21 +1082,18 @@ async function showNewSessionModal(prefillGroup = '') {
     });
     hostSelect.value = currentSelectedHost;
 
-    // Update agents & folders when host selection changes
     hostSelect.onchange = () => {
       const newHost = hostSelect.value;
-      const selectedGroup = groupSelect ? groupSelect.value : '';
+      const selectedGroup = getSelectedHierarchy().nodePath;
+      const selectedWs = getSelectedWorkspace();
       const prevHost = currentSelectedHost;
       currentSelectedHost = newHost;
       updateFolderSuggestions(newHost, prevHost, selectedGroup);
       const groupPrefs = getGroupPreferences(selectedGroup, newHost);
-      if (selectedGroup && groupPrefs.preferredPath) {
-        folderInput.value = groupPrefs.preferredPath;
-      }
-      const hostWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
+      const hostWsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, groupPrefs.preferredAgent || '');
       updateAgentOptions(newHost, groupPrefs.preferredAgent || hostWsDefaults.agent).then(() => {
         const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
-        const accDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), chosenAgent);
+        const accDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, chosenAgent);
         updateAccountOptions(newHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
       });
     };
@@ -1100,124 +1161,95 @@ async function showNewSessionModal(prefillGroup = '') {
   if (agentSelect) {
     agentSelect.onchange = () => {
       const selAgent = agentSelect.value;
-      const curGroup = groupSelect ? groupSelect.value : '';
+      const curGroup = getSelectedHierarchy().nodePath;
       const prefs = getGroupPreferences(curGroup, currentSelectedHost);
-      const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), selAgent);
+      const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getSelectedWorkspace(), selAgent);
       updateAccountOptions(currentSelectedHost, selAgent, prefs.preferredAccount || wsDefaults.accountId);
       updateEngineOptions(selAgent);
     };
   }
 
-  // 3. Populate Groups & wire onchange
-  if (groupSelect) {
-    groupSelect.innerHTML = '<option value="">(Default / Unassigned)</option>';
-    const allPaths = new Set();
-    (state.treeNodes || []).forEach(n => {
-      if (n.path) {
-        const parts = n.path.split('/');
-        let acc = '';
-        parts.forEach(p => {
-          acc = acc ? acc + '/' + p : p;
-          allPaths.add(acc);
-        });
-      }
+  function applyHierarchyChange() {
+    const hierarchy = getSelectedHierarchy();
+    const selectedWs = getSelectedWorkspace();
+    const groupPrefs = getGroupPreferences(hierarchy.nodePath, currentSelectedHost);
+    if (groupPrefs.preferredHost && groupPrefs.preferredHost !== currentSelectedHost) {
+      currentSelectedHost = groupPrefs.preferredHost;
+      if (hostSelect) hostSelect.value = currentSelectedHost;
+    }
+    updateFolderSuggestions(currentSelectedHost, null, hierarchy.nodePath);
+    const wsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, groupPrefs.preferredAgent || '');
+    updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent || wsDefaults.agent).then(() => {
+      const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
+      const accDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, chosenAgent);
+      updateAccountOptions(currentSelectedHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
     });
-    (state.sessions || []).forEach(s => {
-      if (s.node_path) {
-        const parts = s.node_path.split('/');
-        let acc = '';
-        parts.forEach(p => {
-          acc = acc ? acc + '/' + p : p;
-          allPaths.add(acc);
-        });
-      }
-    });
+  }
 
-    const sortedPaths = Array.from(allPaths).sort();
-    sortedPaths.forEach(p => {
-      const depth = (p.match(/\//g) || []).length;
-      const prefix = '  ↳ '.repeat(depth);
-      const name = p.split('/').pop();
+  const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+  if (wsSelect) {
+    wsSelect.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = workspaces.length === 0 ? '(No workspaces)' : '(Unassigned)';
+    wsSelect.appendChild(noneOpt);
+    workspaces.forEach(w => {
+      if (!w) return;
       const opt = document.createElement('option');
-      opt.value = p;
-      opt.textContent = prefix + name + (depth > 0 ? ` (${p})` : '');
-      if (p === prefillGroup) opt.selected = true;
-      groupSelect.appendChild(opt);
+      opt.value = w.id;
+      opt.textContent = w.name;
+      if (w.id === initialHierarchy.workspaceId) opt.selected = true;
+      wsSelect.appendChild(opt);
     });
-    if (prefillGroup) groupSelect.value = prefillGroup;
+    const activeWs = getActiveWorkspace(state);
+    const hasLegacyNodePath = !initialHierarchy.workspaceId && Boolean(initialHierarchy.nodePath);
+    const defaultWsId = initialHierarchy.workspaceId || (hasLegacyNodePath ? '' : (activeWs ? activeWs.id : ''));
+    wsSelect.value = (defaultWsId && workspaces.some(w => w && w.id === defaultWsId)) ? defaultWsId : '';
+    if (modal.dataset) {
+      modal.dataset.legacyNodePath = hasLegacyNodePath ? initialHierarchy.nodePath : '';
+    }
+    populateProjectSelect(wsSelect.value, initialHierarchy.projectId, initialHierarchy.subprojectId);
 
-    groupSelect.onchange = () => {
-      const selectedGroup = groupSelect.value;
-      const groupPrefs = getGroupPreferences(selectedGroup, currentSelectedHost);
-
-      // If group has a preferred host, switch host
-      if (groupPrefs.preferredHost && groupPrefs.preferredHost !== currentSelectedHost) {
-        currentSelectedHost = groupPrefs.preferredHost;
-        if (hostSelect) hostSelect.value = currentSelectedHost;
-      }
-
-      // Update folder suggestions and folder input
-      updateFolderSuggestions(currentSelectedHost, null, selectedGroup);
-      if (folderInput) {
-        if (groupPrefs.preferredPath) {
-          folderInput.value = groupPrefs.preferredPath;
-        } else {
-          const hostFolders = getFoldersForHost(currentSelectedHost);
-          folderInput.value = hostFolders.length > 0 ? hostFolders[0] : '';
-        }
-      }
-
-      const wsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), groupPrefs.preferredAgent || '');
-      updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent || wsDefaults.agent).then(() => {
-        const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
-        const accDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), chosenAgent);
-        updateAccountOptions(currentSelectedHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
-      });
+    wsSelect.onchange = () => {
+      if (modal.dataset) modal.dataset.legacyNodePath = '';
+      populateProjectSelect(wsSelect.value, '', '');
+      applyHierarchyChange();
+    };
+  }
+  if (projSelect) {
+    projSelect.onchange = () => {
+      populateSubprojectSelect(getSelectedWorkspace(), projSelect.value, '');
+      applyHierarchyChange();
+    };
+  }
+  if (subSelect) {
+    subSelect.onchange = () => {
+      applyHierarchyChange();
     };
   }
 
-  // 4. Initial folder suggestions population for selected host and group
-  const initialGroupPrefs = getGroupPreferences(prefillGroup, currentSelectedHost);
-  updateFolderSuggestions(currentSelectedHost, null, prefillGroup);
+  const initialGroupPrefs = getGroupPreferences(initialGroupPath, currentSelectedHost);
+  updateFolderSuggestions(currentSelectedHost, null, initialGroupPath);
 
-  // 5. Initial folder prefill
-  if (folderInput) {
-    folderInput.value = '';
-    if (initialGroupPrefs && initialGroupPrefs.preferredPath) {
-      folderInput.value = initialGroupPrefs.preferredPath;
-    } else if (prefillGroup) {
-      const matchedNode = (state.treeNodes || []).find(n => n.path === prefillGroup);
-      if (matchedNode && matchedNode.project_dir) {
-        folderInput.value = translatePathForHost(matchedNode.project_dir, matchedNode.host || 'local', currentSelectedHost);
-      } else {
-        const childNode = (state.treeNodes || []).find(n => n.path.startsWith(prefillGroup + '/') && n.project_dir);
-        if (childNode && childNode.project_dir) {
-          folderInput.value = translatePathForHost(childNode.project_dir, childNode.host || 'local', currentSelectedHost);
-        }
-      }
-    }
-
-    if (!folderInput.value) {
-      if (activeTab && activeTab.session && activeTab.session.cwd) {
-        folderInput.value = translatePathForHost(activeTab.session.cwd, activeTab.session.host || 'local', currentSelectedHost);
-      } else {
-        const hostFolders = getFoldersForHost(currentSelectedHost);
-        if (hostFolders.length > 0) {
-          folderInput.value = hostFolders[0];
-        }
-      }
-    }
-  }
+  if (advDetails) advDetails.open = workspaces.length === 0;
+  if (folderInput) folderInput.value = '';
 
   modal.style.display = 'flex';
   setTimeout(() => {
-    if (folderInput) folderInput.focus();
+    if (workspaces.length === 0 && folderInput) {
+      folderInput.focus();
+    } else if (projSelect && !projSelect.disabled) {
+      projSelect.focus();
+    } else if (wsSelect) {
+      wsSelect.focus();
+    }
   }, 50);
 
-  const initWsDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initialGroupPrefs.preferredAgent || '');
+  const selectedInitWs = getSelectedWorkspace();
+  const initWsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedInitWs, initialGroupPrefs.preferredAgent || '');
   await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent || initWsDefaults.agent);
   const initChosenAgent = agentSelect ? agentSelect.value : 'claude-code';
-  const initAccDefaults = resolveWorkspaceSpawnDefaultsUI(getActiveWorkspace(state), initChosenAgent);
+  const initAccDefaults = resolveWorkspaceSpawnDefaultsUI(selectedInitWs, initChosenAgent);
   await updateAccountOptions(currentSelectedHost, initChosenAgent, initialGroupPrefs.preferredAccount || initAccDefaults.accountId);
   updateEngineOptions(agentSelect ? agentSelect.value : '');
 }
@@ -1228,12 +1260,16 @@ function hideNewSessionModal() {
 }
 
 async function handleSpawnNewSession() {
+  const modal = document.getElementById('modalNewSession');
+  const wsSelect = document.getElementById('newSessionWorkspace');
+  const projSelect = document.getElementById('newSessionProject');
+  const subSelect = document.getElementById('newSessionSubproject');
+  const advDetails = document.getElementById('newSessionAdvancedDetails');
   const hostSelect = document.getElementById('newSessionHost');
   const agentSelect = document.getElementById('newSessionAgent');
   const accountGroup = document.getElementById('newSessionAccountGroup');
   const accountSelect = document.getElementById('newSessionAccount');
   const folderInput = document.getElementById('newSessionFolder');
-  const groupSelect = document.getElementById('newSessionGroup');
   const engineSelect = document.getElementById('newSessionEngine');
   const submitBtn = document.getElementById('btnSubmitNewSession');
 
@@ -1241,11 +1277,24 @@ async function handleSpawnNewSession() {
   const agent = agentSelect ? agentSelect.value : 'claude-code';
   const account_id = (accountGroup && accountGroup.style.display !== 'none' && accountSelect) ? accountSelect.value : '';
   const cwd = folderInput ? folderInput.value.trim() : '';
-  const targetGroup = groupSelect ? groupSelect.value : '';
   const engine_type = engineSelect ? engineSelect.value : 'headless';
 
-  if (!cwd) {
-    alert('Please provide a working directory or project path.');
+  const selectedWsId = wsSelect ? wsSelect.value : '';
+  const selectedProjId = projSelect ? projSelect.value : '';
+  const selectedSubId = subSelect ? subSelect.value : '';
+  const legacyNodePath = (!selectedWsId && modal && modal.dataset) ? (modal.dataset.legacyNodePath || '').trim() : '';
+
+  const hierarchy = (selectedWsId || selectedProjId || selectedSubId)
+    ? resolveWorkspaceHierarchyTarget(state.workspaces, state.activeWorkspaceId, {
+        workspaceId: selectedWsId,
+        projectId: selectedProjId,
+        subprojectId: selectedSubId,
+      })
+    : { workspaceId: '', projectId: '', subprojectId: '', nodePath: legacyNodePath };
+
+  if (!cwd && !hierarchy.workspaceId && !hierarchy.projectId && !hierarchy.subprojectId && !hierarchy.nodePath) {
+    alert('Please select a workspace/project or enter a custom working directory.');
+    if (advDetails) advDetails.open = true;
     if (folderInput) folderInput.focus();
     return;
   }
@@ -1255,50 +1304,52 @@ async function handleSpawnNewSession() {
     return;
   }
 
+  const selectedWs = (state.workspaces || []).find(w => w && w.id === hierarchy.workspaceId) || null;
+  const selectedProj = selectedWs ? (selectedWs.projects || []).find(p => p && p.id === hierarchy.projectId) : null;
+  const selectedSub = selectedProj ? (selectedProj.subprojects || []).find(s => s && s.id === hierarchy.subprojectId) : null;
+  const hasGitTarget = Boolean((selectedSub && selectedSub.git_url) || (selectedProj && selectedProj.git_url));
+
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.textContent = '🚀 Launching...';
+    submitBtn.textContent = (!cwd && hasGitTarget) ? '⏳ Cloning / Starting...' : '⏳ Starting...';
   }
 
   try {
-    const activeWs = getActiveWorkspace(state);
+    const payload = buildSessionSpawnPayload({
+      host,
+      agent,
+      cwd,
+      hierarchy,
+      accountId: account_id,
+      engineType: engine_type,
+    });
     const res = await fetch('/v1/sessions/spawn', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        host,
-        agent,
-        cwd,
-        node_path: targetGroup,
-        workspace_id: activeWs ? activeWs.id : '',
-        account_id,
-        engine_type
-      })
+      body: JSON.stringify(payload),
     });
 
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.message || errData.error || `HTTP ${res.status}`);
+      const errText = await res.text();
+      let msg = errText;
+      try {
+        const errData = JSON.parse(errText);
+        if (errData.message || errData.error) msg = errData.message || errData.error;
+      } catch (_) {}
+      throw new Error(msg || `HTTP ${res.status}`);
     }
 
     const spawnResult = await res.json();
     const spawnedNativeId = spawnResult.session_id || spawnResult.native_id || '';
     const spawnedSessId = spawnResult.id || `${agent}:${host}:${spawnedNativeId}`;
+    const resolvedCwd = spawnResult.cwd || (spawnResult.session && spawnResult.session.cwd) || cwd;
 
     hideNewSessionModal();
 
-    // Record spawn in group preferences
-    recordGroupSpawn({ group: targetGroup, host, agent, cwd, account: account_id });
+    recordGroupSpawn({ group: hierarchy.nodePath, host, agent, cwd: resolvedCwd, account: account_id });
 
-    // If user selected a group, assign it immediately
-    if (targetGroup && spawnedSessId) {
-      await moveSessionToGroup(spawnedSessId, host, targetGroup);
-    }
-
-    // Refresh sessions from daemon
     await fetchSessions();
 
-    // Find the session and open in terminal tab
     const newSess = state.sessions.find(s => s.id === spawnedSessId || s.native_id === spawnedNativeId || (spawnedNativeId && s.id.includes(spawnedNativeId)));
     if (newSess) {
       openSessionInTab(newSess);
@@ -1309,7 +1360,11 @@ async function handleSpawnNewSession() {
         name: agent,
         agent: agent,
         host: host,
-        cwd: cwd,
+        cwd: resolvedCwd,
+        node_path: hierarchy.nodePath,
+        workspace_id: hierarchy.workspaceId,
+        project_id: hierarchy.projectId,
+        subproject_id: hierarchy.subprojectId,
         managed: true,
         engine_type: engine_type,
         state: 3
@@ -1485,88 +1540,109 @@ async function submitHandover() {
 
 // New Group Modal
 
-function showNewGroupModal(prefillPath = '') {
-  const isSubgroup = prefillPath.length > 0;
-  const body = `
-    <div class="form-group">
-      <label>Logical Group Path</label>
-      <input type="text" id="mGroupPath" placeholder="e.g. Modemobile or Modemobile/NGL" value="${escapeHtml(prefillPath)}" />
-      <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
-        💡 <strong>Top-Level Group:</strong> Enter a single name without slashes (e.g. <code>Modemobile</code>, <code>Work</code>, <code>Personal</code>).<br>
-        📁 <strong>Nested Subgroup:</strong> Use forward slashes (e.g. <code>Modemobile/NGL</code>, <code>Modemobile/ngl-android</code>).
-      </div>
-    </div>
-    <div class="form-group">
-      <label>Target Host / Machine</label>
-      <select id="mHost">
-        <option value="${getSelfHostName()}">${getSelfDisplayName()} (This Machine)</option>
-        ${(state.hosts || []).filter(h => !isLocalHost(h.name)).map(h => `<option value="${h.name}">${formatHostLabel(h.name)} (${h.url || 'remote'})</option>`).join('')}
-      </select>
-    </div>
-    <div class="form-group">
-      <label>Linked Workspace Directory (Optional)</label>
-      <input type="text" id="mProjDir" placeholder="/Users/dev4u/Work/... or ~/Work/..." />
-      <div style="font-size: 11px; color: var(--text-dim); margin-top: 3px;">
-        Leave empty for a logical category group folder.
-      </div>
-    </div>
-    <div class="form-group">
-      <label>Git Remote URL (Optional)</label>
-      <input type="text" id="mGitUrl" placeholder="git@github.com:... or https://github.com/..." />
-    </div>
-    <div class="form-group" style="margin-top: 8px;">
-      <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: normal; color: var(--text-normal); user-select: none;">
-        <input type="checkbox" id="mCloneRepo" checked style="cursor: pointer; width: 15px; height: 15px;" />
-        <span>Clone repository into workspace directory if not already present</span>
-      </label>
-    </div>
-  `;
+async function showNewGroupModal(prefillPath = '') {
+  if (!Array.isArray(state.workspaces) || state.workspaces.length === 0) {
+    await fetchWorkspaces();
+  }
 
+  const target = resolveNewGroupModalTarget(state.workspaces, state.activeWorkspaceId, prefillPath);
+  const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+  const isSubproject = target.mode === 'subproject' && target.project;
+
+  let body = '';
+  if (isSubproject) {
+    body = `
+      <div class="form-group">
+        <label>Parent Project</label>
+        <div style="font-size: 13px; font-weight: 600; padding: 6px 0; color: var(--text-bright);">
+          ${escapeHtml(target.workspace.name)} / ${escapeHtml(target.project.name)}
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="mSubprojectName">Subproject Name</label>
+        <input type="text" id="mSubprojectName" placeholder="e.g. ios, android, api" value="${escapeHtml(target.prefillName || '')}" />
+      </div>
+      <div class="form-group">
+        <label for="mSubprojectGitUrl">Git URL (optional, for separate repo)</label>
+        <input type="text" id="mSubprojectGitUrl" placeholder="git@github.com:... or https://github.com/..." />
+      </div>
+      <div class="form-group">
+        <label for="mSubprojectSubpath">Subpath (optional, monorepo subdirectory)</label>
+        <input type="text" id="mSubprojectSubpath" placeholder="e.g. apps/mobile or packages/web" />
+      </div>
+    `;
+  } else {
+    const selectedWsId = target.workspace ? target.workspace.id : '';
+    const wsOptions = workspaces.map(w => {
+      const selected = w.id === selectedWsId ? 'selected' : '';
+      return `<option value="${escapeHtml(w.id)}" ${selected}>${escapeHtml(w.name)}</option>`;
+    }).join('');
+    body = `
+      <div class="form-group">
+        <label for="mProjectWorkspace">Workspace</label>
+        <select id="mProjectWorkspace">
+          ${wsOptions || '<option value="">(No workspaces available)</option>'}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="mProjectName">Project Name</label>
+        <input type="text" id="mProjectName" placeholder="e.g. ackbar, ngl-app" value="${escapeHtml(target.prefillName || '')}" />
+      </div>
+      <div class="form-group">
+        <label for="mProjectGitUrl">Git URL (optional)</label>
+        <input type="text" id="mProjectGitUrl" placeholder="git@github.com:... or https://github.com/..." />
+      </div>
+    `;
+  }
+
+  const submitLabel = isSubproject ? 'Create Subproject' : 'Create Project';
   const footer = `
     <button class="btn btn-secondary" id="mBtnCancel">Cancel</button>
-    <button class="btn btn-primary" id="mBtnSubmit">${isSubgroup ? 'Create Subgroup' : 'Create Top-Level Group'}</button>
+    <button class="btn btn-primary" id="mBtnSubmit">${submitLabel}</button>
   `;
 
-  showModal(isSubgroup ? '＋ New Nested Subgroup' : '＋ New Top-Level Group / Project', body, footer);
+  showModal(isSubproject ? '＋ New Subproject' : '＋ New Project', body, footer);
 
   document.getElementById('mBtnCancel').addEventListener('click', hideModal);
   document.getElementById('mBtnSubmit').addEventListener('click', async () => {
-    const path = document.getElementById('mGroupPath').value.trim();
-    const host = document.getElementById('mHost').value;
-    const dir = document.getElementById('mProjDir').value.trim();
-    const git = document.getElementById('mGitUrl').value.trim();
-    const cloneRepo = document.getElementById('mCloneRepo').checked;
-    if (!path) return;
-
     const submitBtn = document.getElementById('mBtnSubmit');
-    submitBtn.disabled = true;
-    submitBtn.textContent = (cloneRepo && git) ? 'Cloning repository...' : 'Creating...';
+    let createdPath = '';
 
     try {
-      const res = await fetch('/v1/projects/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path,
-          host,
-          project_dir: dir,
-          git_url: git,
-          clone_repo: cloneRepo
-        })
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        alert('Failed to create group: ' + (errData.message || errData.error || `HTTP ${res.status}`));
-        submitBtn.disabled = false;
-        submitBtn.textContent = isSubgroup ? 'Create Subgroup' : 'Create Top-Level Group';
-        return;
+      if (isSubproject) {
+        const name = (document.getElementById('mSubprojectName')?.value || '').trim();
+        const gitUrl = (document.getElementById('mSubprojectGitUrl')?.value || '').trim();
+        const subpath = (document.getElementById('mSubprojectSubpath')?.value || '').trim();
+        if (!name) {
+          document.getElementById('mSubprojectName')?.focus();
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating...';
+        await createSubproject(target.project.id, { name, git_url: gitUrl, subpath });
+        createdPath = `${target.workspace.name}/${target.project.name}/${name}`;
+      } else {
+        const workspaceId = (document.getElementById('mProjectWorkspace')?.value || '').trim();
+        const name = (document.getElementById('mProjectName')?.value || '').trim();
+        const gitUrl = (document.getElementById('mProjectGitUrl')?.value || '').trim();
+        if (!workspaceId) {
+          alert('Please select or create a workspace first.');
+          return;
+        }
+        if (!name) {
+          document.getElementById('mProjectName')?.focus();
+          return;
+        }
+        const ws = workspaces.find(w => w.id === workspaceId);
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating...';
+        await createProject(workspaceId, { name, git_url: gitUrl });
+        createdPath = ws ? `${ws.name}/${name}` : name;
       }
 
-      // Uncollapse the newly created path and all parent segments
-      const parts = path.split('/');
+      const parts = createdPath.split('/').filter(Boolean);
       for (let i = 1; i <= parts.length; i++) {
-        const prefix = parts.slice(0, i).join('/');
-        state.collapsedGroups.delete(prefix);
+        state.collapsedGroups.delete(parts.slice(0, i).join('/'));
       }
       saveCollapsedGroups();
 
@@ -1578,9 +1654,9 @@ function showNewGroupModal(prefillPath = '') {
       syncWorkBoardToActiveWorkspace();
       hideModal();
 
-      // Scroll to and highlight the newly created group header
       setTimeout(() => {
-        const headerEl = document.querySelector(`[data-group-path="${path}"]`);
+        const headerEl = Array.from(document.querySelectorAll('[data-group-path]'))
+          .find(el => el.dataset.groupPath === createdPath);
         if (headerEl) {
           headerEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           headerEl.classList.add('highlight-new');
@@ -1588,9 +1664,9 @@ function showNewGroupModal(prefillPath = '') {
         }
       }, 100);
     } catch (err) {
-      alert('Failed to create group: ' + err.message);
+      alert(`Failed to create ${isSubproject ? 'subproject' : 'project'}: ${err.message}`);
       submitBtn.disabled = false;
-      submitBtn.textContent = isSubgroup ? 'Create Subgroup' : 'Create Top-Level Group';
+      submitBtn.textContent = submitLabel;
     }
   });
 }
