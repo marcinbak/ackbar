@@ -151,7 +151,7 @@ export function deriveSessionChecklist(messages, inFlightTurn) {
   return current;
 }
 
-function isNarrowChatView(tabObj) {
+export function isNarrowChatView(tabObj) {
   const w = tabObj && tabObj.chatViewEl ? Number(tabObj.chatViewEl.clientWidth || 0) : 0;
   return w > 0 && w <= 820;
 }
@@ -225,7 +225,11 @@ export function syncSessionProgressPanel(tabObj, checklist) {
     }
 
     const isNarrow = isNarrowChatView(tabObj);
-    const isForceOpen = panelEl.classList.contains('panel-force-open');
+    let isForceOpen = panelEl.classList.contains('panel-force-open');
+    if (!isNarrow && isForceOpen) {
+      panelEl.classList.remove('panel-force-open');
+      isForceOpen = false;
+    }
     panelEl.style.display = (tabObj.isProgressPanelCollapsed && !isForceOpen) ? 'none' : 'flex';
     const isOpen = isNarrow ? isForceOpen : !tabObj.isProgressPanelCollapsed;
     updateProgressToggleButton(toggleBtn, items, isOpen);

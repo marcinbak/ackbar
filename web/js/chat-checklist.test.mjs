@@ -301,6 +301,8 @@ const {
   toggleSessionProgressPanel
 } = await import('./chat-checklist.js');
 const chat = await import('./chat.js');
+const { rotateSessionTabInPlace } = await import('./chat-commands.js');
+const { state } = await import('./state.js');
 
 test('renderChecklistCard renders all 5 statuses, active_form, progress percentage, and escapes XSS', () => {
   const card = renderChecklistCard([
@@ -699,6 +701,199 @@ test('loadChatTranscript syncs progress panel for transcript messages, in-flight
     assert.equal(tabObj.chatProgressPanelEl.style.display, 'none');
     assert.equal(tabObj.chatProgressToggleBtn.style.display, 'none');
   } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('finalizeTranscriptLoad and rotateSessionTabInPlace do not override inFlightTurn or leak expired checklists', async () => {
+  const prevFetch = globalThis.fetch;
+  let mockPayload = {
+    messages: [],
+    in_flight_turn: {
+      turn_id: 't-active',
+      active: true,
+      checklist: [{ id: '1', title: 'Daemon active step', status: 'in_progress' }]
+    }
+  };
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: { get: () => 'application/json' },
+    json: async () => mockPayload,
+    text: async () => ''
+  });
+
+  try {
+    const chatView = new MockElement('div');
+    chatView.clientWidth = 1200;
+    const oldSess = { id: 'claude-code:local:sess-old', agent: 'claude-code', engine_type: 'headless' };
+    const tabObj = { id: oldSess.id, session: oldSess };
+    chat.setupChatInterface(tabObj, chatView, oldSess);
+    await tabObj._inFlightTranscriptPromise;
+
+    // 1. Active daemon inFlightTurn takes precedence over recent lastCompletedTurn
+    tabObj.activeTurnMsgEl = null;
+    tabObj.lastCompletedTurn = {
+      checklist: [{ id: '9', title: 'Old completed step', status: 'done' }],
+      checklistCleared: false,
+      timestamp: Date.now()
+    };
+    await chat.loadChatTranscript(tabObj);
+    assert.equal(tabObj.sessionChecklist.length, 1);
+    assert.equal(tabObj.sessionChecklist[0].title, 'Daemon active step');
+
+    // 2. Expired lastCompletedTurn (>10s old) is ignored and cleared
+    tabObj.lastCompletedTurn = {
+      checklist: [{ id: '9', title: 'Expired step', status: 'done' }],
+      checklistCleared: false,
+      timestamp: Date.now() - 15000
+    };
+    mockPayload = { messages: [] };
+    await chat.loadChatTranscript(tabObj);
+    assert.equal(tabObj.lastCompletedTurn, null);
+    assert.equal(tabObj.sessionChecklist.length, 0);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'none');
+
+    // 3. rotateSessionTabInPlace clears checklist state so new session starts empty
+    tabObj.lastCompletedTurn = {
+      checklist: [{ id: '5', title: 'Rotated stale step', status: 'done' }],
+      checklistCleared: false,
+      timestamp: Date.now()
+    };
+    tabObj.activeTurnChecklist = [{ id: '5', title: 'Rotated stale step', status: 'done' }];
+    tabObj.activeTurnChecklistCleared = true;
+    syncSessionProgressPanel(tabObj, [{ id: '5', title: 'Rotated stale step', status: 'done' }]);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'flex');
+
+    const newSess = { id: 'claude-code:local:sess-new', agent: 'claude-code', engine_type: 'headless' };
+    state.openTabs.set(oldSess.id, tabObj);
+    await rotateSessionTabInPlace(tabObj, oldSess.id, newSess, null);
+    assert.equal(tabObj.lastCompletedTurn, null);
+    assert.equal(tabObj.activeTurnChecklist, null);
+    assert.equal(tabObj.activeTurnChecklistCleared, false);
+    assert.equal(tabObj.sessionChecklist.length, 0);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'none');
+    state.openTabs.delete(newSess.id);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('interactive_block resets activeTurnChecklist and activeTurnChecklistCleared via resetActiveTurnState', () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ messages: [], queue: [], models: [] }), text: async () => '' });
+
+  try {
+    const chatView = new MockElement('div');
+    chatView.clientWidth = 1100;
+    const tabObj = {
+      id: 'tab-ib-cl',
+      session: { id: 'claude-code:local:sess-ib', agent: 'claude-code', engine_type: 'headless' }
+    };
+    chat.setupChatInterface(tabObj, chatView, tabObj.session);
+
+    chat.handleChatStreamEvent(tabObj, {
+      type: 'checklist_update',
+      turn_id: 't-ib',
+      seq: 1,
+      tool_name: 'TodoWrite',
+      checklist: [{ id: '1', title: 'Step before prompt', status: 'in_progress' }]
+    });
+    assert.equal(tabObj.activeTurnChecklist.length, 1);
+    assert.equal(tabObj.activeTurnChecklistCleared, false);
+
+    chat.handleChatStreamEvent(tabObj, {
+      type: 'interactive_block',
+      turn_id: 't-ib',
+      seq: 2,
+      tool_name: 'AskUserQuestion',
+      blocked: { request_id: 'req-1', kind: 'question', prompt: 'Pick one', options: ['A', 'B'] }
+    });
+    assert.equal(tabObj.activeTurnChecklist, null);
+    assert.equal(tabObj.activeTurnChecklistCleared, false);
+
+    // Also verify activeTurnChecklistCleared resets cleanly on interactive_block
+    tabObj.activeTurnChecklistCleared = true;
+    chat.handleChatStreamEvent(tabObj, {
+      type: 'interactive_block',
+      turn_id: 't-ib-2',
+      seq: 3,
+      tool_name: 'AskUserQuestion',
+      blocked: { request_id: 'req-2', kind: 'question', prompt: 'Next?', options: ['Yes'] }
+    });
+    assert.equal(tabObj.activeTurnChecklist, null);
+    assert.equal(tabObj.activeTurnChecklistCleared, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('widening past 820px clears panel-force-open and reconciles aria-expanded and display', () => {
+  const prevFetch = globalThis.fetch;
+  const prevRO = globalThis.ResizeObserver;
+  const prevStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ messages: [], queue: [], models: [] }), text: async () => '' });
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k)
+  };
+
+  let observerCb = null;
+  let disconnectCount = 0;
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {
+      disconnectCount++;
+    }
+  };
+
+  try {
+    // 1. Collapsed on wide, then opened as narrow overlay, then widened past 820px
+    store.set('ackbar.chat_progress_collapsed', 'true');
+    const chatView = new MockElement('div');
+    chatView.clientWidth = 700;
+    const tabObj = {
+      id: 'tab-resize-1',
+      session: { id: 'claude-code:local:sess-rz1', agent: 'claude-code', engine_type: 'headless' }
+    };
+    chat.setupChatInterface(tabObj, chatView, tabObj.session);
+    assert.ok(tabObj.progressPanelResizeObserver);
+
+    const items = [{ id: '1', title: 'Track resize', status: 'in_progress' }];
+    syncSessionProgressPanel(tabObj, items);
+    tabObj.chatProgressToggleBtn.click();
+    assert.equal(tabObj.chatProgressPanelEl.classList.contains('panel-force-open'), true);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'flex');
+    assert.equal(tabObj.chatProgressToggleBtn.getAttribute('aria-expanded'), 'true');
+
+    chatView.clientWidth = 1000;
+    observerCb([{ target: chatView, contentRect: { width: 1000 } }]);
+    assert.equal(tabObj.chatProgressPanelEl.classList.contains('panel-force-open'), false);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'none');
+    assert.equal(tabObj.chatProgressToggleBtn.getAttribute('aria-expanded'), 'false');
+
+    // 2. Expanded on wide, opened as narrow overlay, then widened past 820px -> becomes flex rail with aria-expanded=true
+    store.set('ackbar.chat_progress_collapsed', 'false');
+    chatView.clientWidth = 700;
+    chat.setupChatInterface(tabObj, chatView, tabObj.session);
+    assert.equal(disconnectCount, 1);
+
+    syncSessionProgressPanel(tabObj, items);
+    tabObj.chatProgressToggleBtn.click();
+    assert.equal(tabObj.chatProgressPanelEl.classList.contains('panel-force-open'), true);
+
+    chatView.clientWidth = 960;
+    observerCb([{ target: chatView, contentRect: { width: 960 } }]);
+    assert.equal(tabObj.chatProgressPanelEl.classList.contains('panel-force-open'), false);
+    assert.equal(tabObj.chatProgressPanelEl.style.display, 'flex');
+    assert.equal(tabObj.chatProgressToggleBtn.getAttribute('aria-expanded'), 'true');
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    globalThis.localStorage = prevStorage;
     globalThis.fetch = prevFetch;
   }
 });

@@ -115,10 +115,17 @@ function teardownChatInTab(tab) {
     clearTimeout(tab.chatReconnectTimer);
     tab.chatReconnectTimer = null;
   }
+  if (tab.progressPanelResizeObserver) {
+    try { tab.progressPanelResizeObserver.disconnect(); } catch (_) {}
+    tab.progressPanelResizeObserver = null;
+  }
   if (tab.chatViewEl && tab.chatViewEl.parentNode) {
     tab.chatViewEl.parentNode.removeChild(tab.chatViewEl);
   }
   tab.chatViewEl = null;
+  tab.chatProgressPanelEl = null;
+  tab.chatProgressToggleBtn = null;
+  tab.chatProgressCloseBtn = null;
   tab.chatMessagesEl = null;
   tab.chatInputEl = null;
   tab.chatSendBtn = null;

@@ -50,7 +50,8 @@ import {
   deriveSessionChecklist,
   syncSessionProgressPanel,
   toggleSessionProgressPanel,
-  getStoredProgressCollapsed
+  getStoredProgressCollapsed,
+  isNarrowChatView
 } from './chat-checklist.js';
 
 
@@ -2369,6 +2370,27 @@ function setupChatInterface(tabObj, chatViewEl, session) {
       toggleSessionProgressPanel(tabObj, false);
     });
   }
+  if (tabObj.progressPanelResizeObserver) {
+    try { tabObj.progressPanelResizeObserver.disconnect(); } catch (_) {}
+    tabObj.progressPanelResizeObserver = null;
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    let prevIsNarrow = isNarrowChatView(tabObj);
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entryWidth = entries && entries[0] && entries[0].contentRect && typeof entries[0].contentRect.width === 'number'
+        ? entries[0].contentRect.width
+        : 0;
+      const width = Number(chatViewEl.clientWidth || entryWidth || 0);
+      if (width <= 0) return;
+      const nextIsNarrow = width <= 820;
+      if (nextIsNarrow !== prevIsNarrow) {
+        prevIsNarrow = nextIsNarrow;
+        syncSessionProgressPanel(tabObj, tabObj.sessionChecklist);
+      }
+    });
+    resizeObserver.observe(chatViewEl);
+    tabObj.progressPanelResizeObserver = resizeObserver;
+  }
 
   if (tabObj.chatLiveVoiceBtn) {
     tabObj.chatLiveVoiceBtn.addEventListener('click', (e) => {
@@ -3606,7 +3628,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
 }
 
-function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl) {
+function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl, recentTurn = null) {
   if (!tabObj) return;
   let effectiveInFlight = inFlightTurn;
   if (liveTurnMsgEl) {
@@ -3615,16 +3637,19 @@ function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMs
     } else if (Array.isArray(tabObj.activeTurnChecklist) && tabObj.activeTurnChecklist.length > 0) {
       effectiveInFlight = { checklist: tabObj.activeTurnChecklist };
     }
-  } else if (tabObj.lastCompletedTurn && (tabObj.lastCompletedTurn.checklistCleared || (Array.isArray(tabObj.lastCompletedTurn.checklist) && tabObj.lastCompletedTurn.checklist.length > 0))) {
+  } else if (!inFlightTurn && recentTurn && (recentTurn.checklistCleared || (Array.isArray(recentTurn.checklist) && recentTurn.checklist.length > 0))) {
     effectiveInFlight = {
-      checklist: tabObj.lastCompletedTurn.checklist,
-      checklist_cleared: Boolean(tabObj.lastCompletedTurn.checklistCleared)
+      checklist: recentTurn.checklist,
+      checklist_cleared: Boolean(recentTurn.checklistCleared)
     };
   }
   syncSessionProgressPanel(tabObj, deriveSessionChecklist(coalesced, effectiveInFlight));
 }
 
 function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad = false) {
+  if (!recentTurn) {
+    tabObj.lastCompletedTurn = null;
+  }
   if (total === 0) {
     tabObj.loadedTranscriptStartIndex = 0;
     if (!inFlightPrompt && !liveTurnMsgEl && !liveActivityEl && !container.querySelector('.chat-msg')) {
@@ -3665,7 +3690,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     if (isSessionBlocked(tabObj.session) && tabObj.session.blocked) {
       renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
     }
-    syncTranscriptProgressPanel(tabObj, [], inFlightTurn, liveTurnMsgEl);
+    syncTranscriptProgressPanel(tabObj, [], inFlightTurn, liveTurnMsgEl, recentTurn);
     return;
   }
 
@@ -3743,6 +3768,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
       }
     } else {
       tabObj.lastCompletedTurn = null;
+      recentTurn = null;
     }
   }
 
@@ -3794,7 +3820,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     setChatSending(tabObj, true);
   }
 
-  syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl);
+  syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl, recentTurn);
 
   if (isTurnActive && !tabObj.inFlightPrompt && activePromptFromDaemon) {
     const userBubbles = container.querySelectorAll('.chat-msg.user-msg');
@@ -6136,10 +6162,7 @@ function handleChatStreamEvent(tabObj, evt) {
         attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer, tabObj);
         linkifyChatFiles(activeMsg, tabObj.session);
       }
-      tabObj.activeTurnMsgEl = null;
-      tabObj.activeTurnBuffer = '';
-      tabObj.activeTurnThinking = '';
-      tabObj.activeTurnTools = [];
+      resetActiveTurnState(tabObj);
       tabObj.inFlightPrompt = null;
       if (evt.blocked) {
         if (!tabObj.session) tabObj.session = {};
@@ -7211,6 +7234,8 @@ export {
   deriveSessionChecklist,
   syncSessionProgressPanel,
   toggleSessionProgressPanel,
+  syncTranscriptProgressPanel,
+  finalizeTranscriptLoad,
   resetActiveTurnState,
   submitSessionResponse,
   executeClientAction,
