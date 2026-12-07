@@ -40,8 +40,10 @@
         <div class="brand">
           <span class="brand-icon">⚓</span>
           <span class="brand-title">ACKBAR</span>
-          <span class="brand-badge" id="appVersion">v...</span>
-          <span class="brand-badge update-badge" id="updateBadge" style="display: none;" title="Click to view update details">⚡ Update</span>
+          <button type="button" class="brand-badge brand-version" id="appVersion" title="Click to inspect fleet versions & update hosts">
+            <span class="brand-version-icon" id="appVersionIcon" aria-hidden="true"></span>
+            <span class="brand-version-text" id="appVersionText">v...</span>
+          </button>
         </div>
         <select class="workspace-select" id="workspaceSelect" aria-label="Active workspace" title="Switch active workspace" style="display: none;"></select>
         <div class="app-mode-switcher" id="appModeSwitcher">

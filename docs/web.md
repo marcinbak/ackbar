@@ -202,8 +202,8 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 ### ⚡ 12. Fleet & Single-Host Update Progress ([`fleet-update.js`](../web/js/fleet-update.js))
 * **Live Execution Log:** Streams `POST /v1/update?stream=true` and `POST /v1/hosts/update?stream=true` SSE steps (`preflight`, `compiling`, `downloading`, `updating_host`, `complete`) with per-step durations.
 * **100ms Elapsed Timer & `1/N` Progress:** Updates modal timer every `100ms` and advances `#btnExecuteUpdate` through `⏳ Updating 1/N...` to `N/N`.
-* **Background Execution & Badge Sync:** Dismissing the modal keeps updates running while `#updateBadge` mirrors `⏳ Updating k/N · <host> (m:ss)` and re-attaches on click.
-* **Deferred UI Reload:** Prompts `✅ Updated to v<ver> — Click to Reload` on `#updateBadge` after background restarts; open modals reload automatically.
+* **Background Execution & Version Pill Sync:** Dismissing the modal keeps updates running while `#appVersion` switches its leading icon (`#appVersionIcon`) to a spinner with live tooltip `Updating k/N · <host> (m:ss)` and re-attaches on click.
+* **Deferred UI Reload:** Switches `#appVersion` to green (`is-ready`, `↻` icon) with tooltip `Updated to v<ver> — Click to Reload` after background restarts; open modals reload automatically.
 
 ### 🎨 13. Appearance & Reading Themes ([`theme.js`](../web/js/theme.js), [`style.css`](../web/style.css))
 | Preset ID | Label | Reading Width / Prose | Role |
@@ -263,7 +263,7 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **[`theme.js`](../web/js/theme.js):** Theme preset registry (`THEMES`), `applyTheme`, `resolveThemeId`, `getActiveThemeId`, and `localStorage` / `<meta name="theme-color">` sync.
 * **`modals.js`:** Modals for workspace-scoped sessions, projects/subprojects, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
 * **`workspaces.js`**: Active workspace switcher, hierarchy target resolution, and session spawn payload builder.
-* **[`fleet-update.js`](../web/js/fleet-update.js)**: Leaf singleton controller for fleet and single-host update SSE streams, `100ms` timer, `1/N` progress, and `#updateBadge` background sync.
+* **[`fleet-update.js`](../web/js/fleet-update.js)**: Leaf singleton controller for fleet and single-host update SSE streams, `100ms` timer, `1/N` progress, and `#appVersion` background sync.
 * **`statusbar.js`**: Status bar indicators.
 * **`app.js`**: Main module entrypoint, event listeners, and lifecycle boot.
 * **`web/app.js`**: Backward-compatibility proxy dynamically importing `/js/app.js`.

@@ -299,47 +299,117 @@ body, html {
   border: 1px solid var(--border-color);
 }
 
-.update-badge {
-  background: rgba(255, 187, 0, 0.15) !important;
-  color: #ffbb00 !important;
-  border: 1px solid rgba(255, 187, 0, 0.4) !important;
-  box-shadow: 0 0 8px rgba(255, 187, 0, 0.4);
-  animation: pulse-update-badge 2s infinite ease-in-out;
+.brand-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   cursor: pointer;
-  margin-left: 6px;
-  font-weight: 600;
+  font-family: inherit;
+  line-height: 1.2;
+  min-height: 22px;
   font-variant-numeric: tabular-nums;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.update-badge.is-updating {
-  background: rgba(6, 182, 212, 0.16) !important;
-  color: var(--accent-cyan) !important;
-  border-color: rgba(6, 182, 212, 0.45) !important;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.35);
+.brand-version:hover {
+  color: var(--text-main);
+  border-color: var(--text-dim);
 }
 
-.update-badge.is-ready {
-  background: rgba(16, 185, 129, 0.18) !important;
-  color: var(--accent-green) !important;
-  border-color: rgba(16, 185, 129, 0.45) !important;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.35);
+.brand-version:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+.brand-version-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.brand-version-icon:empty {
+  display: none;
+}
+
+.brand-version-icon.is-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border: 1.75px solid rgba(6, 182, 212, 0.25);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spinFast 0.75s linear infinite;
+}
+
+.brand-version.has-update {
+  background: rgba(255, 187, 0, 0.2);
+  color: #ffbb00;
+  border-color: rgba(255, 187, 0, 0.6);
+  box-shadow: 0 0 8px rgba(255, 187, 0, 0.3);
+  animation: pulse-update-once 0.9s ease-out 1;
+}
+
+.brand-version.has-update:hover {
+  background: rgba(255, 187, 0, 0.3);
+  color: #ffd04d;
+  border-color: rgba(255, 187, 0, 0.85);
+  box-shadow: 0 0 10px rgba(255, 187, 0, 0.45);
+}
+
+.brand-version.is-updating {
+  background: rgba(6, 182, 212, 0.14);
+  color: var(--accent-cyan);
+  border-color: rgba(6, 182, 212, 0.4);
   animation: none;
 }
 
-.update-badge.is-error {
-  background: rgba(239, 68, 68, 0.18) !important;
-  color: var(--accent-red) !important;
-  border-color: rgba(239, 68, 68, 0.45) !important;
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.35);
+.brand-version.is-updating:hover {
+  background: rgba(6, 182, 212, 0.22);
+  color: var(--accent-cyan);
+  border-color: rgba(6, 182, 212, 0.65);
+}
+
+.brand-version.is-ready {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--accent-green);
+  border-color: rgba(16, 185, 129, 0.5);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.3);
   animation: none;
 }
 
-@keyframes pulse-update-badge {
-  0%, 100% {
-    box-shadow: 0 0 4px rgba(255, 187, 0, 0.3);
+.brand-version.is-ready:hover {
+  background: rgba(16, 185, 129, 0.28);
+  color: var(--accent-green);
+  border-color: rgba(16, 185, 129, 0.75);
+}
+
+.brand-version.is-error {
+  background: rgba(239, 68, 68, 0.18);
+  color: var(--accent-red);
+  border-color: rgba(239, 68, 68, 0.5);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3);
+  animation: none;
+}
+
+.brand-version.is-error:hover {
+  background: rgba(239, 68, 68, 0.28);
+  color: var(--accent-red);
+  border-color: rgba(239, 68, 68, 0.75);
+}
+
+@keyframes pulse-update-once {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 187, 0, 0.65);
   }
   50% {
-    box-shadow: 0 0 12px rgba(255, 187, 0, 0.7);
+    box-shadow: 0 0 0 5px rgba(255, 187, 0, 0.25);
+  }
+  100% {
+    box-shadow: 0 0 8px rgba(255, 187, 0, 0.3);
   }
 }
 
@@ -8242,11 +8312,17 @@ button.task-project-tag:hover,
   color: #047857;
 }
 
-:root[data-theme="paper-light"] .update-badge:not(.is-updating):not(.is-ready):not(.is-error) {
-  background: rgba(180, 83, 9, 0.12) !important;
-  color: #b45309 !important;
-  border-color: rgba(180, 83, 9, 0.35) !important;
+:root[data-theme="paper-light"] .brand-version.has-update {
+  background: rgba(180, 83, 9, 0.14);
+  color: #b45309;
+  border-color: rgba(180, 83, 9, 0.45);
   box-shadow: 0 0 8px rgba(180, 83, 9, 0.18);
+}
+
+:root[data-theme="paper-light"] .brand-version.has-update:hover {
+  background: rgba(180, 83, 9, 0.22);
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.7);
 }
 
 :root[data-theme="paper-light"] .chat-engine-badge {

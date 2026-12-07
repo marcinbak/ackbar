@@ -89,7 +89,8 @@ test('applyUpdateProgressEvent orders steps, updates live detail, and tracks hos
 
   const badge = formatNavbarUpdateBadge(st, 8000);
   assert.equal(badge.visible, true);
-  assert.equal(badge.text, '⏳ Updating 2/4 · macmini (0:07)');
+  assert.equal(badge.text, 'Updating 2/4 · macmini (0:07)');
+  assert.equal(badge.isSpinner, true);
   assert.equal(badge.className, 'is-updating');
 
   st = applyUpdateProgressEvent(st, { type: 'step', step_id: 'host:macmini', phase: 'updating_host', host: 'macmini', label: 'Updating macmini', detail: 'restarting ackbard', status: 'running', completed_steps: 1, total_steps: 4 }, 5500);
@@ -141,9 +142,10 @@ function createFakeDOM() {
     };
     return node;
   };
-  for (const id of ['modalOverlay', 'modalBody', 'modalFooter', 'updateBadge']) {
+  for (const id of ['modalOverlay', 'modalBody', 'modalFooter', 'appVersion', 'appVersionIcon', 'appVersionText']) {
     elements.set(id, makeEl(id));
   }
+  elements.get('appVersionText').textContent = 'v20261120.01';
   return {
     elements,
     document: { getElementById: (id) => elements.get(id) || null }
@@ -227,7 +229,11 @@ test('background dismiss keeps update running, sets reloadPending without auto-r
   // Dismiss modal while update is running in background
   deps.hideModal();
   assert.equal(isFleetUpdateBadgeActive(), true);
-  assert.match(elements.get('updateBadge').textContent, /⏳ Updating 2\/2 · macmini/);
+  assert.match(elements.get('appVersion').className, /is-updating/);
+  assert.match(elements.get('appVersionIcon').className, /is-spinner/);
+  assert.equal(elements.get('appVersionIcon').textContent, '');
+  assert.match(elements.get('appVersion').title, /Updating 2\/2 · macmini/);
+  assert.equal(elements.get('appVersionText').textContent, 'v20261120.01');
 
   // Complete stream + daemon readiness while modal stays dismissed
   releaseStream();
@@ -235,7 +241,10 @@ test('background dismiss keeps update running, sets reloadPending without auto-r
 
   assert.equal(reloadCount, 0, 'background update must NOT force location.reload() while modal is dismissed');
   assert.equal(getFleetRunState().reloadPending, true);
-  assert.equal(elements.get('updateBadge').textContent, '✅ Updated to v20261120.99 — Click to Reload');
+  assert.match(elements.get('appVersion').className, /is-ready/);
+  assert.equal(elements.get('appVersionIcon').className, 'brand-version-icon');
+  assert.equal(elements.get('appVersionIcon').textContent, '↻');
+  assert.equal(elements.get('appVersion').title, 'Updated to v20261120.99 — Click to Reload');
   assert.equal(toasts.length, 1);
 
   // Re-open modal and verify log & reload button state attach immediately
