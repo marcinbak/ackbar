@@ -92,7 +92,7 @@ import {
 import { updateStatusbar, resetStatusbar } from './statusbar.js';
 import { copyTextToClipboard } from './chat.js';
 import { initWorkBoard, syncWorkBoardToActiveWorkspace, getAppMode, switchAppMode } from './tasks.js';
-import { initNotes } from './notes.js';
+import { initNotes, renderNotes } from './notes.js';
 import {
   initSessionHistory,
   removeSessionFromHistory,
@@ -150,6 +150,7 @@ function navigateToHistoryEntry(entry) {
     renderWorkspaceSelector();
     renderTree();
     syncWorkBoardToActiveWorkspace();
+    renderNotes();
   }
 
   openSessionInTab(sess);
@@ -170,6 +171,7 @@ async function init() {
   await fetchTreeNodes();
   await fetchSessions();
   syncWorkBoardToActiveWorkspace();
+  renderNotes();
   restorePersistedTabs();
   connectSSE();
   setupResizer();
@@ -212,6 +214,7 @@ function setupEventListeners() {
           renderWorkspaceSelector();
           renderTree();
           syncWorkBoardToActiveWorkspace();
+          renderNotes();
         } catch (err) {
           alert(`Failed to create workspace: ${err.message}`);
           renderWorkspaceSelector();
@@ -222,6 +225,7 @@ function setupEventListeners() {
       saveStoredWorkspaceId(nextId);
       renderTree();
       syncWorkBoardToActiveWorkspace();
+      renderNotes();
     });
   }
 
@@ -728,6 +732,7 @@ function setupEventListeners() {
         await fetchSessions();
         renderTree();
         syncWorkBoardToActiveWorkspace();
+        renderNotes();
       }
     });
   }

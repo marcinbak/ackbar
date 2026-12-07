@@ -1,10 +1,41 @@
 import 'package:ackbar_mobile/core/models/note.dart';
+import 'package:ackbar_mobile/core/models/workspace.dart';
 import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/providers/notes_provider.dart';
+import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
+import 'package:ackbar_mobile/features/notes/presentation/note_editor_screen.dart';
 import 'package:ackbar_mobile/features/notes/presentation/notes_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _NoOpRefreshNotesNotifier extends NotesNotifier {
+  _NoOpRefreshNotesNotifier(super.api, super.ref);
+
+  @override
+  Future<void> refreshNotes({bool federated = true}) async {}
+}
+
+class _FakeWorkspacesNotifier extends WorkspacesNotifier {
+  _FakeWorkspacesNotifier(super.api, super.ref, List<Workspace> initial) {
+    state = initial;
+  }
+
+  @override
+  Future<void> refreshWorkspaces() async {}
+}
+
+class _FakeActiveWorkspaceIdNotifier extends ActiveWorkspaceIdNotifier {
+  _FakeActiveWorkspaceIdNotifier(String? initial) {
+    state = initial;
+  }
+
+  @override
+  Future<void> setActiveWorkspaceId(String? id) async {
+    final clean = (id ?? '').trim();
+    state = clean.isEmpty ? null : clean;
+  }
+}
 
 class _FakeNotesNotifier extends NotesNotifier {
   _FakeNotesNotifier(super.api, super.ref, NotesState initial) {
@@ -37,6 +68,7 @@ void main() {
       kind: 'checklist',
       color: 'blue',
       pinned: true,
+      workspaceId: 'ws_personal',
       items: const [
         NoteChecklistItem(
             id: 'i1', text: 'Run tests', checked: false, order: 0),
@@ -51,6 +83,7 @@ void main() {
     expect(parsed.title, 'Release');
     expect(parsed.isChecklist, isTrue);
     expect(parsed.pinned, isTrue);
+    expect(parsed.workspaceId, 'ws_personal');
     expect(parsed.items.length, 2);
     expect(parsed.items[1].checked, isTrue);
   });
@@ -151,5 +184,185 @@ void main() {
     await tester.tap(find.byKey(const Key('note_item_cb_item1')));
     await tester.pumpAndSettle();
     expect(find.text('✓ 1 completed'), findsOneWidget);
+  });
+
+  test('NotesState scopes visibleNotes and counts to activeWorkspaceId', () {
+    final t1 = DateTime.utc(2026, 12, 5, 1, 0, 0);
+    final notes = [
+      Note(
+        id: 'p1',
+        title: 'Personal active',
+        workspaceId: 'ws_personal',
+        createdAt: t1,
+        updatedAt: t1,
+      ),
+      Note(
+        id: 'p2',
+        title: 'Personal archived',
+        workspaceId: 'ws_personal',
+        archived: true,
+        createdAt: t1,
+        updatedAt: t1,
+      ),
+      Note(
+        id: 'w1',
+        title: 'Work active',
+        workspaceId: 'ws_work',
+        createdAt: t1,
+        updatedAt: t1,
+      ),
+    ];
+
+    final personalState = NotesState(
+      notes: notes,
+      activeWorkspaceId: 'ws_personal',
+    );
+    expect(personalState.visibleNotes.map((n) => n.id).toList(), ['p1']);
+    expect(personalState.activeCount, 1);
+    expect(personalState.archivedCount, 1);
+
+    final workState = personalState.copyWith(activeWorkspaceId: 'ws_work');
+    expect(workState.visibleNotes.map((n) => n.id).toList(), ['w1']);
+    expect(workState.activeCount, 1);
+    expect(workState.archivedCount, 0);
+
+    final allState = workState.copyWith(clearWorkspaceId: true);
+    expect(allState.visibleNotes.map((n) => n.id).toList(), ['p1', 'w1']);
+    expect(allState.activeCount, 2);
+  });
+
+  testWidgets('NotesScreen filters notes by global active workspace',
+      (tester) async {
+    final now = DateTime.utc(2026, 12, 5, 2, 0, 0);
+    final workspaces = const [
+      Workspace(id: 'ws_personal', name: 'Personal'),
+      Workspace(id: 'ws_work', name: 'Work'),
+    ];
+    final initial = NotesState(
+      activeWorkspaceId: 'ws_personal',
+      notes: [
+        Note(
+          id: 'n1',
+          title: 'Personal Note',
+          workspaceId: 'ws_personal',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Note(
+          id: 'n2',
+          title: 'Work Note',
+          workspaceId: 'ws_work',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspacesProvider.overrideWith(
+            (ref) => _FakeWorkspacesNotifier(ApiClient(), ref, workspaces),
+          ),
+          activeWorkspaceIdProvider.overrideWith(
+            (_) => _FakeActiveWorkspaceIdNotifier('ws_personal'),
+          ),
+          notesProvider.overrideWith(
+            (ref) => _FakeNotesNotifier(ApiClient(), ref, initial),
+          ),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+    expect(find.text('Personal Note'), findsOneWidget);
+    expect(find.text('Work Note'), findsNothing);
+
+    // Switch global workspace via app bar dropdown.
+    await tester.tap(find.byKey(const Key('appbar_workspace_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Work Note'), findsOneWidget);
+    expect(find.text('Personal Note'), findsNothing);
+  });
+
+  testWidgets('NoteEditorScreen allows moving a note to another workspace',
+      (tester) async {
+    final now = DateTime.utc(2026, 12, 5, 2, 0, 0);
+    final workspaces = const [
+      Workspace(id: 'ws_personal', name: 'Personal'),
+      Workspace(id: 'ws_work', name: 'Work'),
+    ];
+    NoteEditorResult? popped;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspacesProvider.overrideWith(
+            (ref) => _FakeWorkspacesNotifier(ApiClient(), ref, workspaces),
+          ),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () async {
+                popped = await Navigator.of(context).push<NoteEditorResult>(
+                  MaterialPageRoute(
+                    builder: (_) => NoteEditorScreen(
+                      initialNote: Note(
+                        id: 'n-move',
+                        title: 'Move me',
+                        workspaceId: 'ws_personal',
+                        createdAt: now,
+                        updatedAt: now,
+                      ),
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('note_editor_workspace_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(popped?.savedNote?.workspaceId, 'ws_work');
+  });
+
+  test(
+      'NotesNotifier clears activeWorkspaceId when 0 workspaces exist despite stale stored ID',
+      () {
+    final container = ProviderContainer(
+      overrides: [
+        workspacesProvider.overrideWith(
+          (ref) => _FakeWorkspacesNotifier(ApiClient(), ref, const []),
+        ),
+        activeWorkspaceIdProvider.overrideWith(
+          (_) => _FakeActiveWorkspaceIdNotifier('ws_stale_deleted'),
+        ),
+        notesProvider.overrideWith(
+          (ref) => _NoOpRefreshNotesNotifier(ApiClient(), ref),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final state = container.read(notesProvider);
+    expect(state.activeWorkspaceId, isNull);
   });
 }

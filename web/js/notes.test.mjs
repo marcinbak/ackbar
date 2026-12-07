@@ -65,3 +65,24 @@ test('generateClientNoteId returns UUIDv4 format', () => {
   const id = generateClientNoteId();
   assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 });
+
+test('filterAndSortNotes filters by workspaceId when provided', () => {
+  const sample = [
+    { id: '1', title: 'Personal note', workspace_id: 'ws_personal', pinned: false, archived: false, updated_at: '2026-12-05T01:00:00Z' },
+    { id: '2', title: 'Work note', workspace_id: 'ws_work', pinned: true, archived: false, updated_at: '2026-12-05T02:00:00Z' },
+    { id: '3', title: 'Unassigned note', workspace_id: '', pinned: false, archived: false, updated_at: '2026-12-05T03:00:00Z' },
+    { id: '4', title: 'Archived work', workspace_id: 'ws_work', pinned: false, archived: true, updated_at: '2026-12-05T04:00:00Z' }
+  ];
+
+  const personal = filterAndSortNotes(sample, { archived: false, workspaceId: 'ws_personal' });
+  assert.deepEqual(personal.map(n => n.id), ['1']);
+
+  const work = filterAndSortNotes(sample, { archived: false, workspaceId: 'ws_work' });
+  assert.deepEqual(work.map(n => n.id), ['2']);
+
+  const workArchived = filterAndSortNotes(sample, { archived: true, workspaceId: 'ws_work' });
+  assert.deepEqual(workArchived.map(n => n.id), ['4']);
+
+  const allActive = filterAndSortNotes(sample, { archived: false, workspaceId: '' });
+  assert.deepEqual(allActive.map(n => n.id), ['2', '3', '1']);
+});

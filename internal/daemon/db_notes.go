@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -36,17 +37,18 @@ type NoteChecklistItem struct {
 }
 
 type Note struct {
-	ID        string              `json:"id"`
-	Title     string              `json:"title"`
-	Kind      string              `json:"kind"`
-	Body      string              `json:"body"`
-	Items     []NoteChecklistItem `json:"items"`
-	Color     string              `json:"color"`
-	Pinned    bool                `json:"pinned"`
-	Archived  bool                `json:"archived"`
-	CreatedAt time.Time           `json:"created_at"`
-	UpdatedAt time.Time           `json:"updated_at"`
-	DeletedAt *time.Time          `json:"deleted_at,omitempty"`
+	ID          string              `json:"id"`
+	Title       string              `json:"title"`
+	Kind        string              `json:"kind"`
+	Body        string              `json:"body"`
+	Items       []NoteChecklistItem `json:"items"`
+	Color       string              `json:"color"`
+	Pinned      bool                `json:"pinned"`
+	Archived    bool                `json:"archived"`
+	WorkspaceID string              `json:"workspace_id"`
+	CreatedAt   time.Time           `json:"created_at"`
+	UpdatedAt   time.Time           `json:"updated_at"`
+	DeletedAt   *time.Time          `json:"deleted_at,omitempty"`
 }
 
 func generateNoteUUID() string {
@@ -66,6 +68,18 @@ func ValidateAndNormalizeNote(n *Note) error {
 		n.ID = generateNoteUUID()
 	} else if len(n.ID) > MaxNoteIDLen || strings.ContainsAny(n.ID, " \t\r\n/\\") {
 		return fmt.Errorf("invalid note id")
+	}
+
+	n.WorkspaceID = strings.TrimSpace(n.WorkspaceID)
+	if n.WorkspaceID != "" {
+		if len(n.WorkspaceID) > MaxNoteIDLen {
+			return fmt.Errorf("invalid workspace_id")
+		}
+		for _, r := range n.WorkspaceID {
+			if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+				return fmt.Errorf("invalid workspace_id")
+			}
+		}
 	}
 
 	n.Kind = strings.ToLower(strings.TrimSpace(n.Kind))
@@ -117,7 +131,7 @@ func scanNoteRow(scanner interface{ Scan(dest ...any) error }) (*Note, error) {
 
 	if err := scanner.Scan(
 		&n.ID, &n.Title, &n.Kind, &n.Body, &itemsJSON, &n.Color,
-		&pinnedInt, &archivedInt, &createdAt, &updatedAt, &deletedAt,
+		&pinnedInt, &archivedInt, &n.WorkspaceID, &createdAt, &updatedAt, &deletedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -146,18 +160,37 @@ func scanNoteRow(scanner interface{ Scan(dest ...any) error }) (*Note, error) {
 	return &n, nil
 }
 
-func (d *DB) ListNotes(includeArchived bool) ([]Note, error) {
+func (d *DB) ResolveDefaultNoteWorkspaceID() string {
+	return resolveDefaultNoteWorkspaceID(d.db)
+}
+
+func (d *DB) isWorkspaceDeleted(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	var marker int
+	return d.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND deleted_at IS NOT NULL LIMIT 1;`, id).Scan(&marker) == nil
+}
+
+func (d *DB) ListNotes(includeArchived bool, workspaceID string) ([]Note, error) {
 	query := `
-		SELECT id, title, kind, body, items_json, color, pinned, archived, created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
 		FROM notes
 		WHERE deleted_at IS NULL
 	`
+	var args []any
 	if !includeArchived {
 		query += " AND archived = 0"
 	}
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID != "" {
+		query += " AND workspace_id = ?"
+		args = append(args, workspaceID)
+	}
 	query += " ORDER BY pinned DESC, updated_at DESC;"
 
-	rows, err := d.db.Query(query)
+	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list notes: %w", err)
 	}
@@ -179,7 +212,7 @@ func (d *DB) ListNotes(includeArchived bool) ([]Note, error) {
 
 func (d *DB) GetNote(id string) (*Note, error) {
 	row := d.db.QueryRow(`
-		SELECT id, title, kind, body, items_json, color, pinned, archived, created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
 		FROM notes WHERE id = ?;
 	`, id)
 	n, err := scanNoteRow(row)
@@ -225,8 +258,8 @@ func (d *DB) UpsertNote(n *Note) error {
 	}
 
 	query := `
-		INSERT INTO notes (id, title, kind, body, items_json, color, pinned, archived, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, title, kind, body, items_json, color, pinned, archived, workspace_id, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			title = excluded.title,
 			kind = excluded.kind,
@@ -235,13 +268,14 @@ func (d *DB) UpsertNote(n *Note) error {
 			color = excluded.color,
 			pinned = excluded.pinned,
 			archived = excluded.archived,
+			workspace_id = excluded.workspace_id,
 			updated_at = excluded.updated_at,
 			deleted_at = excluded.deleted_at;
 	`
 	_, err = d.db.Exec(
 		query,
 		n.ID, n.Title, n.Kind, n.Body, string(itemsBytes), n.Color,
-		pinnedInt, archivedInt, n.CreatedAt, n.UpdatedAt, delAt,
+		pinnedInt, archivedInt, n.WorkspaceID, n.CreatedAt, n.UpdatedAt, delAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert note: %w", err)
@@ -279,7 +313,7 @@ func (d *DB) SoftDeleteNote(id string, deletedAt time.Time) (*Note, error) {
 
 func (d *DB) listNotesForSync(since time.Time) ([]Note, error) {
 	rows, err := d.db.Query(`
-		SELECT id, title, kind, body, items_json, color, pinned, archived, created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
 		FROM notes;
 	`)
 	if err != nil {
@@ -310,10 +344,29 @@ func (d *DB) applySyncedNotes(incomingNotes []Note) int {
 		if err := ValidateAndNormalizeNote(&incoming); err != nil {
 			continue
 		}
+		if incoming.WorkspaceID != "" && d.isWorkspaceDeleted(incoming.WorkspaceID) {
+			incoming.WorkspaceID = ""
+		}
 		var existingUpdAt sql.NullTime
-		err := d.db.QueryRow("SELECT updated_at FROM notes WHERE id = ?;", incoming.ID).Scan(&existingUpdAt)
-		if err == nil && existingUpdAt.Valid && !incoming.UpdatedAt.After(existingUpdAt.Time) {
-			continue
+		var existingWS string
+		err := d.db.QueryRow("SELECT updated_at, COALESCE(workspace_id, '') FROM notes WHERE id = ?;", incoming.ID).Scan(&existingUpdAt, &existingWS)
+		if err == nil && existingUpdAt.Valid {
+			if incoming.UpdatedAt.Equal(existingUpdAt.Time) && existingWS == "" && incoming.WorkspaceID != "" && !d.isWorkspaceDeleted(incoming.WorkspaceID) {
+				if _, uErr := d.db.Exec("UPDATE notes SET workspace_id = ? WHERE id = ?;", incoming.WorkspaceID, incoming.ID); uErr == nil {
+					applied++
+				}
+				continue
+			}
+			if !incoming.UpdatedAt.After(existingUpdAt.Time) {
+				continue
+			}
+		}
+		if incoming.WorkspaceID == "" {
+			if err == nil && existingWS != "" && !d.isWorkspaceDeleted(existingWS) {
+				incoming.WorkspaceID = existingWS
+			} else {
+				incoming.WorkspaceID = d.ResolveDefaultNoteWorkspaceID()
+			}
 		}
 		if err := d.UpsertNote(&incoming); err == nil {
 			applied++

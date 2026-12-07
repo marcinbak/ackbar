@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	color TEXT DEFAULT '',
 	pinned INTEGER DEFAULT 0,
 	archived INTEGER DEFAULT 0,
+	workspace_id TEXT NOT NULL DEFAULT '',
 	created_at TIMESTAMP,
 	updated_at TIMESTAMP,
 	deleted_at TIMESTAMP

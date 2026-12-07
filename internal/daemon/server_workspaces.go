@@ -273,6 +273,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 			s.pushSyncPayload(state)
 		}
 		s.broadcastWorkspacesUpdated(wsID, "delete")
+		s.broadcastNotesChanged("", "workspace_delete")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 

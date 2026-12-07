@@ -8894,6 +8894,24 @@ dialog.note-edit-modal::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
+.note-modal-workspace-select {
+  height: 28px;
+  max-width: 150px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.note-modal-workspace-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Media Lightbox Gallery Overlay */
 .media-lightbox-overlay {
   position: fixed;

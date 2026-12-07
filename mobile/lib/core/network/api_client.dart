@@ -701,13 +701,20 @@ class ApiClient {
     String hostUrl, {
     bool includeArchived = true,
     bool federated = true,
+    String? workspaceId,
     String? authToken,
   }) async {
     final clean = _cleanUrl(hostUrl);
-    final uri = Uri.parse('$clean/v1/notes').replace(queryParameters: {
+    final queryParams = <String, String>{
       'include_archived': includeArchived ? 'true' : 'false',
       'federated': federated ? 'true' : 'false',
-    });
+    };
+    final cleanWs = workspaceId?.trim() ?? '';
+    if (cleanWs.isNotEmpty) {
+      queryParams['workspace_id'] = cleanWs;
+    }
+    final uri =
+        Uri.parse('$clean/v1/notes').replace(queryParameters: queryParams);
     try {
       final response = await _client
           .get(uri, headers: _headers(authToken))

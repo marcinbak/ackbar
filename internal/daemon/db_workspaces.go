@@ -260,12 +260,14 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 		"ALTER TABLE node_host_paths ADD COLUMN project_id TEXT DEFAULT '';",
 		"ALTER TABLE node_host_paths ADD COLUMN subproject_id TEXT DEFAULT '';",
 		"ALTER TABLE subprojects ADD COLUMN subpath TEXT DEFAULT '';",
+		"ALTER TABLE notes ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '';",
 	}
 	for _, stmt := range alterStmts {
 		_, _ = db.Exec(stmt)
 	}
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id);")
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_notes_workspace_id ON notes(workspace_id);")
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -287,7 +289,45 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 			return fmt.Errorf("mark workspace migration complete: %w", err)
 		}
 	}
+	if err := backfillNotesWorkspaceTx(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func resolveDefaultNoteWorkspaceID(q interface{ QueryRow(string, ...any) *sql.Row }) string {
+	var id string
+	_ = q.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL AND LOWER(name) = 'personal' LIMIT 1;`).Scan(&id)
+	if id != "" {
+		return id
+	}
+	_ = q.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL ORDER BY LOWER(name) ASC LIMIT 1;`).Scan(&id)
+	return id
+}
+
+func resolveDefaultNoteWorkspaceIDTx(tx *sql.Tx) string {
+	return resolveDefaultNoteWorkspaceID(tx)
+}
+
+// Separate migration key because workspace_hierarchy_migrated_v1 is already '1' on existing DBs.
+func backfillNotesWorkspaceTx(tx *sql.Tx) error {
+	var backfilled string
+	_ = tx.QueryRow(`SELECT value FROM settings WHERE key = 'notes_workspace_backfilled_v1';`).Scan(&backfilled)
+	if backfilled == "1" {
+		return nil
+	}
+	defaultWSID := resolveDefaultNoteWorkspaceIDTx(tx)
+	if defaultWSID == "" {
+		return nil
+	}
+	// Preserve updated_at so backfilled notes do not trigger unnecessary LWW churn across peers.
+	if _, err := tx.Exec(`UPDATE notes SET workspace_id = ? WHERE COALESCE(workspace_id, '') = '';`, defaultWSID); err != nil {
+		return fmt.Errorf("backfill notes workspace_id: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES ('notes_workspace_backfilled_v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1';`); err != nil {
+		return fmt.Errorf("mark notes workspace backfill complete: %w", err)
+	}
+	return nil
 }
 
 func splitLegacyPath(raw string) (wsName, projName, subName string) {
@@ -657,6 +697,8 @@ func (d *DB) DeleteWorkspace(id string) error {
 	_, _ = tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE project_id IN (SELECT id FROM projects WHERE workspace_id = ?) AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE projects SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ?;`, now, id)
+	fallbackWS := resolveDefaultNoteWorkspaceIDTx(tx)
+	_, _ = tx.Exec(`UPDATE notes SET workspace_id = ?, updated_at = ? WHERE workspace_id = ?;`, fallbackWS, now, id)
 	return tx.Commit()
 }
 
@@ -1103,6 +1145,7 @@ func (d *DB) exportHierarchyForSync(since time.Time) ([]Workspace, []Project, []
 func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subprojects []Subproject) {
 	// Reconcile in FK order (workspaces -> projects -> subprojects), applying tombstones before active rows
 	// within each tier so peer delete+recreate of the same LOWER(name) does not hit the partial unique index.
+	var deletedWorkspaces []Workspace
 	applyWorkspace := func(incoming Workspace) {
 		if err := validateHierarchyID(incoming.ID); err != nil {
 			return
@@ -1133,6 +1176,7 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 		}
 		if incoming.DeletedAt != nil {
 			_, _ = d.db.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
+			deletedWorkspaces = append(deletedWorkspaces, incoming)
 		}
 	}
 	for _, incoming := range workspaces {
@@ -1143,6 +1187,15 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 	for _, incoming := range workspaces {
 		if incoming.DeletedAt == nil {
 			applyWorkspace(incoming)
+		}
+	}
+	if len(deletedWorkspaces) > 0 {
+		fallbackWS := d.ResolveDefaultNoteWorkspaceID()
+		for _, deleted := range deletedWorkspaces {
+			_, _ = d.db.Exec(
+				`UPDATE notes SET workspace_id = ?, updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END WHERE workspace_id = ?;`,
+				fallbackWS, deleted.UpdatedAt, deleted.UpdatedAt, deleted.ID,
+			)
 		}
 	}
 

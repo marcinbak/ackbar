@@ -36,7 +36,8 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 			s.PullFromPeersWithTimeout(r.Context(), 1500*time.Millisecond)
 		}
 		includeArchived := r.URL.Query().Get("include_archived") == "true"
-		notes, err := s.db.ListNotes(includeArchived)
+		workspaceID := strings.TrimSpace(r.URL.Query().Get("workspace_id"))
+		notes, err := s.db.ListNotes(includeArchived, workspaceID)
 		if err != nil {
 			http.Error(w, "Failed to list notes: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -59,6 +60,23 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 		note.DeletedAt = nil
 		if existing, err := s.db.GetNote(note.ID); err == nil && existing != nil {
 			note.CreatedAt = existing.CreatedAt
+			if note.WorkspaceID == "" && existing.WorkspaceID != "" {
+				note.WorkspaceID = existing.WorkspaceID
+			}
+		}
+		if note.WorkspaceID == "" {
+			note.WorkspaceID = s.db.ResolveDefaultNoteWorkspaceID()
+		}
+		if note.WorkspaceID != "" {
+			ws, err := s.db.GetWorkspace(note.WorkspaceID)
+			if err != nil {
+				http.Error(w, "Failed to verify workspace: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if ws == nil {
+				http.Error(w, "workspace not found", http.StatusBadRequest)
+				return
+			}
 		}
 		if err := s.db.UpsertNote(&note); err != nil {
 			http.Error(w, "Failed to save note: "+err.Error(), http.StatusInternalServerError)

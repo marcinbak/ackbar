@@ -57,6 +57,7 @@ class Note {
   final String color;
   final bool pinned;
   final bool archived;
+  final String workspaceId;
   final DateTime createdAt;
   final DateTime updatedAt;
   final DateTime? deletedAt;
@@ -70,6 +71,7 @@ class Note {
     this.color = '',
     this.pinned = false,
     this.archived = false,
+    this.workspaceId = '',
     required this.createdAt,
     required this.updatedAt,
     this.deletedAt,
@@ -101,6 +103,7 @@ class Note {
       color: (json['color'] as String?) ?? '',
       pinned: (json['pinned'] as bool?) ?? false,
       archived: (json['archived'] as bool?) ?? false,
+      workspaceId: (json['workspace_id'] as String?) ?? '',
       createdAt: created,
       updatedAt: updated,
       deletedAt: deletedStr != null ? DateTime.tryParse(deletedStr) : null,
@@ -116,6 +119,7 @@ class Note {
         'color': color,
         'pinned': pinned,
         'archived': archived,
+        'workspace_id': workspaceId,
         'created_at': createdAt.toUtc().toIso8601String(),
         'updated_at': updatedAt.toUtc().toIso8601String(),
       };
@@ -129,6 +133,7 @@ class Note {
     String? color,
     bool? pinned,
     bool? archived,
+    String? workspaceId,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -141,6 +146,7 @@ class Note {
       color: color ?? this.color,
       pinned: pinned ?? this.pinned,
       archived: archived ?? this.archived,
+      workspaceId: workspaceId ?? this.workspaceId,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: deletedAt,

@@ -19,7 +19,7 @@ import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabI
 import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetChatComposer, hideInStreamActivity, onSessionUpdated } from './chat.js';
 import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { notifyWorkspaceSelectorRender } from './workspaces.js';
-import { refreshNotes, setNotesOffline } from './notes.js';
+import { refreshNotes, renderNotes, setNotesOffline } from './notes.js';
 import {
   removeSessionFromHistory,
   runWithoutHistoryRecording,
@@ -34,6 +34,7 @@ function triggerWorkspacesRefresh() {
     notifyWorkspaceSelectorRender();
     scheduleRenderTree();
     syncWorkBoardToActiveWorkspace();
+    renderNotes();
   }, 200);
 }
 
