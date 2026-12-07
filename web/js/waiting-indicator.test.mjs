@@ -90,5 +90,15 @@ test('onSessionUpdated sets chatStatusBadge to Waiting when idle with background
   onSessionUpdated({ id: 'sess-wait-1', state: 3, running_subagents: 0 });
   assert.equal(badge.textContent, '🟢 Ready');
 
+  // Regression: omitted running_subagents in SSE payload must normalize to 0 and clear stale waiting state.
+  onSessionUpdated({ id: 'sess-wait-1', state: 3, running_subagents: 2 });
+  tabObj.runningSubagents = [{ id: 'bg-1', name: 'bg', state: 'running' }];
+  assert.equal(badge.textContent, '⏳ Waiting (2 background)');
+
+  onSessionUpdated({ id: 'sess-wait-1', state: 3 });
+  assert.equal(tabObj.session.running_subagents, 0);
+  assert.deepEqual(tabObj.runningSubagents, []);
+  assert.equal(badge.textContent, '🟢 Ready');
+
   state.openTabs.clear();
 });

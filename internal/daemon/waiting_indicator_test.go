@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -301,5 +303,89 @@ func TestWorkflowWatcherAndServerTasks_RespectLiveBgTaskCount(t *testing.T) {
 	}
 	if watched.Status != "IN_PROGRESS" || watched.Substatus != "active" {
 		t.Fatalf("expected watcher task IN_PROGRESS/active with live bg=1, got %s/%s", watched.Status, watched.Substatus)
+	}
+}
+
+func TestSessionJSON_AlwaysSerializesZeroRunningSubagents(t *testing.T) {
+	raw, err := json.Marshal(&Session{
+		ID:               "claude-code:local:zero-bg",
+		State:            StateIdle,
+		RunningSubagents: 0,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"running_subagents":0`) {
+		t.Fatalf("expected JSON to include \"running_subagents\":0, got %s", string(raw))
+	}
+}
+
+func TestSweepAutoDoneSessions_SkipsWaitingBackgroundSessions(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := InitDB(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	defer srv.headless.ShutdownAllWorkers(time.Second)
+
+	_ = db.SetSetting("auto_done_enabled", "true")
+	_ = db.SetSetting("auto_done_hours", "1")
+
+	oldTime := time.Now().UTC().Add(-48 * time.Hour)
+	waitingSess := &Session{
+		ID:                "claude-code:" + srv.HostName() + ":old-wait",
+		Agent:             "claude-code",
+		Host:              srv.HostName(),
+		NativeID:          "old-wait",
+		Cwd:               tmpDir,
+		State:             StateIdle,
+		Managed:           true,
+		EngineType:        EngineHeadless,
+		StartedAt:         oldTime,
+		LastEventAt:       oldTime,
+		UpdatedAt:         oldTime,
+		MetadataUpdatedAt: oldTime,
+	}
+	pureIdleSess := &Session{
+		ID:                "claude-code:" + srv.HostName() + ":old-idle",
+		Agent:             "claude-code",
+		Host:              srv.HostName(),
+		NativeID:          "old-idle",
+		Cwd:               tmpDir,
+		State:             StateIdle,
+		Managed:           true,
+		EngineType:        EngineHeadless,
+		StartedAt:         oldTime,
+		LastEventAt:       oldTime,
+		UpdatedAt:         oldTime,
+		MetadataUpdatedAt: oldTime,
+	}
+	if err := db.SaveSession(waitingSess); err != nil {
+		t.Fatalf("SaveSession waitingSess: %v", err)
+	}
+	if err := db.SaveSession(pureIdleSess); err != nil {
+		t.Fatalf("SaveSession pureIdleSess: %v", err)
+	}
+
+	srv.headless.setBgTaskCount(waitingSess.ID, waitingSess.NativeID, 1)
+	srv.sweepAutoDoneSessions(context.Background())
+
+	gotWaiting, err := db.GetSession(waitingSess.ID)
+	if err != nil || gotWaiting == nil {
+		t.Fatalf("GetSession waitingSess: %v", err)
+	}
+	if gotWaiting.IsDone {
+		t.Fatalf("expected old idle session with bgTaskCount=1 to be skipped by sweepAutoDoneSessions")
+	}
+
+	gotIdle, err := db.GetSession(pureIdleSess.ID)
+	if err != nil || gotIdle == nil {
+		t.Fatalf("GetSession pureIdleSess: %v", err)
+	}
+	if !gotIdle.IsDone {
+		t.Fatalf("expected old idle session with bgTaskCount=0 to be marked IsDone by sweepAutoDoneSessions")
 	}
 }

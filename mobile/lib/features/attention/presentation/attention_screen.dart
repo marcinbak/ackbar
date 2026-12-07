@@ -810,6 +810,7 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
         final session = inProgress[index];
         final badgeStatus = session.effectiveBadgeStatus;
         final statusColor = badgeStatus.color;
+        final activityText = session.displayActivity;
         return Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: GlassCard(
@@ -849,35 +850,44 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
                   style: AppTypography.titleMedium
                       .copyWith(fontWeight: FontWeight.w600),
                 ),
-                AppSpacing.gapH6,
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.terminalBlack,
-                    borderRadius: AppSpacing.roundedSm,
-                    border:
-                        Border.all(color: AppColors.outlineSubtle, width: 0.5),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.terminal_rounded,
-                          size: 12, color: AppColors.statusAmber),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          session.activity,
-                          style: AppTypography.codeXs.copyWith(
-                            color: AppColors.statusAmberLight,
-                            fontSize: 11,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                if (activityText.isNotEmpty) ...[
+                  AppSpacing.gapH6,
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.terminalBlack,
+                      borderRadius: AppSpacing.roundedSm,
+                      border: Border.all(
+                          color: AppColors.outlineSubtle, width: 0.5),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          session.isWaitingBackground
+                              ? Icons.hourglass_top_rounded
+                              : Icons.terminal_rounded,
+                          size: 12,
+                          color: statusColor,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            activityText,
+                            style: AppTypography.codeXs.copyWith(
+                              color: session.isWaitingBackground
+                                  ? AppColors.infoCyan
+                                  : AppColors.statusAmberLight,
+                              fontSize: 11,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
                 AppSpacing.gapH8,
                 Row(
                   children: [

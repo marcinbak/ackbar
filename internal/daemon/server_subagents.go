@@ -518,6 +518,7 @@ func (s *Server) onBgTaskCountChanged(sessionID, nativeID string, bgCount int) {
 	if sess == nil {
 		return
 	}
+	s.clearSubagentDiskCache(sess.ID, sess.NativeID)
 	running := s.getRunningSubagents(sess.ID, sess.NativeID, sess.Agent, sess.Cwd)
 	target := len(running)
 	if bgCount > target {

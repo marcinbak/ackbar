@@ -7,6 +7,7 @@ import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
 import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_colors.dart';
 import 'package:ackbar_mobile/core/widgets/status_badge.dart';
+import 'package:ackbar_mobile/features/attention/presentation/tablet_attention_detail_pane.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/fleet_session_card.dart';
 
 class _TestFleetSessionsNotifier extends StateNotifier<List<Session>>
@@ -67,10 +68,12 @@ void main() {
 
       expect(waiting.isWaitingBackground, isTrue);
       expect(waiting.effectiveBadgeStatus, AckbarSessionStatus.waiting);
+      expect(waiting.displayActivity, 'Waiting on 2 background task(s)');
       expect(SessionState.idle.toBadgeStatus(), AckbarSessionStatus.idle);
 
       expect(idle.isWaitingBackground, isFalse);
       expect(idle.effectiveBadgeStatus, AckbarSessionStatus.idle);
+      expect(idle.displayActivity, '');
 
       expect(working.isWaitingBackground, isFalse);
       expect(working.effectiveBadgeStatus, AckbarSessionStatus.working);
@@ -167,6 +170,38 @@ void main() {
 
       expect(find.text('WAITING'), findsOneWidget);
       expect(find.text('⏳'), findsOneWidget);
+      expect(find.text('Waiting on 2 background task(s)'), findsOneWidget);
+      expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
+    });
+  });
+
+  group('TabletAttentionDetailPane waiting fallback rendering', () {
+    testWidgets(
+        'renders WAITING badge and fallback activity when activity is empty',
+        (tester) async {
+      final waiting = _makeSession(
+        id: 'wait-attn',
+        state: SessionState.idle,
+        runningSubagents: 2,
+        activity: '',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: TabletAttentionDetailPane(
+                filterIndex: 1,
+                selectedPending: null,
+                selectedInProgress: waiting,
+                selectedHistory: null,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('WAITING'), findsOneWidget);
       expect(find.text('Waiting on 2 background task(s)'), findsOneWidget);
       expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
     });

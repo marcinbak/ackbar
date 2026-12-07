@@ -32,11 +32,7 @@ class FleetSessionCard extends StatelessWidget {
     final statusColor = badgeStatus.color;
     final isOffline = isSessionHostOffline(session, hosts);
     final isSelected = selectedSessionId == session.id;
-    final activityText = session.activity.isNotEmpty
-        ? session.activity
-        : (session.isWaitingBackground
-            ? 'Waiting on ${session.runningSubagents} background task(s)'
-            : '');
+    final activityText = session.displayActivity;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
