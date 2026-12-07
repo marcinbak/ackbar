@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math';
+
 import 'package:flutter/foundation.dart';
+
 import '../../../core/models/chat_stream_event.dart';
 import '../../../core/models/checklist_item.dart';
 import '../../../core/models/host.dart';
@@ -280,13 +282,10 @@ class HeadlessChatStreamController extends ChangeNotifier {
       initialTurnId: initialTurnId,
       initialAfterSeq: initialAfterSeq,
     )
-        .listen(
-      (evt) {
-        if (epoch != _sessionEpoch) return;
-        _onStreamEvent(evt);
-      },
-      onError: (_) {},
-    );
+        .listen((evt) {
+      if (epoch != _sessionEpoch) return;
+      _onStreamEvent(evt);
+    }, onError: (_) {});
   }
 
   void _onStreamEvent(ChatStreamEvent evt) {
@@ -302,16 +301,18 @@ class HeadlessChatStreamController extends ChangeNotifier {
         break;
       case ChatStreamEventType.subagentsUpdate:
         _runningSubagents = evt.subagents
-            .map((s) => SubagentInfo(
-                  id: s['id']?.toString() ?? '',
-                  name: s['name']?.toString() ?? '',
-                  role: s['role']?.toString(),
-                  prompt: s['prompt']?.toString() ?? '',
-                  state: s['state']?.toString() ?? 'running',
-                  startedAt:
-                      DateTime.tryParse(s['started_at']?.toString() ?? '') ??
-                          DateTime.now(),
-                ))
+            .map(
+              (s) => SubagentInfo(
+                id: s['id']?.toString() ?? '',
+                name: s['name']?.toString() ?? '',
+                role: s['role']?.toString(),
+                prompt: s['prompt']?.toString() ?? '',
+                state: s['state']?.toString() ?? 'running',
+                startedAt:
+                    DateTime.tryParse(s['started_at']?.toString() ?? '') ??
+                        DateTime.now(),
+              ),
+            )
             .where((s) => s.isRunning)
             .toList();
         notifyListeners();
@@ -337,52 +338,62 @@ class HeadlessChatStreamController extends ChangeNotifier {
             ),
           );
         }
-        final msgs =
-            List<TranscriptMessage>.from(_transcriptData?.messages ?? []);
+        final msgs = List<TranscriptMessage>.from(
+          _transcriptData?.messages ?? [],
+        );
 
         if (_pendingUserMessage != null &&
             _pendingUserMessage!.turnId != evt.turnId) {
           final prevTurnId = _pendingUserMessage!.turnId;
-          _pendingUserMessage =
-              _pendingUserMessage!.copyWith(turnId: evt.turnId);
-          final userIdx = msgs.lastIndexWhere((m) =>
-              m.isUser &&
-              (m.turnId == prevTurnId ||
-                  (m.inFlight && m.content == _pendingUserMessage!.content)));
+          _pendingUserMessage = _pendingUserMessage!.copyWith(
+            turnId: evt.turnId,
+          );
+          final userIdx = msgs.lastIndexWhere(
+            (m) =>
+                m.isUser &&
+                (m.turnId == prevTurnId ||
+                    (m.inFlight && m.content == _pendingUserMessage!.content)),
+          );
           if (userIdx >= 0) {
             msgs[userIdx] = msgs[userIdx].copyWith(turnId: evt.turnId);
           }
         } else if (_pendingUserMessage == null &&
             evt.text.trim().isNotEmpty &&
             !msgs.any((m) => m.isUser && m.turnId == evt.turnId)) {
-          msgs.add(TranscriptMessage(
-            role: 'user',
-            content: evt.text,
-            turnId: evt.turnId,
-            inFlight: true,
-            timestamp: evt.timestamp,
-          ));
+          msgs.add(
+            TranscriptMessage(
+              role: 'user',
+              content: evt.text,
+              turnId: evt.turnId,
+              inFlight: true,
+              timestamp: evt.timestamp,
+            ),
+          );
         }
 
-        final idx =
-            msgs.indexWhere((m) => m.isAssistant && m.turnId == evt.turnId);
+        final idx = msgs.indexWhere(
+          (m) => m.isAssistant && m.turnId == evt.turnId,
+        );
         if (idx >= 0) {
           msgs[idx] = msgs[idx].copyWith(inFlight: true);
         } else {
-          msgs.add(TranscriptMessage(
-            role: 'assistant',
-            content: '',
-            turnId: evt.turnId,
-            inFlight: true,
-            timestamp: evt.timestamp,
-          ));
+          msgs.add(
+            TranscriptMessage(
+              role: 'assistant',
+              content: '',
+              turnId: evt.turnId,
+              inFlight: true,
+              timestamp: evt.timestamp,
+            ),
+          );
         }
         _updateMessages(msgs);
         break;
       case ChatStreamEventType.textDelta:
         if (evt.text.isEmpty) return;
-        final msgs =
-            List<TranscriptMessage>.from(_transcriptData?.messages ?? []);
+        final msgs = List<TranscriptMessage>.from(
+          _transcriptData?.messages ?? [],
+        );
         final idx = _findOrCreateAssistant(msgs, evt.turnId, evt.timestamp);
         final existing = msgs[idx];
         msgs[idx] = existing.copyWith(
@@ -393,8 +404,9 @@ class HeadlessChatStreamController extends ChangeNotifier {
         break;
       case ChatStreamEventType.thoughtDelta:
         if (evt.thinking.isEmpty) return;
-        final msgs =
-            List<TranscriptMessage>.from(_transcriptData?.messages ?? []);
+        final msgs = List<TranscriptMessage>.from(
+          _transcriptData?.messages ?? [],
+        );
         final idx = _findOrCreateAssistant(msgs, evt.turnId, evt.timestamp);
         final existing = msgs[idx];
         msgs[idx] = existing.copyWith(
@@ -404,8 +416,9 @@ class HeadlessChatStreamController extends ChangeNotifier {
         _updateMessages(msgs);
         break;
       case ChatStreamEventType.toolStart:
-        final msgs =
-            List<TranscriptMessage>.from(_transcriptData?.messages ?? []);
+        final msgs = List<TranscriptMessage>.from(
+          _transcriptData?.messages ?? [],
+        );
         final idx = _findOrCreateAssistant(msgs, evt.turnId, evt.timestamp);
         final existing = msgs[idx];
         final tools = List<String>.from(existing.toolCalls)
@@ -419,6 +432,22 @@ class HeadlessChatStreamController extends ChangeNotifier {
           checklistCleared: evt.checklistCleared
               ? true
               : (evt.checklist.isNotEmpty ? false : null),
+          inFlight: true,
+        );
+        _updateMessages(msgs);
+        break;
+      case ChatStreamEventType.checklistUpdate:
+        if (!evt.checklistCleared && evt.checklist.isEmpty) break;
+        final msgs = List<TranscriptMessage>.from(
+          _transcriptData?.messages ?? [],
+        );
+        final idx = _findOrCreateAssistant(msgs, evt.turnId, evt.timestamp);
+        final existing = msgs[idx];
+        final nextChecklist =
+            evt.checklistCleared ? const <ChecklistItem>[] : evt.checklist;
+        msgs[idx] = existing.copyWith(
+          checklist: nextChecklist,
+          checklistCleared: evt.checklistCleared,
           inFlight: true,
         );
         _updateMessages(msgs);
@@ -511,20 +540,25 @@ class HeadlessChatStreamController extends ChangeNotifier {
   }
 
   int _findOrCreateAssistant(
-      List<TranscriptMessage> msgs, String turnId, DateTime ts) {
+    List<TranscriptMessage> msgs,
+    String turnId,
+    DateTime ts,
+  ) {
     final tid = turnId.isNotEmpty ? turnId : _currentTurnId;
     final idx = msgs.lastIndexWhere(
       (m) =>
           m.isAssistant && (m.inFlight || (tid.isNotEmpty && m.turnId == tid)),
     );
     if (idx >= 0) return idx;
-    msgs.add(TranscriptMessage(
-      role: 'assistant',
-      content: '',
-      turnId: tid,
-      inFlight: true,
-      timestamp: ts,
-    ));
+    msgs.add(
+      TranscriptMessage(
+        role: 'assistant',
+        content: '',
+        turnId: tid,
+        inFlight: true,
+        timestamp: ts,
+      ),
+    );
     return msgs.length - 1;
   }
 
@@ -592,10 +626,13 @@ class HeadlessChatStreamController extends ChangeNotifier {
         final newMsgs = merged.length > _messageCountAtSend
             ? merged.sublist(_messageCountAtSend)
             : <TranscriptMessage>[];
-        final exists = newMsgs.any((m) =>
-            m.isUser &&
-            (m.content.trim() == _pendingUserMessage!.content.trim() ||
-                (m.turnId != null && m.turnId == _pendingUserMessage!.turnId)));
+        final exists = newMsgs.any(
+          (m) =>
+              m.isUser &&
+              (m.content.trim() == _pendingUserMessage!.content.trim() ||
+                  (m.turnId != null &&
+                      m.turnId == _pendingUserMessage!.turnId)),
+        );
         if (exists || assistantCount > _assistantCountAtSend) {
           _pendingUserMessage = null;
         } else {
@@ -637,7 +674,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
     }
     if (structured == null && rawMd == null) {
       throw Exception(
-          'Unable to load transcript from host. Tap Retry to try again.');
+        'Unable to load transcript from host. Tap Retry to try again.',
+      );
     }
     return structured ??
         TranscriptData(

@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'checklist_item.dart';
 import 'session.dart';
 
@@ -9,6 +10,7 @@ enum ChatStreamEventType {
   textDelta,
   thoughtDelta,
   toolStart,
+  checklistUpdate,
   toolResult,
   turnComplete,
   done,
@@ -36,6 +38,8 @@ ChatStreamEventType parseChatStreamEventType(String? type) {
       return ChatStreamEventType.thoughtDelta;
     case 'tool_start':
       return ChatStreamEventType.toolStart;
+    case 'checklist_update':
+      return ChatStreamEventType.checklistUpdate;
     case 'tool_result':
       return ChatStreamEventType.toolResult;
     case 'turn_complete':
@@ -421,10 +425,6 @@ class PromptDispatchResult {
   }
 
   factory PromptDispatchResult.failure(String error) {
-    return PromptDispatchResult(
-      ok: false,
-      status: 'error',
-      error: error,
-    );
+    return PromptDispatchResult(ok: false, status: 'error', error: error);
   }
 }

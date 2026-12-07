@@ -70,9 +70,7 @@ Widget _wrapWidget(Widget child) {
   return ProviderScope(
     child: MaterialApp(
       theme: AppTheme.darkTheme,
-      home: Scaffold(
-        body: SingleChildScrollView(child: child),
-      ),
+      home: Scaffold(body: SingleChildScrollView(child: child)),
     ),
   );
 }
@@ -171,47 +169,53 @@ void main() {
     ctrl.init();
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    stream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'type': 'turn_start',
-      'session_id': testSession.id,
-      'turn_id': 'turn-1',
-      'seq': 1,
-      'text': 'Build it',
-      'timestamp': '2026-11-25T08:00:00Z',
-    }));
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'turn_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-1',
+        'seq': 1,
+        'text': 'Build it',
+        'timestamp': '2026-11-25T08:00:00Z',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    stream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'type': 'tool_start',
-      'session_id': testSession.id,
-      'turn_id': 'turn-1',
-      'seq': 2,
-      'tool_name': 'progress',
-      'checklist': [
-        {
-          'id': '1',
-          'title': 'Step 1',
-          'active_form': 'Running Step 1',
-          'status': 'in_progress',
-        },
-        {'id': '2', 'title': 'Step 2', 'status': 'pending'},
-      ],
-      'timestamp': '2026-11-25T08:00:01Z',
-    }));
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'tool_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-1',
+        'seq': 2,
+        'tool_name': 'progress',
+        'checklist': [
+          {
+            'id': '1',
+            'title': 'Step 1',
+            'active_form': 'Running Step 1',
+            'status': 'in_progress',
+          },
+          {'id': '2', 'title': 'Step 2', 'status': 'pending'},
+        ],
+        'timestamp': '2026-11-25T08:00:01Z',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    stream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'type': 'tool_start',
-      'session_id': testSession.id,
-      'turn_id': 'turn-1',
-      'seq': 3,
-      'tool_name': 'progress',
-      'checklist': [
-        {'id': '1', 'title': 'Step 1', 'status': 'done'},
-        {'id': '2', 'title': 'Step 2', 'status': 'done'},
-      ],
-      'timestamp': '2026-11-25T08:00:02Z',
-    }));
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'tool_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-1',
+        'seq': 3,
+        'tool_name': 'progress',
+        'checklist': [
+          {'id': '1', 'title': 'Step 1', 'status': 'done'},
+          {'id': '2', 'title': 'Step 2', 'status': 'done'},
+        ],
+        'timestamp': '2026-11-25T08:00:02Z',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
     final assistants =
@@ -221,15 +225,17 @@ void main() {
     expect(assistants.first.checklist[0].status, ChecklistStatus.done);
     expect(assistants.first.checklist[1].status, ChecklistStatus.done);
 
-    stream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'type': 'tool_start',
-      'session_id': testSession.id,
-      'turn_id': 'turn-1',
-      'seq': 4,
-      'tool_name': 'progress',
-      'checklist_cleared': true,
-      'timestamp': '2026-11-25T08:00:03Z',
-    }));
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'tool_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-1',
+        'seq': 4,
+        'tool_name': 'progress',
+        'checklist_cleared': true,
+        'timestamp': '2026-11-25T08:00:03Z',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
     final clearedAssistants =
@@ -242,79 +248,212 @@ void main() {
     await stream.streamCtrl.close();
   });
 
-  testWidgets(
-      'TranscriptTurnBubble and TranscriptChecklistCard render all 5 statuses, active_form, and stable keys',
-      (tester) async {
-    final msg = TranscriptMessage(
-      role: 'assistant',
-      content: 'Checklist-backed reply',
-      checklist: const [
-        ChecklistItem(
-            id: '1', title: 'Read files', status: ChecklistStatus.done),
-        ChecklistItem(
-          id: '2',
-          title: 'Edit code',
-          activeForm: 'Editing code now',
-          status: ChecklistStatus.inProgress,
-        ),
-        ChecklistItem(
-            id: '3', title: 'Run tests', status: ChecklistStatus.pending),
-        ChecklistItem(
-            id: '4', title: 'Optional check', status: ChecklistStatus.skipped),
-        ChecklistItem(
-            id: '5', title: 'Lint failed', status: ChecklistStatus.failed),
+  test(
+      'ChatStreamEvent parses checklist_update and HeadlessChatStreamController updates checklist without duplicating toolCalls',
+      () async {
+    expect(
+      parseChatStreamEventType('checklist_update'),
+      ChatStreamEventType.checklistUpdate,
+    );
+
+    final parsed = ChatStreamEvent.fromJson({
+      'type': 'checklist_update',
+      'session_id': testSession.id,
+      'turn_id': 'turn-cu',
+      'seq': 2,
+      'tool_name': 'TodoWrite',
+      'checklist': [
+        {
+          'id': '1',
+          'title': 'Step A',
+          'active_form': 'Running Step A',
+          'status': 'in_progress',
+        },
+        {'id': '2', 'title': 'Step B', 'status': 'pending'},
       ],
-      timestamp: DateTime.utc(2026, 11, 25, 8, 0, 0),
+      'timestamp': '2026-12-07T08:00:01Z',
+    });
+    expect(parsed.type, ChatStreamEventType.checklistUpdate);
+    expect(parsed.checklist.length, 2);
+
+    final api = _FakeApiClient()
+      ..structuredResponse = TranscriptData(
+        sessionId: testSession.id,
+        nativeId: testSession.nativeId,
+        agent: testSession.agent,
+        title: 'Checklist update test',
+        cwd: testSession.cwd,
+        messages: const [],
+        rawMarkdown: '',
+      );
+    final stream = _FakeChatStreamClient();
+    final ctrl = HeadlessChatStreamController(
+      session: testSession,
+      host: testHost,
+      apiClient: api,
+      chatStreamClient: stream,
     );
+    ctrl.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    await tester.pumpWidget(
-      _wrapWidget(
-        TranscriptTurnBubble(
-          message: msg,
-          index: 0,
-          session: testSession,
-        ),
-      ),
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'turn_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-cu',
+        'seq': 1,
+        'text': 'Build it',
+        'timestamp': '2026-12-07T08:00:00Z',
+      }),
     );
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const ValueKey('transcript_checklist_card')),
-        findsOneWidget);
-    expect(
-        find.byKey(const ValueKey('checklist_progress_bar')), findsOneWidget);
-    for (var i = 0; i < 5; i++) {
-      expect(find.byKey(ValueKey('checklist_item_$i')), findsOneWidget);
-    }
-
-    expect(find.text('Task Progress (1/5)'), findsOneWidget);
-    expect(find.text('20%'), findsOneWidget);
-    expect(find.text('✓'), findsOneWidget);
-    expect(find.text('▶'), findsOneWidget);
-    expect(find.text('○'), findsOneWidget);
-    expect(find.text('–'), findsOneWidget);
-    expect(find.text('✕'), findsOneWidget);
-
-    expect(find.text('Read files'), findsOneWidget);
-    expect(find.text('Editing code now'), findsOneWidget);
-    expect(find.text('Edit code'), findsNothing);
-    expect(find.text('Run tests'), findsOneWidget);
-    expect(find.text('Optional check'), findsOneWidget);
-    expect(find.text('Lint failed'), findsOneWidget);
-
-    final progressBar = tester.widget<LinearProgressIndicator>(
-      find.byKey(const ValueKey('checklist_progress_bar')),
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'tool_start',
+        'session_id': testSession.id,
+        'turn_id': 'turn-cu',
+        'seq': 2,
+        'tool_name': 'TodoWrite',
+        'tool_input': const {},
+        'timestamp': '2026-12-07T08:00:01Z',
+      }),
     );
-    expect(progressBar.value, closeTo(0.2, 0.001));
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'checklist_update',
+        'session_id': testSession.id,
+        'turn_id': 'turn-cu',
+        'seq': 3,
+        'tool_name': 'TodoWrite',
+        'checklist': [
+          {'id': '1', 'title': 'Step A', 'status': 'done'},
+          {'id': '2', 'title': 'Step B', 'status': 'in_progress'},
+        ],
+        'timestamp': '2026-12-07T08:00:02Z',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    final doneText = tester.widget<Text>(find.text('Read files'));
-    expect(doneText.style?.decoration, TextDecoration.lineThrough);
+    var assistants =
+        ctrl.transcriptData!.messages.where((m) => m.isAssistant).toList();
+    expect(assistants.length, 1);
+    expect(assistants.first.toolCalls, hasLength(1));
+    expect(assistants.first.checklist, hasLength(2));
+    expect(assistants.first.checklistCleared, isFalse);
+    expect(assistants.first.checklist[0].status, ChecklistStatus.done);
 
-    final failedText = tester.widget<Text>(find.text('Lint failed'));
-    expect(failedText.style?.color, AppColors.statusCoral);
+    stream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'type': 'checklist_update',
+        'session_id': testSession.id,
+        'turn_id': 'turn-cu',
+        'seq': 4,
+        'tool_name': 'TodoWrite',
+        'checklist_cleared': true,
+        'timestamp': '2026-12-07T08:00:03Z',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    await tester
-        .pumpWidget(_wrapWidget(const TranscriptChecklistCard(items: [])));
-    expect(
-        find.byKey(const ValueKey('transcript_checklist_card')), findsNothing);
+    assistants =
+        ctrl.transcriptData!.messages.where((m) => m.isAssistant).toList();
+    expect(assistants.length, 1);
+    expect(assistants.first.toolCalls, hasLength(1));
+    expect(assistants.first.checklist, isEmpty);
+    expect(assistants.first.checklistCleared, isTrue);
+
+    ctrl.dispose();
+    await stream.streamCtrl.close();
   });
+
+  testWidgets(
+    'TranscriptTurnBubble and TranscriptChecklistCard render all 5 statuses, active_form, and stable keys',
+    (tester) async {
+      final msg = TranscriptMessage(
+        role: 'assistant',
+        content: 'Checklist-backed reply',
+        checklist: const [
+          ChecklistItem(
+            id: '1',
+            title: 'Read files',
+            status: ChecklistStatus.done,
+          ),
+          ChecklistItem(
+            id: '2',
+            title: 'Edit code',
+            activeForm: 'Editing code now',
+            status: ChecklistStatus.inProgress,
+          ),
+          ChecklistItem(
+            id: '3',
+            title: 'Run tests',
+            status: ChecklistStatus.pending,
+          ),
+          ChecklistItem(
+            id: '4',
+            title: 'Optional check',
+            status: ChecklistStatus.skipped,
+          ),
+          ChecklistItem(
+            id: '5',
+            title: 'Lint failed',
+            status: ChecklistStatus.failed,
+          ),
+        ],
+        timestamp: DateTime.utc(2026, 11, 25, 8, 0, 0),
+      );
+
+      await tester.pumpWidget(
+        _wrapWidget(
+          TranscriptTurnBubble(message: msg, index: 0, session: testSession),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('transcript_checklist_card')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('checklist_progress_bar')),
+        findsOneWidget,
+      );
+      for (var i = 0; i < 5; i++) {
+        expect(find.byKey(ValueKey('checklist_item_$i')), findsOneWidget);
+      }
+
+      expect(find.text('Task Progress (1/5)'), findsOneWidget);
+      expect(find.text('20%'), findsOneWidget);
+      expect(find.text('✓'), findsOneWidget);
+      expect(find.text('▶'), findsOneWidget);
+      expect(find.text('○'), findsOneWidget);
+      expect(find.text('–'), findsOneWidget);
+      expect(find.text('✕'), findsOneWidget);
+
+      expect(find.text('Read files'), findsOneWidget);
+      expect(find.text('Editing code now'), findsOneWidget);
+      expect(find.text('Edit code'), findsNothing);
+      expect(find.text('Run tests'), findsOneWidget);
+      expect(find.text('Optional check'), findsOneWidget);
+      expect(find.text('Lint failed'), findsOneWidget);
+
+      final progressBar = tester.widget<LinearProgressIndicator>(
+        find.byKey(const ValueKey('checklist_progress_bar')),
+      );
+      expect(progressBar.value, closeTo(0.2, 0.001));
+
+      final doneText = tester.widget<Text>(find.text('Read files'));
+      expect(doneText.style?.decoration, TextDecoration.lineThrough);
+
+      final failedText = tester.widget<Text>(find.text('Lint failed'));
+      expect(failedText.style?.color, AppColors.statusCoral);
+
+      await tester.pumpWidget(
+        _wrapWidget(const TranscriptChecklistCard(items: [])),
+      );
+      expect(
+        find.byKey(const ValueKey('transcript_checklist_card')),
+        findsNothing,
+      );
+    },
+  );
 }

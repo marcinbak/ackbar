@@ -372,6 +372,32 @@ func SynthesizeInFlightTurn(meta *TurnSpoolMeta, streamAgent string) (*InFlightT
 	return SynthesizeInFlightTurnWithRegistry(nil, meta, streamAgent)
 }
 
+func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.ChecklistTracker, evt ChatStreamEvent) {
+	if evt.ChecklistCleared {
+		snap.Checklist = nil
+		snap.HasChecklist = true
+		snap.ChecklistCleared = true
+		if tracker != nil {
+			_, _, high := tracker.Snapshot()
+			tracker.Seed(nil, true, high)
+		}
+	} else if len(evt.Checklist) > 0 {
+		snap.Checklist = agent.CloneChecklist(evt.Checklist)
+		snap.HasChecklist = true
+		snap.ChecklistCleared = false
+		if tracker != nil {
+			_, _, high := tracker.Snapshot()
+			tracker.Seed(evt.Checklist, false, high)
+		}
+	} else if tracker != nil && evt.ToolInput != nil {
+		if items, cleared, matched := tracker.Apply(evt.ToolName, evt.ToolInput); matched {
+			snap.Checklist = items
+			snap.HasChecklist = true
+			snap.ChecklistCleared = cleared
+		}
+	}
+}
+
 func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta, streamAgent string) (*InFlightTurnSnapshot, error) {
 	if meta == nil {
 		return nil, nil
@@ -450,29 +476,9 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				snap.ActivityStartedAt = evt.Timestamp
 			}
 			snap.ToolCalls = append(snap.ToolCalls, FormatSpoolToolSummary(evt.ToolName, evt.ToolInput))
-			if evt.ChecklistCleared {
-				snap.Checklist = nil
-				snap.HasChecklist = true
-				snap.ChecklistCleared = true
-				if tracker != nil {
-					_, _, high := tracker.Snapshot()
-					tracker.Seed(nil, true, high)
-				}
-			} else if len(evt.Checklist) > 0 {
-				snap.Checklist = agent.CloneChecklist(evt.Checklist)
-				snap.HasChecklist = true
-				snap.ChecklistCleared = false
-				if tracker != nil {
-					_, _, high := tracker.Snapshot()
-					tracker.Seed(evt.Checklist, false, high)
-				}
-			} else if tracker != nil && evt.ToolInput != nil {
-				if items, cleared, matched := tracker.Apply(evt.ToolName, evt.ToolInput); matched {
-					snap.Checklist = items
-					snap.HasChecklist = true
-					snap.ChecklistCleared = cleared
-				}
-			}
+			applySpoolChecklistEvent(snap, tracker, evt)
+		case "checklist_update":
+			applySpoolChecklistEvent(snap, tracker, evt)
 		case "tool_result":
 			snap.ActivityKind = "processing"
 			if !evt.Timestamp.IsZero() {

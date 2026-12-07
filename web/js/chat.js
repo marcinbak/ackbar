@@ -46,7 +46,11 @@ import {
 import {
   normalizeChecklistItems,
   renderChecklistCard,
-  upsertTurnChecklistCard
+  upsertTurnChecklistCard,
+  deriveSessionChecklist,
+  syncSessionProgressPanel,
+  toggleSessionProgressPanel,
+  getStoredProgressCollapsed
 } from './chat-checklist.js';
 
 
@@ -2203,13 +2207,16 @@ function setupChatInterface(tabObj, chatViewEl, session) {
         <span class="chat-status-badge" style="font-size: 11px; color: var(--text-dim);">🟢 Ready</span>
       </div>
       <div class="chat-header-right">
+        <button type="button" class="btn btn-secondary btn-sm btn-chat-progress-toggle" style="display: none;" title="Toggle Task Progress panel" aria-expanded="false">📋 0/0</button>
         ${(session.agent || '').toLowerCase() === 'antigravity' ? `<button class="btn btn-secondary btn-sm btn-chat-live-voice" title="Start two-way Antigravity Gemini Live Voice call (/voice live)">🎙️ Live Voice: OFF</button>` : ''}
         <button class="btn btn-secondary btn-sm btn-chat-autoread" title="Toggle automatic speech playback on completion">🔊 Auto-Read: OFF</button>
         <button class="btn btn-secondary btn-sm btn-chat-mic" title="Toggle voice microphone input">🎤 Mic: OFF</button>
       </div>
     </div>
-    <div class="chat-messages-container"></div>
-    <div class="chat-composer-container">
+    <div class="chat-body-row">
+      <div class="chat-main-column">
+        <div class="chat-messages-container"></div>
+        <div class="chat-composer-container">
       <button type="button" class="btn-chat-scroll-bottom" style="display: none;" title="Scroll to latest message" aria-label="Scroll to latest message">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -2282,6 +2289,25 @@ function setupChatInterface(tabObj, chatViewEl, session) {
         <span>💡 Flat-rate OAuth active • Headless streaming • Press Shift+Enter for new line</span>
         <span class="chat-status-hint"></span>
       </div>
+        </div>
+      </div>
+      <aside class="chat-progress-panel" style="display: none;" aria-label="Task Progress">
+        <div class="chat-progress-panel-header">
+          <div class="chat-progress-panel-title-wrap">
+            <span>📋</span>
+            <span class="chat-progress-panel-title">Task Progress</span>
+            <span class="chat-progress-panel-count">0/0</span>
+          </div>
+          <div class="chat-progress-panel-header-actions">
+            <span class="chat-progress-panel-pct">0%</span>
+            <button type="button" class="btn-chat-progress-close" title="Close Task Progress panel" aria-label="Close Task Progress panel">×</button>
+          </div>
+        </div>
+        <div class="chat-progress-panel-track">
+          <div class="chat-progress-panel-fill" style="width: 0%"></div>
+        </div>
+        <div class="chat-progress-panel-list"></div>
+      </aside>
     </div>
   `;
 
@@ -2291,6 +2317,9 @@ function setupChatInterface(tabObj, chatViewEl, session) {
   tabObj.pendingAttachments = [];
   tabObj.runningSubagents = [];
   tabObj.isSubagentsExpanded = false;
+  tabObj.chatViewEl = chatViewEl;
+  tabObj.isProgressPanelCollapsed = getStoredProgressCollapsed();
+  tabObj.sessionChecklist = [];
 
   tabObj.chatMessagesEl = chatViewEl.querySelector('.chat-messages-container');
   tabObj.chatScrollBottomBtn = chatViewEl.querySelector('.btn-chat-scroll-bottom');
@@ -2323,7 +2352,23 @@ function setupChatInterface(tabObj, chatViewEl, session) {
   tabObj.chatAutoReadBtn = chatViewEl.querySelector('.btn-chat-autoread');
   tabObj.chatMicBtn = chatViewEl.querySelector('.btn-chat-mic');
   tabObj.chatLiveVoiceBtn = chatViewEl.querySelector('.btn-chat-live-voice');
+  tabObj.chatProgressPanelEl = chatViewEl.querySelector('.chat-progress-panel');
+  tabObj.chatProgressToggleBtn = chatViewEl.querySelector('.btn-chat-progress-toggle');
+  tabObj.chatProgressCloseBtn = chatViewEl.querySelector('.btn-chat-progress-close');
   tabObj.chatSuggestedChipsEl = chatViewEl.querySelector('.chat-suggested-chips');
+
+  if (tabObj.chatProgressToggleBtn) {
+    tabObj.chatProgressToggleBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      toggleSessionProgressPanel(tabObj);
+    });
+  }
+  if (tabObj.chatProgressCloseBtn) {
+    tabObj.chatProgressCloseBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      toggleSessionProgressPanel(tabObj, false);
+    });
+  }
 
   if (tabObj.chatLiveVoiceBtn) {
     tabObj.chatLiveVoiceBtn.addEventListener('click', (e) => {
@@ -3561,6 +3606,24 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
 }
 
+function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl) {
+  if (!tabObj) return;
+  let effectiveInFlight = inFlightTurn;
+  if (liveTurnMsgEl) {
+    if (tabObj.activeTurnChecklistCleared) {
+      effectiveInFlight = { checklist_cleared: true };
+    } else if (Array.isArray(tabObj.activeTurnChecklist) && tabObj.activeTurnChecklist.length > 0) {
+      effectiveInFlight = { checklist: tabObj.activeTurnChecklist };
+    }
+  } else if (tabObj.lastCompletedTurn && (tabObj.lastCompletedTurn.checklistCleared || (Array.isArray(tabObj.lastCompletedTurn.checklist) && tabObj.lastCompletedTurn.checklist.length > 0))) {
+    effectiveInFlight = {
+      checklist: tabObj.lastCompletedTurn.checklist,
+      checklist_cleared: Boolean(tabObj.lastCompletedTurn.checklistCleared)
+    };
+  }
+  syncSessionProgressPanel(tabObj, deriveSessionChecklist(coalesced, effectiveInFlight));
+}
+
 function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad = false) {
   if (total === 0) {
     tabObj.loadedTranscriptStartIndex = 0;
@@ -3602,6 +3665,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     if (isSessionBlocked(tabObj.session) && tabObj.session.blocked) {
       renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
     }
+    syncTranscriptProgressPanel(tabObj, [], inFlightTurn, liveTurnMsgEl);
     return;
   }
 
@@ -3710,9 +3774,11 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
       }
       if (inFlightTurn.checklist_cleared) {
         tabObj.activeTurnChecklist = null;
+        tabObj.activeTurnChecklistCleared = true;
         upsertTurnChecklistCard(restoredInFlight, []);
       } else if (Array.isArray(inFlightTurn.checklist) && inFlightTurn.checklist.length > 0) {
         tabObj.activeTurnChecklist = inFlightTurn.checklist;
+        tabObj.activeTurnChecklistCleared = false;
         upsertTurnChecklistCard(restoredInFlight, inFlightTurn.checklist);
       }
       if (toolRunningOnRestore && typeof showInStreamActivity === 'function' && typeof formatToolActivity === 'function') {
@@ -3727,6 +3793,8 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     }
     setChatSending(tabObj, true);
   }
+
+  syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl);
 
   if (isTurnActive && !tabObj.inFlightPrompt && activePromptFromDaemon) {
     const userBubbles = container.querySelectorAll('.chat-msg.user-msg');
@@ -5713,11 +5781,7 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
 
   const hadActiveTurnBeforeDispatch = hasActiveTurnUI(tabObj);
   if (!hadActiveTurnBeforeDispatch) {
-    tabObj.activeTurnMsgEl = null;
-    tabObj.activeTurnBuffer = '';
-    tabObj.activeTurnTools = [];
-    tabObj.activeTurnChecklist = null;
-    tabObj.activeTurnThinking = '';
+    resetActiveTurnState(tabObj);
   }
 
   connectChatStream(tabObj);
@@ -5777,11 +5841,7 @@ async function sendChatPrompt(tabObj, forcedPromptText, schedulingOptions) {
     // Only reset turn buffers if a previous turn was active when dispatch began and no new stream events arrived yet
     tabObj._lastPromptDispatchedAt = Date.now();
     if (hadActiveTurnBeforeDispatch && !tabObj.activeTurnMsgEl && !tabObj.activeTurnBuffer) {
-      tabObj.activeTurnMsgEl = null;
-      tabObj.activeTurnBuffer = '';
-      tabObj.activeTurnTools = [];
-      tabObj.activeTurnChecklist = null;
-      tabObj.activeTurnThinking = '';
+      resetActiveTurnState(tabObj);
     }
     setChatSending(tabObj, true);
 
@@ -5993,6 +6053,25 @@ function scheduleActiveTurnStreamRender(tabObj) {
   }
 }
 
+function applyLiveChecklistEvent(tabObj, activeMsg, evt) {
+  if (!tabObj || !evt) return;
+  const cleared = Boolean(evt.checklist_cleared || (Array.isArray(evt.checklist) && evt.checklist.length === 0));
+  if (cleared) {
+    if (activeMsg) upsertTurnChecklistCard(activeMsg, []);
+    tabObj.activeTurnChecklist = null;
+    tabObj.activeTurnChecklistCleared = true;
+    syncSessionProgressPanel(tabObj, []);
+    return;
+  }
+  if (Array.isArray(evt.checklist) && evt.checklist.length > 0) {
+    const normalized = normalizeChecklistItems(evt.checklist);
+    tabObj.activeTurnChecklist = normalized;
+    tabObj.activeTurnChecklistCleared = false;
+    if (activeMsg) upsertTurnChecklistCard(activeMsg, normalized);
+    syncSessionProgressPanel(tabObj, normalized);
+  }
+}
+
 // Handle stream event from SSE
 function handleChatStreamEvent(tabObj, evt) {
   if (!tabObj || !tabObj.chatMessagesEl || !evt) return;
@@ -6012,11 +6091,7 @@ function handleChatStreamEvent(tabObj, evt) {
         tabObj.activeTurnMsgEl.classList.remove('in-flight');
         const staleCursor = tabObj.activeTurnMsgEl.querySelector('.chat-streaming-cursor');
         if (staleCursor) staleCursor.remove();
-        tabObj.activeTurnMsgEl = null;
-        tabObj.activeTurnBuffer = '';
-        tabObj.activeTurnTools = [];
-        tabObj.activeTurnChecklist = null;
-        tabObj.activeTurnThinking = '';
+        resetActiveTurnState(tabObj);
       }
       tabObj.activeActivityPhaseKey = null;
       tabObj.activeActivityStartTime = 0;
@@ -6327,15 +6402,7 @@ function handleChatStreamEvent(tabObj, evt) {
         output: ''
       });
 
-      if (activeMsg) {
-        if (evt.checklist_cleared || (Array.isArray(evt.checklist) && evt.checklist.length === 0)) {
-          upsertTurnChecklistCard(activeMsg, []);
-          tabObj.activeTurnChecklist = null;
-        } else if (Array.isArray(evt.checklist) && evt.checklist.length > 0) {
-          upsertTurnChecklistCard(activeMsg, evt.checklist);
-          tabObj.activeTurnChecklist = evt.checklist;
-        }
-      }
+      applyLiveChecklistEvent(tabObj, activeMsg, evt);
 
       if (activeMsg && evt.tool_name) {
         const slot = activeMsg.querySelector('.chat-tools-slot');
@@ -6417,6 +6484,17 @@ function handleChatStreamEvent(tabObj, evt) {
         tabObj.runningSubagents.push(sub);
         renderSubagentsBar(tabObj);
       }
+      break;
+    }
+
+    case 'checklist_update': {
+      flushActiveTurnStreamRender(tabObj);
+      tabObj.sending = true;
+      if (tabObj.chatCancelBtn) tabObj.chatCancelBtn.style.display = 'inline-flex';
+      if (tabObj.chatStatusBadge) tabObj.chatStatusBadge.textContent = '⚡ Working...';
+      const activeMsg = tabObj.activeTurnMsgEl || ensureActiveAssistantMessage(tabObj);
+      applyLiveChecklistEvent(tabObj, activeMsg, evt);
+      if (activeMsg) scrollChatToBottom(tabObj);
       break;
     }
 
@@ -6629,6 +6707,8 @@ function handleChatStreamEvent(tabObj, evt) {
         assistantEl: activeMsg || (prevCompleted && prevCompleted.assistantEl) || null,
         userText: lastUserText || (prevCompleted && prevCompleted.userText) || '',
         assistantText: normalizePromptText(tabObj.activeTurnBuffer || evt.text || '') || (prevCompleted && prevCompleted.assistantText) || '',
+        checklist: Array.isArray(tabObj.activeTurnChecklist) ? tabObj.activeTurnChecklist : null,
+        checklistCleared: Boolean(tabObj.activeTurnChecklistCleared),
         timestamp: Date.now()
       };
       tabObj.inFlightPrompt = null;
@@ -6761,6 +6841,16 @@ function handleChatStreamEvent(tabObj, evt) {
   }
 }
 
+function resetActiveTurnState(tabObj) {
+  if (!tabObj) return;
+  tabObj.activeTurnMsgEl = null;
+  tabObj.activeTurnBuffer = '';
+  tabObj.activeTurnTools = [];
+  tabObj.activeTurnChecklist = null;
+  tabObj.activeTurnChecklistCleared = false;
+  tabObj.activeTurnThinking = '';
+}
+
 function resetChatComposer(tabObj) {
   if (!tabObj) return;
   tabObj.inFlightPrompt = null;
@@ -6783,11 +6873,7 @@ function resetChatComposer(tabObj) {
     }
   }
   hideInStreamActivity(tabObj);
-  tabObj.activeTurnMsgEl = null;
-  tabObj.activeTurnBuffer = '';
-  tabObj.activeTurnTools = [];
-  tabObj.activeTurnChecklist = null;
-  tabObj.activeTurnThinking = '';
+  resetActiveTurnState(tabObj);
   if (tabObj.chatCancelBtn) tabObj.chatCancelBtn.style.display = 'none';
   if (tabObj.chatStatusBadge) {
     const bgCount = tabObj.session && typeof tabObj.session.running_subagents === 'number' ? tabObj.session.running_subagents : 0;
@@ -6801,13 +6887,20 @@ function resetChatComposer(tabObj) {
 
 function snapshotActiveTurnAsCompleted(tabObj) {
   if (!tabObj || tabObj.lastCompletedTurn) return;
-  const hasStreamed = Boolean(tabObj.activeTurnMsgEl || (tabObj.activeTurnBuffer && tabObj.activeTurnBuffer.trim()));
+  const hasStreamed = Boolean(
+    tabObj.activeTurnMsgEl ||
+    (tabObj.activeTurnBuffer && tabObj.activeTurnBuffer.trim()) ||
+    (Array.isArray(tabObj.activeTurnChecklist) && tabObj.activeTurnChecklist.length > 0) ||
+    tabObj.activeTurnChecklistCleared
+  );
   if (!hasStreamed) return;
   tabObj.lastCompletedTurn = {
     userText: tabObj.inFlightPrompt ? tabObj.inFlightPrompt.text : '',
     userEl: tabObj.inFlightPrompt ? tabObj.inFlightPrompt.el : null,
     assistantText: tabObj.activeTurnBuffer || '',
     assistantEl: tabObj.activeTurnMsgEl || null,
+    checklist: Array.isArray(tabObj.activeTurnChecklist) ? tabObj.activeTurnChecklist : null,
+    checklistCleared: Boolean(tabObj.activeTurnChecklistCleared),
     timestamp: Date.now(),
     followupRetries: 0
   };
@@ -7115,6 +7208,10 @@ export {
   renderInteractiveBlockCard,
   renderChecklistCard,
   upsertTurnChecklistCard,
+  deriveSessionChecklist,
+  syncSessionProgressPanel,
+  toggleSessionProgressPanel,
+  resetActiveTurnState,
   submitSessionResponse,
   executeClientAction,
   ANTIGRAVITY_DEFAULT_MODELS,

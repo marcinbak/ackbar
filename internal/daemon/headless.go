@@ -1593,6 +1593,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 	toolInputs := make(map[string]map[string]any)
 	emittedAuthBlock := false
 	emittedToolStart := make(map[string]bool)
+	emittedChecklistToolID := make(map[string]bool)
 	emittedTextBlocks := make(map[string]bool)
 	emittedThinkingBlocks := make(map[string]bool)
 	inActiveTextBlock := false
@@ -1794,6 +1795,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 						ToolInput: toolInput,
 					}
 					applyStreamEventChecklist(hooks, checklistTracker, &evt)
+					if toolID != "" && (evt.ChecklistCleared || len(evt.Checklist) > 0) {
+						emittedChecklistToolID[toolID] = true
+					}
 					emitStreamEvt(evt)
 					if toolInput != nil {
 						if blocked := parseInteractiveToolBlock(toolName, toolInput); blocked != nil {
@@ -2002,6 +2006,11 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 									toolUses[toolID] = toolName
 								}
 								toolInput := itemMap["input"]
+								if toolID != "" {
+									if inp, ok := toolInput.(map[string]any); ok {
+										toolInputs[toolID] = inp
+									}
+								}
 								if toolID == "" || !emittedToolStart[toolID] {
 									if toolID != "" {
 										emittedToolStart[toolID] = true
@@ -2013,7 +2022,22 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 										ToolInput: toolInput,
 									}
 									applyStreamEventChecklist(hooks, checklistTracker, &evt)
+									if toolID != "" && (evt.ChecklistCleared || len(evt.Checklist) > 0) {
+										emittedChecklistToolID[toolID] = true
+									}
 									emitStreamEvt(evt)
+								} else if toolInput != nil && !emittedChecklistToolID[toolID] {
+									evt := ChatStreamEvent{
+										SessionID: sessionID,
+										Type:      "checklist_update",
+										ToolName:  toolName,
+										ToolInput: toolInput,
+									}
+									applyStreamEventChecklist(hooks, checklistTracker, &evt)
+									if evt.ChecklistCleared || len(evt.Checklist) > 0 {
+										emittedChecklistToolID[toolID] = true
+										emitStreamEvt(evt)
+									}
 								}
 								if blocked := parseInteractiveToolBlock(toolName, toolInput); blocked != nil {
 									if hooks.stdioControl {
@@ -2080,6 +2104,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			streamHadError = false
 			errTracker.clear()
 			clear(emittedToolStart)
+			clear(emittedChecklistToolID)
 			clear(emittedTextBlocks)
 			clear(emittedThinkingBlocks)
 			inActiveTextBlock = false

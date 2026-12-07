@@ -536,3 +536,166 @@ func TestMultiTurnSeedingAndExplicitClear_Integration(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudePartialStreamChecklistUpdate_Integration(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	reg := srv.PluginRegistry()
+	ce, ok := reg.AsChecklistExtractor("claude-code")
+	if !ok {
+		t.Fatal("expected ChecklistExtractor for claude-code")
+	}
+
+	t.Run("TodoWrite partial content_block_start then assistant emits checklist_update without duplicate tool_calls", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_todo_1","name":"TodoWrite","input":{}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_todo_1","name":"TodoWrite","input":{"todos":[{"content":"Step A","status":"completed"},{"content":"Step B","activeForm":"Working B","status":"in_progress"}]}}]}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_todo_2","name":"TodoWrite","input":{}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_todo_2","name":"TodoWrite","input":{"todos":[]}}]}}`,
+		}, "\n")
+
+		var emitted []ChatStreamEvent
+		parseHeadlessStream("s-partial-todo", strings.NewReader(stream), streamParseHooks{
+			checklistExtractor: ce,
+			emit:               func(evt ChatStreamEvent) { emitted = append(emitted, evt) },
+		})
+
+		if len(emitted) != 4 {
+			t.Fatalf("got %d emitted events, want 4: %+v", len(emitted), emitted)
+		}
+		if emitted[0].Type != "tool_start" || len(emitted[0].Checklist) != 0 {
+			t.Fatalf("event[0] = %+v, want empty tool_start", emitted[0])
+		}
+		if emitted[1].Type != "checklist_update" || len(emitted[1].Checklist) != 2 || emitted[1].Checklist[1].ActiveForm != "Working B" {
+			t.Fatalf("event[1] = %+v, want checklist_update with 2 items", emitted[1])
+		}
+		if emitted[2].Type != "tool_start" || emitted[2].ChecklistCleared {
+			t.Fatalf("event[2] = %+v, want empty tool_start", emitted[2])
+		}
+		if emitted[3].Type != "checklist_update" || !emitted[3].ChecklistCleared || len(emitted[3].Checklist) != 0 {
+			t.Fatalf("event[3] = %+v, want checklist_update with ChecklistCleared=true", emitted[3])
+		}
+
+		// Verify spool synthesis handles checklist_update without duplicating ToolCalls or altering ActivityKind.
+		runDir := t.TempDir()
+		turnID := "turn_partial_todo"
+		spoolPath := filepath.Join(runDir, turnID+".ndjson")
+		now := time.Now().UTC()
+		sw, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = sw.Append(ChatStreamEvent{SessionID: "s-partial-todo", TurnID: turnID, Type: "turn_start", Text: "Plan", Timestamp: now})
+		for _, ev := range emitted[:2] {
+			ev.SessionID = "s-partial-todo"
+			ev.TurnID = turnID
+			_, _ = sw.Append(ev)
+		}
+		_, _ = sw.Append(ChatStreamEvent{SessionID: "s-partial-todo", TurnID: turnID, Type: "text_delta", Text: "Working...", Timestamp: now})
+		_ = sw.Close()
+
+		meta := &TurnSpoolMeta{
+			TurnID:    turnID,
+			SessionID: "s-partial-todo",
+			Agent:     "claude-code",
+			Prompt:    "Plan",
+			SpoolPath: spoolPath,
+			StartedAt: now,
+			Status:    "running",
+		}
+		snap, err := SynthesizeInFlightTurnWithRegistry(reg, meta, "claude-code")
+		if err != nil {
+			t.Fatalf("SynthesizeInFlightTurnWithRegistry: %v", err)
+		}
+		if len(snap.ToolCalls) != 1 {
+			t.Fatalf("ToolCalls = %v, want exactly 1 entry without duplicate from checklist_update", snap.ToolCalls)
+		}
+		if snap.ActivityKind != "streaming" {
+			t.Fatalf("ActivityKind = %q, want streaming", snap.ActivityKind)
+		}
+		if !snap.HasChecklist || len(snap.Checklist) != 2 || snap.ChecklistCleared {
+			t.Fatalf("snap checklist = %+v", snap)
+		}
+
+		// Verify clearing via checklist_update in spool synthesis.
+		sw2, err := OpenTurnSpoolWriter(spoolPath, turnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range emitted[2:] {
+			ev.SessionID = "s-partial-todo"
+			ev.TurnID = turnID
+			_, _ = sw2.Append(ev)
+		}
+		_ = sw2.Close()
+
+		snap2, err := SynthesizeInFlightTurnWithRegistry(reg, meta, "claude-code")
+		if err != nil {
+			t.Fatalf("SynthesizeInFlightTurnWithRegistry cleared: %v", err)
+		}
+		if len(snap2.ToolCalls) != 2 || !snap2.HasChecklist || !snap2.ChecklistCleared || len(snap2.Checklist) != 0 {
+			t.Fatalf("snap2 = %+v", snap2)
+		}
+	})
+
+	t.Run("TaskCreate and TaskUpdate partial stream plus duplicate prevention when content_block_start already has input", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_tc_1","name":"TaskCreate","input":{}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_tc_1","name":"TaskCreate","input":{"subject":"Build API","activeForm":"Building API"}}]}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_tu_1","name":"TaskUpdate","input":{}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_tu_1","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_tc_dup","name":"TaskCreate","input":{"subject":"Write tests"}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_tc_dup","name":"TaskCreate","input":{"subject":"Write tests"}}]}}`,
+		}, "\n")
+
+		var emitted []ChatStreamEvent
+		parseHeadlessStream("s-partial-tasks", strings.NewReader(stream), streamParseHooks{
+			checklistExtractor: ce,
+			emit:               func(evt ChatStreamEvent) { emitted = append(emitted, evt) },
+		})
+
+		if len(emitted) != 5 {
+			t.Fatalf("got %d emitted events, want 5 (duplicate assistant TaskCreate suppressed): %+v", len(emitted), emitted)
+		}
+		if emitted[0].Type != "tool_start" || emitted[1].Type != "checklist_update" || emitted[1].Checklist[0].Title != "Build API" {
+			t.Fatalf("unexpected TaskCreate events: %+v", emitted[:2])
+		}
+		if emitted[2].Type != "tool_start" || emitted[3].Type != "checklist_update" || emitted[3].Checklist[0].Status != agent.ChecklistInProgress {
+			t.Fatalf("unexpected TaskUpdate events: %+v", emitted[2:4])
+		}
+		if emitted[4].Type != "tool_start" || len(emitted[4].Checklist) != 2 || emitted[4].Checklist[1].Title != "Write tests" {
+			t.Fatalf("unexpected populated TaskCreate event[4]: %+v", emitted[4])
+		}
+	})
+
+	t.Run("applyPluginStreamEvents dispatches checklist_update with tracker extraction", func(t *testing.T) {
+		var pluginEmitted []ChatStreamEvent
+		tr := ce.NewChecklistTracker()
+		applyPluginStreamEvents(
+			[]agent.ChatStreamEvent{
+				{
+					SessionID: "s-plugin",
+					Type:      "checklist_update",
+					ToolName:  "TodoWrite",
+					ToolInput: map[string]any{
+						"todos": []any{
+							map[string]any{"content": "Plugin step", "status": "in_progress"},
+						},
+					},
+				},
+			},
+			&strings.Builder{},
+			new(string),
+			new(bool),
+			new(string),
+			new(string),
+			new(bool),
+			tr,
+			streamParseHooks{
+				emit: func(evt ChatStreamEvent) { pluginEmitted = append(pluginEmitted, evt) },
+			},
+		)
+		if len(pluginEmitted) != 1 || pluginEmitted[0].Type != "checklist_update" || len(pluginEmitted[0].Checklist) != 1 || pluginEmitted[0].Checklist[0].Title != "Plugin step" {
+			t.Fatalf("pluginEmitted = %+v", pluginEmitted)
+		}
+	})
+}
