@@ -70,18 +70,8 @@ function refreshUpdateBadge() {
     is_homebrew: !!state.isHomebrew
   };
 
-  if (el.appVersion) {
-    el.appVersion.style.cursor = 'pointer';
-    el.appVersion.title = 'Click to inspect fleet versions & update hosts';
-    el.appVersion.onclick = () => {
-      if (typeof showUpdateModal === 'function') {
-        showUpdateModal(modalData);
-      }
-    };
-  }
-
-  const updateBadge = document.getElementById('updateBadge');
-  if (!updateBadge) return;
+  const versionEl = el.appVersion || document.getElementById('appVersion');
+  if (!versionEl) return;
 
   configureFleetUpdateUI({ onBadgeInactive: refreshUpdateBadge });
   if (isFleetUpdateBadgeActive()) {
@@ -89,24 +79,39 @@ function refreshUpdateBadge() {
     return;
   }
 
-  updateBadge.className = 'brand-badge update-badge';
-  if (localNeedsUpdate || outdatedRemotes.length > 0) {
-    if (localNeedsUpdate && outdatedRemotes.length > 0) {
-      updateBadge.textContent = `⚡ Update All (${1 + outdatedRemotes.length}): v${targetVer}`;
-    } else if (outdatedRemotes.length > 0) {
-      updateBadge.textContent = `⚡ Update ${outdatedRemotes.length} Host${outdatedRemotes.length > 1 ? 's' : ''}: v${targetVer}`;
-    } else {
-      updateBadge.textContent = `⚡ Update: v${targetVer}`;
+  const iconEl = document.getElementById('appVersionIcon');
+  versionEl.setAttribute('aria-busy', 'false');
+  versionEl.onclick = () => {
+    if (typeof showUpdateModal === 'function') {
+      showUpdateModal(modalData);
     }
-    updateBadge.title = 'Click to view update details';
-    updateBadge.style.display = 'inline-block';
-    updateBadge.onclick = () => {
-      if (typeof showUpdateModal === 'function') {
-        showUpdateModal(modalData);
-      }
-    };
+  };
+
+  if (localNeedsUpdate || outdatedRemotes.length > 0) {
+    let tooltip;
+    if (localNeedsUpdate && outdatedRemotes.length > 0) {
+      tooltip = `Update All (${1 + outdatedRemotes.length}): v${targetVer} — click to update`;
+    } else if (outdatedRemotes.length > 0) {
+      tooltip = `Update ${outdatedRemotes.length} Host${outdatedRemotes.length > 1 ? 's' : ''}: v${targetVer} — click to update`;
+    } else {
+      tooltip = `Update available: v${targetVer} — click to update`;
+    }
+    versionEl.className = 'brand-badge brand-version has-update';
+    versionEl.title = tooltip;
+    versionEl.setAttribute('aria-label', tooltip);
+    if (iconEl) {
+      iconEl.className = 'brand-version-icon';
+      iconEl.textContent = '↑';
+    }
   } else {
-    updateBadge.style.display = 'none';
+    const label = curVer ? `Ackbar v${curVer} — click to inspect fleet versions` : 'Click to inspect fleet versions & update hosts';
+    versionEl.className = 'brand-badge brand-version';
+    versionEl.title = 'Click to inspect fleet versions & update hosts';
+    versionEl.setAttribute('aria-label', label);
+    if (iconEl) {
+      iconEl.className = 'brand-version-icon';
+      iconEl.textContent = '';
+    }
   }
 }
 
@@ -116,7 +121,8 @@ async function fetchVersion() {
     if (res.ok) {
       const data = await res.json();
       state.version = data.version || 'unknown';
-      if (el.appVersion) el.appVersion.textContent = `v${state.version}`;
+      const versionTextEl = document.getElementById('appVersionText') || el.appVersion;
+      if (versionTextEl) versionTextEl.textContent = `v${state.version}`;
 
       state.updateAvailable = !!data.update_available;
       state.latestVersion = data.latest_version || data.version || '';

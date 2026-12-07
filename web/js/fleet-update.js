@@ -65,22 +65,22 @@ function computeRunElapsedMs(runState, nowMs) {
 }
 
 export function formatNavbarUpdateBadge(runState, nowMs = Date.now()) {
-  if (!runState || runState.status === 'idle') return { visible: false, text: '', className: '', action: '' };
+  if (!runState || runState.status === 'idle') return { visible: false, text: '', icon: '', isSpinner: false, className: '', action: '' };
   const elapsedMs = computeRunElapsedMs(runState, nowMs);
   if (runState.status === 'running' || runState.status === 'reloading') {
     const n = computeCurrentStepNumber(runState.completedSteps, runState.totalSteps, false);
     const short = getActiveStepShortLabel(runState);
     const text = runState.totalSteps > 0
-      ? `⏳ Updating ${n}/${runState.totalSteps}${short ? ` · ${short}` : ''} (${formatBadgeElapsed(elapsedMs)})`
-      : `⏳ Updating... (${formatBadgeElapsed(elapsedMs)})`;
-    return { visible: true, text, className: 'is-updating', action: 'open_modal' };
+      ? `Updating ${n}/${runState.totalSteps}${short ? ` · ${short}` : ''} (${formatBadgeElapsed(elapsedMs)})`
+      : `Updating... (${formatBadgeElapsed(elapsedMs)})`;
+    return { visible: true, text, icon: '', isSpinner: true, className: 'is-updating', action: 'open_modal' };
   }
-  if (runState.reloadPending) return { visible: true, text: `✅ Updated to v${runState.newVersion || 'latest'} — Click to Reload`, className: 'is-ready', action: 'reload' };
-  if (runState.status === 'error' || (runState.failedCount || 0) > 0) return { visible: true, text: `⚠️ Update Failed (${runState.failedCount || 1}) — View Log`, className: 'is-error', action: 'open_modal' };
+  if (runState.reloadPending) return { visible: true, text: `Updated to v${runState.newVersion || 'latest'} — Click to Reload`, icon: '↻', isSpinner: false, className: 'is-ready', action: 'reload' };
+  if (runState.status === 'error' || (runState.failedCount || 0) > 0) return { visible: true, text: `Update Failed (${runState.failedCount || 1}) — View Log`, icon: '!', isSpinner: false, className: 'is-error', action: 'open_modal' };
   if (runState.status === 'done' && runState.showDoneBadgeUntil && nowMs < runState.showDoneBadgeUntil) {
-    return { visible: true, text: `✅ Fleet Updated (${formatStepDuration(elapsedMs)})`, className: 'is-ready', action: 'open_modal' };
+    return { visible: true, text: `Fleet Updated (${formatStepDuration(elapsedMs)})`, icon: '✓', isSpinner: false, className: 'is-ready', action: 'open_modal' };
   }
-  return { visible: false, text: '', className: '', action: '' };
+  return { visible: false, text: '', icon: '', isSpinner: false, className: '', action: '' };
 }
 
 export function parseSSEUpdateChunk(buffer, chunk) {
@@ -191,20 +191,29 @@ function renderHostBadgeHtml(hs, def) {
 
 export function syncNavbarUpdateBadge() {
   if (typeof document === 'undefined') return false;
-  const badgeEl = document.getElementById('updateBadge');
+  const badgeEl = document.getElementById('appVersion');
   if (!badgeEl) return false;
+  const iconEl = document.getElementById('appVersionIcon');
   const info = formatNavbarUpdateBadge(fleetRunState, Date.now());
   if (!info.visible) {
     badgeEl.classList.remove('is-updating', 'is-ready', 'is-error');
+    badgeEl.setAttribute('aria-busy', 'false');
+    if (iconEl) iconEl.classList.remove('is-spinner');
     if (fleetBadgeWasVisible) { fleetBadgeWasVisible = false; uiDeps.onBadgeInactive?.(); }
     return false;
   }
   fleetBadgeWasVisible = true;
-  badgeEl.style.display = 'inline-block';
-  const nextClass = `brand-badge update-badge ${info.className}`.trim();
+  const nextClass = `brand-badge brand-version ${info.className}`.trim();
   if (badgeEl.className !== nextClass) badgeEl.className = nextClass;
-  if (badgeEl.textContent !== info.text) badgeEl.textContent = info.text;
-  badgeEl.title = info.action === 'reload' ? 'Click to reload UI' : 'Click to inspect fleet update progress';
+  badgeEl.setAttribute('aria-busy', info.isSpinner ? 'true' : 'false');
+  if (iconEl) {
+    const nextIconClass = info.isSpinner ? 'brand-version-icon is-spinner' : 'brand-version-icon';
+    if (iconEl.className !== nextIconClass) iconEl.className = nextIconClass;
+    const nextIconText = info.isSpinner ? '' : (info.icon || '');
+    if (iconEl.textContent !== nextIconText) iconEl.textContent = nextIconText;
+  }
+  if (badgeEl.title !== info.text) badgeEl.title = info.text;
+  badgeEl.setAttribute('aria-label', info.text);
   badgeEl.onclick = info.action === 'reload' ? () => globalThis.window?.location?.reload?.() : () => openFleetUpdateModal(lastModalData);
   return true;
 }
