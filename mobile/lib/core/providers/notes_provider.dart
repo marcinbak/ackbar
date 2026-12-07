@@ -96,8 +96,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
 
   NotesNotifier(this._apiClient, this._ref)
       : super(NotesState(
-          activeWorkspaceId: _ref.read(activeWorkspaceProvider)?.id ??
-              _ref.read(activeWorkspaceIdProvider),
+          activeWorkspaceId: _ref.read(activeWorkspaceProvider)?.id,
         )) {
     refreshNotes();
     _hostsSub = _ref.listen<List<HostRecord>>(hostsListProvider, (prev, next) {
@@ -108,7 +107,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     _workspaceSub = _ref.listen<Workspace?>(
       activeWorkspaceProvider,
       (_, next) {
-        final nextId = next?.id ?? _ref.read(activeWorkspaceIdProvider);
+        final nextId = next?.id;
         if (nextId == null || nextId.isEmpty) {
           state = state.copyWith(clearWorkspaceId: true);
         } else {

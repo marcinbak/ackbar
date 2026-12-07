@@ -48,8 +48,7 @@ function el(id) {
 }
 
 function getActiveWorkspaceId() {
-  const active = getActiveWorkspace(state);
-  return active?.id || state.activeWorkspaceId || '';
+  return getActiveWorkspace(state)?.id || '';
 }
 
 function setBannerState() {
@@ -277,7 +276,7 @@ export function renderNotes() {
   if (!content) return;
 
   const activeWs = getActiveWorkspace(state);
-  const activeWsId = activeWs?.id || state.activeWorkspaceId || '';
+  const activeWsId = activeWs?.id || '';
   const scopedNotes = allNotes.filter(
     n => n && !n.deleted_at && (!activeWsId || (n.workspace_id || '') === activeWsId)
   );

@@ -161,13 +161,16 @@ func scanNoteRow(scanner interface{ Scan(dest ...any) error }) (*Note, error) {
 }
 
 func (d *DB) ResolveDefaultNoteWorkspaceID() string {
-	var id string
-	_ = d.db.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL AND LOWER(name) = 'personal' LIMIT 1;`).Scan(&id)
-	if id != "" {
-		return id
+	return resolveDefaultNoteWorkspaceID(d.db)
+}
+
+func (d *DB) isWorkspaceDeleted(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
 	}
-	_ = d.db.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL ORDER BY LOWER(name) ASC LIMIT 1;`).Scan(&id)
-	return id
+	var marker int
+	return d.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND deleted_at IS NOT NULL LIMIT 1;`, id).Scan(&marker) == nil
 }
 
 func (d *DB) ListNotes(includeArchived bool, workspaceID string) ([]Note, error) {
@@ -341,11 +344,14 @@ func (d *DB) applySyncedNotes(incomingNotes []Note) int {
 		if err := ValidateAndNormalizeNote(&incoming); err != nil {
 			continue
 		}
+		if incoming.WorkspaceID != "" && d.isWorkspaceDeleted(incoming.WorkspaceID) {
+			incoming.WorkspaceID = ""
+		}
 		var existingUpdAt sql.NullTime
 		var existingWS string
 		err := d.db.QueryRow("SELECT updated_at, COALESCE(workspace_id, '') FROM notes WHERE id = ?;", incoming.ID).Scan(&existingUpdAt, &existingWS)
 		if err == nil && existingUpdAt.Valid {
-			if incoming.UpdatedAt.Equal(existingUpdAt.Time) && existingWS == "" && incoming.WorkspaceID != "" {
+			if incoming.UpdatedAt.Equal(existingUpdAt.Time) && existingWS == "" && incoming.WorkspaceID != "" && !d.isWorkspaceDeleted(incoming.WorkspaceID) {
 				if _, uErr := d.db.Exec("UPDATE notes SET workspace_id = ? WHERE id = ?;", incoming.WorkspaceID, incoming.ID); uErr == nil {
 					applied++
 				}
@@ -356,7 +362,7 @@ func (d *DB) applySyncedNotes(incomingNotes []Note) int {
 			}
 		}
 		if incoming.WorkspaceID == "" {
-			if err == nil && existingWS != "" {
+			if err == nil && existingWS != "" && !d.isWorkspaceDeleted(existingWS) {
 				incoming.WorkspaceID = existingWS
 			} else {
 				incoming.WorkspaceID = d.ResolveDefaultNoteWorkspaceID()

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -399,27 +400,171 @@ func TestNotes_WorkspaceBackfillMigration(t *testing.T) {
 	})
 }
 
-func TestNotes_DeleteWorkspaceClearsNotes(t *testing.T) {
-	_, db := newTestNotesServer(t)
-	if err := db.CreateWorkspace(&Workspace{ID: "ws_del", Name: "Temp"}); err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+func TestNotes_LegacyDBUpgradeWithoutWorkspaceIDColumn(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
 	}
-	origUpd := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	if err := db.UpsertNote(&Note{ID: "n-del", Title: "In temp", WorkspaceID: "ws_del", CreatedAt: origUpd, UpdatedAt: origUpd}); err != nil {
-		t.Fatalf("UpsertNote: %v", err)
+	origUpd := time.Date(2026, 11, 10, 8, 30, 0, 0, time.UTC)
+	legacyDDL := []string{
+		`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+		`INSERT INTO settings (key, value) VALUES ('workspace_hierarchy_migrated_v1', '1');`,
+		`CREATE TABLE workspaces (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			default_agent TEXT NOT NULL DEFAULT '',
+			agent_accounts TEXT NOT NULL DEFAULT '{}',
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			deleted_at TIMESTAMP
+		);`,
+		`CREATE TABLE notes (
+			id TEXT PRIMARY KEY,
+			title TEXT DEFAULT '',
+			kind TEXT DEFAULT 'text',
+			body TEXT DEFAULT '',
+			items_json TEXT DEFAULT '[]',
+			color TEXT DEFAULT '',
+			pinned INTEGER DEFAULT 0,
+			archived INTEGER DEFAULT 0,
+			created_at TIMESTAMP,
+			updated_at TIMESTAMP,
+			deleted_at TIMESTAMP
+		);`,
 	}
-	if err := db.DeleteWorkspace("ws_del"); err != nil {
-		t.Fatalf("DeleteWorkspace: %v", err)
+	for _, stmt := range legacyDDL {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("legacy DDL failed: %v", err)
+		}
 	}
-	got, err := db.GetNote("n-del")
+	if _, err := rawDB.Exec(`INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('ws_personal', 'Personal', ?, ?);`, origUpd, origUpd); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if _, err := rawDB.Exec(`INSERT INTO notes (id, title, body, created_at, updated_at) VALUES ('old-note', 'Legacy note', 'hello', ?, ?);`, origUpd, origUpd); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("insert note: %v", err)
+	}
+	_ = rawDB.Close()
+
+	db, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB on legacy DB failed: %v", err)
+	}
+	defer db.Close()
+
+	got, err := db.GetNote("old-note")
 	if err != nil || got == nil {
 		t.Fatalf("GetNote: %v, %+v", err, got)
 	}
-	if got.WorkspaceID != "" {
-		t.Fatalf("expected workspace_id cleared after DeleteWorkspace, got %q", got.WorkspaceID)
+	if got.WorkspaceID != "ws_personal" {
+		t.Fatalf("expected backfilled workspace ws_personal, got %q", got.WorkspaceID)
 	}
-	if !got.UpdatedAt.After(origUpd) {
-		t.Fatalf("expected updated_at bumped after DeleteWorkspace, got %v", got.UpdatedAt)
+	if !got.UpdatedAt.Equal(origUpd) {
+		t.Fatalf("expected updated_at preserved (%v), got %v", origUpd, got.UpdatedAt)
+	}
+}
+
+func TestNotes_DeleteWorkspaceClearsNotes(t *testing.T) {
+	t.Run("reassigns to default remaining workspace when another exists", func(t *testing.T) {
+		_, db := newTestNotesServer(t)
+		if err := db.CreateWorkspace(&Workspace{ID: "ws_personal", Name: "Personal"}); err != nil {
+			t.Fatalf("CreateWorkspace personal: %v", err)
+		}
+		if err := db.CreateWorkspace(&Workspace{ID: "ws_del", Name: "Temp"}); err != nil {
+			t.Fatalf("CreateWorkspace temp: %v", err)
+		}
+		origUpd := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		if err := db.UpsertNote(&Note{ID: "n-del", Title: "In temp", WorkspaceID: "ws_del", CreatedAt: origUpd, UpdatedAt: origUpd}); err != nil {
+			t.Fatalf("UpsertNote: %v", err)
+		}
+		if err := db.DeleteWorkspace("ws_del"); err != nil {
+			t.Fatalf("DeleteWorkspace: %v", err)
+		}
+		got, err := db.GetNote("n-del")
+		if err != nil || got == nil {
+			t.Fatalf("GetNote: %v, %+v", err, got)
+		}
+		if got.WorkspaceID != "ws_personal" {
+			t.Fatalf("expected note reassigned to ws_personal, got %q", got.WorkspaceID)
+		}
+		if !got.UpdatedAt.After(origUpd) {
+			t.Fatalf("expected updated_at bumped after DeleteWorkspace, got %v", got.UpdatedAt)
+		}
+	})
+
+	t.Run("clears workspace_id when last workspace is deleted", func(t *testing.T) {
+		_, db := newTestNotesServer(t)
+		if err := db.CreateWorkspace(&Workspace{ID: "ws_only", Name: "Only"}); err != nil {
+			t.Fatalf("CreateWorkspace: %v", err)
+		}
+		origUpd := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		if err := db.UpsertNote(&Note{ID: "n-only", Title: "In only", WorkspaceID: "ws_only", CreatedAt: origUpd, UpdatedAt: origUpd}); err != nil {
+			t.Fatalf("UpsertNote: %v", err)
+		}
+		if err := db.DeleteWorkspace("ws_only"); err != nil {
+			t.Fatalf("DeleteWorkspace: %v", err)
+		}
+		got, err := db.GetNote("n-only")
+		if err != nil || got == nil {
+			t.Fatalf("GetNote: %v, %+v", err, got)
+		}
+		if got.WorkspaceID != "" {
+			t.Fatalf("expected workspace_id cleared when 0 workspaces remain, got %q", got.WorkspaceID)
+		}
+		if !got.UpdatedAt.After(origUpd) {
+			t.Fatalf("expected updated_at bumped after DeleteWorkspace, got %v", got.UpdatedAt)
+		}
+	})
+}
+
+func TestNotes_PeerSyncDeletedWorkspaceNotResurrected(t *testing.T) {
+	_, dbA := newTestNotesServer(t)
+	_, dbB := newTestNotesServer(t)
+
+	for _, db := range []*DB{dbA, dbB} {
+		if err := db.CreateWorkspace(&Workspace{ID: "ws_personal", Name: "Personal"}); err != nil {
+			t.Fatalf("CreateWorkspace personal: %v", err)
+		}
+		if err := db.CreateWorkspace(&Workspace{ID: "ws_temp", Name: "Temp"}); err != nil {
+			t.Fatalf("CreateWorkspace temp: %v", err)
+		}
+	}
+
+	t1 := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
+	if err := dbB.UpsertNote(&Note{ID: "n-sync-del", Title: "On B", WorkspaceID: "ws_temp", CreatedAt: t1, UpdatedAt: t1}); err != nil {
+		t.Fatalf("UpsertNote B: %v", err)
+	}
+
+	// Delete ws_temp on A and sync workspace tombstone to B.
+	if err := dbA.DeleteWorkspace("ws_temp"); err != nil {
+		t.Fatalf("DeleteWorkspace A: %v", err)
+	}
+	stateA, err := dbA.GetSyncStateSince(time.Time{}, "host-a")
+	if err != nil {
+		t.Fatalf("GetSyncStateSince A: %v", err)
+	}
+	if _, err := dbB.ApplySyncState(stateA); err != nil {
+		t.Fatalf("ApplySyncState B: %v", err)
+	}
+	gotB, _ := dbB.GetNote("n-sync-del")
+	if gotB == nil || gotB.WorkspaceID != "ws_personal" {
+		t.Fatalf("expected workspace tombstone sync to reassign note to ws_personal, got %+v", gotB)
+	}
+
+	// A stale peer sends a newer note edit still pointing at deleted ws_temp -> must not resurrect ws_temp.
+	future := time.Now().UTC().Add(time.Minute)
+	stalePeerPayload := &SyncStatePayload{
+		Notes: []Note{{ID: "n-sync-del", Title: "Edited on stale peer", Kind: "text", WorkspaceID: "ws_temp", CreatedAt: t1, UpdatedAt: future}},
+	}
+	if _, err := dbB.ApplySyncState(stalePeerPayload); err != nil {
+		t.Fatalf("ApplySyncState stale peer: %v", err)
+	}
+	gotB, _ = dbB.GetNote("n-sync-del")
+	if gotB == nil || gotB.Title != "Edited on stale peer" || gotB.WorkspaceID != "ws_personal" {
+		t.Fatalf("expected deleted workspace_id not resurrected, got %+v", gotB)
 	}
 }
 

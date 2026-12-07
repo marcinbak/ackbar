@@ -9,6 +9,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _NoOpRefreshNotesNotifier extends NotesNotifier {
+  _NoOpRefreshNotesNotifier(super.api, super.ref);
+
+  @override
+  Future<void> refreshNotes({bool federated = true}) async {}
+}
+
 class _FakeWorkspacesNotifier extends WorkspacesNotifier {
   _FakeWorkspacesNotifier(super.api, super.ref, List<Workspace> initial) {
     state = initial;
@@ -335,5 +342,26 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(popped?.savedNote?.workspaceId, 'ws_work');
+  });
+
+  test('NotesNotifier clears activeWorkspaceId when 0 workspaces exist despite stale stored ID',
+      () {
+    final container = ProviderContainer(
+      overrides: [
+        workspacesProvider.overrideWith(
+          (ref) => _FakeWorkspacesNotifier(ApiClient(), ref, const []),
+        ),
+        activeWorkspaceIdProvider.overrideWith(
+          (_) => _FakeActiveWorkspaceIdNotifier('ws_stale_deleted'),
+        ),
+        notesProvider.overrideWith(
+          (ref) => _NoOpRefreshNotesNotifier(ApiClient(), ref),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final state = container.read(notesProvider);
+    expect(state.activeWorkspaceId, isNull);
   });
 }

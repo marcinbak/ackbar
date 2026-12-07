@@ -29,9 +29,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
   Future<void> _openEditor(
       {Note? existing, String defaultKind = 'text'}) async {
     final now = DateTime.now().toUtc();
-    final activeWorkspaceId = ref.read(activeWorkspaceProvider)?.id ??
-        ref.read(activeWorkspaceIdProvider) ??
-        '';
+    final activeWorkspaceId = ref.read(activeWorkspaceProvider)?.id ?? '';
     final initial = existing ??
         Note(
           id: generateNoteUuid(),

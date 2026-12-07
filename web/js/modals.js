@@ -48,7 +48,7 @@ import {
   buildSessionSpawnPayload,
 } from './workspaces.js';
 import { syncWorkBoardToActiveWorkspace } from './tasks.js';
-import { renderNotes } from './notes.js';
+import { renderNotes, refreshNotes } from './notes.js';
 
 
 function showSettingsModal() {
@@ -519,7 +519,7 @@ function showSettingsModal() {
           notifyWorkspaceSelectorRender();
           renderTree();
           syncWorkBoardToActiveWorkspace();
-          renderNotes();
+          await refreshNotes();
           if (wsStatusEl) wsStatusEl.textContent = `Deleted "${curWs.name}"`;
         } catch (err) {
           if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
