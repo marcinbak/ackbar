@@ -59,6 +59,8 @@ type Server struct {
 	sessionHookLocks          sync.Map
 	blockedBySubagent         sync.Map
 	recentTmuxRestarts        sync.Map
+	completingTasks           sync.Map
+	completingSessions        sync.Map
 	homeDir                   string
 	livenessRunning           atomic.Bool
 	lastLivenessAt            atomic.Int64

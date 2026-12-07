@@ -1023,10 +1023,21 @@ window.openSessionInTab = openSessionInTab;
 window.openSessionDetailsTab = openSessionDetailsTab;
 window.reconnectTerminalTab = reconnectTerminalTab;
 
+function syncPageHiddenClass() {
+  if (document.body) {
+    document.body.classList.toggle('page-hidden', Boolean(document.hidden));
+  }
+}
+document.addEventListener('visibilitychange', syncPageHiddenClass);
+
 // Launch on DOM Content Loaded
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('DOMContentLoaded', () => {
+    syncPageHiddenClass();
+    init();
+  });
 } else {
+  syncPageHiddenClass();
   init();
 }
 

@@ -2380,12 +2380,12 @@ function setupChatInterface(tabObj, chatViewEl, session) {
       const entryWidth = entries && entries[0] && entries[0].contentRect && typeof entries[0].contentRect.width === 'number'
         ? entries[0].contentRect.width
         : 0;
-      const width = Number(chatViewEl.clientWidth || entryWidth || 0);
+      const width = entryWidth > 0 ? entryWidth : Number(chatViewEl.clientWidth || 0);
       if (width <= 0) return;
       const nextIsNarrow = width <= 820;
       if (nextIsNarrow !== prevIsNarrow) {
         prevIsNarrow = nextIsNarrow;
-        syncSessionProgressPanel(tabObj, tabObj.sessionChecklist);
+        syncSessionProgressPanel(tabObj, tabObj.sessionChecklist, width);
       }
     });
     resizeObserver.observe(chatViewEl);

@@ -130,8 +130,8 @@ func installMockAgentBin(t *testing.T, binName, script string) string {
 
 func warmHandlePID(srv *Server, sess *Session) int {
 	srv.headless.mu.RLock()
+	defer srv.headless.mu.RUnlock()
 	_, wh := srv.headless.findWarmHandleLocked(sess)
-	srv.headless.mu.RUnlock()
 	if wh == nil {
 		return 0
 	}
