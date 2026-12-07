@@ -114,9 +114,8 @@ function connectSSE() {
               return;
             }
             const targetId = updatedSess.id;
-            const targetName = updatedSess.name;
             const nativeId = updatedSess.native_id;
-            state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
+            state.sessions = state.sessions.filter(s => s.id !== targetId && (!nativeId || s.native_id !== nativeId));
             closeTab(targetId);
             if (nativeId) closeTab(nativeId);
             closeTab(`details_${targetId}`);

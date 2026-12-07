@@ -159,3 +159,40 @@ func TestFormatTranscriptToolUse_QuestionSummary(t *testing.T) {
 		t.Fatalf("expected compacted single-line question summary, got %q", got)
 	}
 }
+
+func TestParseJSONL_RecoversQuestionAnswersFeedbackAndToolResultImages(t *testing.T) {
+	p := New()
+	now := time.Now().UTC().Format(time.RFC3339)
+	jsonl := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Set up storage"}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Before question"},{"type":"tool_use","id":"toolu_q1","name":"AskUserQuestion","input":{"questions":[{"question":"Which DB?"}]}}]}}`,
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_q1","content":"User has answered your questions: \"Which DB?\"=\"Postgres\". You can now continue."}]},"toolUseResult":{"answers":{"Which DB?":"Postgres"}}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"After question"},{"type":"tool_use","id":"toolu_e1","name":"Edit","input":{"file_path":"/tmp/app.go"}}]}}`,
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_e1","is_error":true,"content":"The user doesn't want to proceed with this tool use. The user provided the following reason for the rejection: Use sqlite instead"}]}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Captured screenshot"},{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"capture"}}]}}`,
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b1","content":"Saved to /tmp/shot.png successfully"}]}}`,
+	}, "\n") + "\n"
+
+	msgs, err := ParseJSONL(strings.NewReader(jsonl), p.FilterUserEntry, nil)
+	if err != nil {
+		t.Fatalf("ParseJSONL: %v", err)
+	}
+	if len(msgs) != 6 {
+		t.Fatalf("expected 6 messages (user, asst, answer, asst, feedback, asst), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "assistant" || msgs[1].Content != "Before question" {
+		t.Fatalf("expected separate pre-question assistant bubble, got %+v", msgs[1])
+	}
+	if msgs[2].Role != "user" || !strings.Contains(msgs[2].Content, "Which DB?") || !strings.Contains(msgs[2].Content, "Postgres") {
+		t.Fatalf("expected AskUserQuestion answer user bubble, got %+v", msgs[2])
+	}
+	if msgs[3].Role != "assistant" || msgs[3].Content != "After question" {
+		t.Fatalf("expected separate post-question assistant bubble, got %+v", msgs[3])
+	}
+	if msgs[4].Role != "user" || msgs[4].Content != "Use sqlite instead" {
+		t.Fatalf("expected rejection feedback user bubble, got %+v", msgs[4])
+	}
+	if msgs[5].Role != "assistant" || !strings.Contains(msgs[5].Content, "![shot.png](/tmp/shot.png)") {
+		t.Fatalf("expected tool_result image path attached to assistant message, got %+v", msgs[5])
+	}
+}

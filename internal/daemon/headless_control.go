@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,8 +52,13 @@ func (rt *workerRuntime) snapshotLocked() workerIPCResp {
 		turnID = (*rt.activeTurn).turnID
 	}
 	bgCount := rt.workerMeta.BgTaskCount
+	var bgTasks []SubagentInfo
 	if rt.bgCtrl != nil {
 		bgCount = len(rt.bgCtrl.tasks)
+		bgTasks = rt.bgCtrl.snapshotTasksLocked()
+	} else if len(rt.workerMeta.BgTasks) > 0 {
+		bgTasks = make([]SubagentInfo, len(rt.workerMeta.BgTasks))
+		copy(bgTasks, rt.workerMeta.BgTasks)
 	}
 	var blocked *Blocked
 	if *rt.pendingControl != nil {
@@ -68,6 +74,7 @@ func (rt *workerRuntime) snapshotLocked() workerIPCResp {
 		ConfigFingerprintNoModel: rt.workerMeta.ConfigFingerprintNoModel,
 		MCPFingerprint:           rt.workerMeta.MCPFingerprint,
 		BgTaskCount:              bgCount,
+		BgTasks:                  bgTasks,
 		Blocked:                  blocked,
 	}
 }
@@ -226,6 +233,8 @@ func (rt *workerRuntime) handleAnswerControlIPC(req workerIPCReq) workerIPCResp 
 		SessionID: rt.workerMeta.SessionID,
 		TurnID:    turn.turnID,
 		Type:      "control_resolved",
+		ToolName:  ctrl.ToolName,
+		Text:      strings.TrimSpace(req.Answer),
 	})
 	rt.notifyWatchersLocked()
 	resp := workerIPCResp{

@@ -861,6 +861,9 @@ function getStateEmoji(session) {
     case 2: // StateBlocked (waiting for feedback - agent is asking a question and waiting for response)
       return '<span title="Blocked (waiting for feedback / authorization)">❓</span>';
     case 3: // StateIdle (idle - ready for next prompt)
+      if (session.running_subagents > 0) {
+        return `<span class="state-working-spinner" title="Running ${session.running_subagents} background task(s) / subagent(s)">⚙️</span>`;
+      }
       return '<span title="Idle (ready for prompt)">✅</span>';
     case 4: // StateEnded (session terminated / exited)
       return '<span title="Ended (process terminated)">⏹️</span>';

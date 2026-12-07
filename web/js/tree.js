@@ -852,7 +852,8 @@ function createSessionRowElement(session) {
   const dot = document.createElement('span');
   dot.className = 'session-state-dot';
   dot.innerHTML = getStateEmoji(session);
-  const stateStr = session.state === 1 ? 'Work in progress (agent is working)' : (session.state === 2 ? 'Waiting for feedback (agent is asking a question)' : (session.state === 3 ? 'Idle (ready for prompt)' : (session.state === 4 ? 'Ended (process terminated)' : (session.state === 5 ? 'Failed (process error)' : 'Not connected / Status unknown'))));
+  const bgRunning = typeof session.running_subagents === 'number' ? session.running_subagents : 0;
+  const stateStr = session.state === 1 ? 'Work in progress (agent is working)' : (session.state === 2 ? 'Waiting for feedback (agent is asking a question)' : (session.state === 3 ? (bgRunning > 0 ? `Running ${bgRunning} background task(s) / subagent(s)` : 'Idle (ready for prompt)') : (session.state === 4 ? 'Ended (process terminated)' : (session.state === 5 ? 'Failed (process error)' : 'Not connected / Status unknown'))));
   dot.title = `Status: ${stateStr}\nMode: ${isManaged ? 'Live tmux session' : 'Observed process/transcript'}`;
 
   if (session.is_unread) {

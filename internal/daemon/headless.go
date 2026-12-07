@@ -60,6 +60,7 @@ type HeadlessRunner struct {
 	blockedControlTurns    map[string]bool
 	monitoredTurns         map[string]bool
 	bgTaskCounts           map[string]int
+	bgTasks                map[string][]SubagentInfo
 	warmWatchCancels       map[string]context.CancelFunc
 	watchWG                sync.WaitGroup
 	idleTTL                time.Duration
@@ -88,6 +89,7 @@ func NewHeadlessRunner(db *DB, broadcast func(s *Session)) *HeadlessRunner {
 		blockedControlTurns:    make(map[string]bool),
 		monitoredTurns:         make(map[string]bool),
 		bgTaskCounts:           make(map[string]int),
+		bgTasks:                make(map[string][]SubagentInfo),
 		warmWatchCancels:       make(map[string]context.CancelFunc),
 		idleTTL:                ResolveHeadlessIdleTTL(0),
 		db:                     db,

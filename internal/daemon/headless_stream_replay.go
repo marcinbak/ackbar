@@ -333,8 +333,24 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 		if hasNewerCompletedTurnOnDisk {
 			return transcript, nil
 		}
+		spoolText := strings.TrimSpace(snap.AssistantText)
+		diskTextLen := 0
+		diskCombined := ""
+		if matchedUserIdx >= 0 && asstIdx > matchedUserIdx {
+			var parts []string
+			for i := matchedUserIdx + 1; i < len(msgs); i++ {
+				if msgs[i].Role == "assistant" {
+					if c := strings.TrimSpace(msgs[i].Content); c != "" {
+						parts = append(parts, c)
+					}
+				}
+			}
+			diskCombined = strings.Join(parts, "\n\n")
+			diskTextLen = len(diskCombined)
+		}
 		diskHasChecklist := asstIdx > matchedUserIdx && (len(msgs[asstIdx].Checklist) > 0 || msgs[asstIdx].ChecklistCleared)
-		diskHasContent := asstIdx > matchedUserIdx && (strings.TrimSpace(msgs[asstIdx].Content) != "" || diskHasChecklist)
+		diskCoversText := spoolText == "" || (diskTextLen > 0 && (diskTextLen >= len(spoolText) || strings.Contains(diskCombined, spoolText)))
+		diskHasContent := asstIdx > matchedUserIdx && ((diskTextLen > 0 && diskCoversText) || (spoolText == "" && diskHasChecklist))
 		diskMatchesChecklist := !snap.HasChecklist ||
 			(asstIdx > matchedUserIdx && ((snap.ChecklistCleared && msgs[asstIdx].ChecklistCleared) || (!snap.ChecklistCleared && len(msgs[asstIdx].Checklist) > 0)))
 		if matchedUserIdx >= 0 && !hasUnhandledError && ((diskHasContent && diskMatchesChecklist) || !hasStreamedAssistant) {

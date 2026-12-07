@@ -212,6 +212,25 @@ func (h *HeadlessRunner) adoptLiveWorkers(runDir string, entries []os.DirEntry) 
 		resp, err := callWorkerSocket(wm.SocketPath, workerIPCReq{Op: "status"}, 250*time.Millisecond)
 		alive := err == nil && resp != nil && resp.OK
 		sess := h.resolveSession(wm.SessionID, wm.OrigSessionID, wm.NativeID)
+		if alive && resp.State != "shutting_down" && resp.State != "exited" && sess == nil && h.db != nil && wm.SessionID != "" && wm.Cwd != "" {
+			if _, statErr := os.Stat(wm.Cwd); statErr == nil {
+				reconstructed := &Session{
+					ID:             wm.SessionID,
+					NativeID:       wm.NativeID,
+					Agent:          wm.Agent,
+					Cwd:            wm.Cwd,
+					Model:          wm.Model,
+					Effort:         wm.Effort,
+					PermissionMode: wm.PermissionMode,
+					EngineType:     EngineHeadless,
+					State:          StateIdle,
+					LastEventAt:    time.Now(),
+				}
+				if h.db.SaveSession(reconstructed) == nil {
+					sess = reconstructed
+				}
+			}
+		}
 		fpMismatch := sess != nil && wm.ConfigFingerprint != ConfigFingerprintWithRegistry(h.pluginRegistry(), sess)
 		inActiveTurn := alive && (resp.State == "running_turn" || resp.State == "blocked_control")
 		if !alive || resp.State == "shutting_down" || resp.State == "exited" || isInactiveOrNonHeadless(sess) || (fpMismatch && !inActiveTurn) {
@@ -233,7 +252,7 @@ func (h *HeadlessRunner) adoptLiveWorkers(runDir string, entries []os.DirEntry) 
 		h.mu.Lock()
 		h.warmWorkers[sess.ID] = handle
 		h.mu.Unlock()
-		h.setBgTaskCount(sess.ID, sess.NativeID, resp.BgTaskCount)
+		h.setBgTasks(sess.ID, sess.NativeID, resp.BgTaskCount, resp.BgTasks)
 		adopted = append(adopted, handle)
 		if !inActiveTurn {
 			if !(sess.State == StateBlocked && sess.Blocked != nil && sess.Blocked.Kind == BlockRateLimit) {

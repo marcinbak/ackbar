@@ -269,23 +269,79 @@ func (h *HeadlessRunner) HasWarmWorker(sessionID string) bool {
 	return false
 }
 
+func (h *HeadlessRunner) GetBgTasks(sessionID string) []SubagentInfo {
+	if h == nil || sessionID == "" {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	clone := func(list []SubagentInfo) []SubagentInfo {
+		if len(list) == 0 {
+			return nil
+		}
+		out := make([]SubagentInfo, len(list))
+		copy(out, list)
+		return out
+	}
+	if list, ok := h.bgTasks[sessionID]; ok {
+		return clone(list)
+	}
+	if parts := strings.Split(sessionID, ":"); len(parts) == 3 && parts[2] != "" {
+		nativeID := parts[2]
+		if list, ok := h.bgTasks[nativeID]; ok {
+			return clone(list)
+		}
+		for k, list := range h.bgTasks {
+			if strings.HasSuffix(k, ":"+nativeID) {
+				return clone(list)
+			}
+		}
+	}
+	return nil
+}
+
 func (h *HeadlessRunner) setBgTaskCount(sessID, nativeID string, count int) {
+	h.setBgTasks(sessID, nativeID, count, nil)
+}
+
+func (h *HeadlessRunner) setBgTasks(sessID, nativeID string, count int, tasks []SubagentInfo) {
 	if h == nil || sessID == "" {
 		return
+	}
+	if count < len(tasks) {
+		count = len(tasks)
 	}
 	if count < 0 {
 		count = 0
 	}
 	h.mu.Lock()
 	prev, had := h.bgTaskCounts[sessID]
+	prevTasks := h.bgTasks[sessID]
+	tasksChanged := len(prevTasks) != len(tasks)
+	if !tasksChanged {
+		for i := range tasks {
+			if prevTasks[i].ID != tasks[i].ID || prevTasks[i].Name != tasks[i].Name || prevTasks[i].State != tasks[i].State {
+				tasksChanged = true
+				break
+			}
+		}
+	}
 	if count == 0 {
 		delete(h.bgTaskCounts, sessID)
+		delete(h.bgTasks, sessID)
 	} else {
 		h.bgTaskCounts[sessID] = count
+		if len(tasks) > 0 {
+			cp := make([]SubagentInfo, len(tasks))
+			copy(cp, tasks)
+			h.bgTasks[sessID] = cp
+		} else if len(prevTasks) == 0 || prev != count {
+			delete(h.bgTasks, sessID)
+		}
 	}
 	cb := h.onBgTaskCountChange
 	h.mu.Unlock()
-	if cb != nil && ((!had && count > 0) || (had && prev != count)) {
+	if cb != nil && ((!had && count > 0) || (had && prev != count) || tasksChanged) {
 		cb(sessID, nativeID, count)
 	}
 }

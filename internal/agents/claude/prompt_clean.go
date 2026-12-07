@@ -2,7 +2,9 @@ package claude
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -22,6 +24,7 @@ var (
 	taskSummaryRegex      = regexp.MustCompile(`(?s)<summary>([\s\S]*?)</summary>`)
 	taskStatusRegex       = regexp.MustCompile(`(?s)<status>([\s\S]*?)</status>`)
 	multiNewlinesRegex    = regexp.MustCompile(`\n{3,}`)
+	toolResultImageRe     = regexp.MustCompile(`(?i)(?:^|[\s"'(\[=:])(/[A-Za-z0-9._/@~+-]+\.(?:png|jpe?g|webp|gif|svg))(?:$|[\s"')\].,;:!?])`)
 )
 
 func CleanPrompt(raw string) string {
@@ -180,4 +183,216 @@ func extractUserMessageText(raw map[string]interface{}) string {
 		return s
 	}
 	return ""
+}
+
+const maxToolResultImagesPerEntry = 6
+
+func extractToolResultContentText(rawContent interface{}) string {
+	switch v := rawContent.(type) {
+	case string:
+		return v
+	case []interface{}:
+		var parts []string
+		for _, item := range v {
+			if m, ok := item.(map[string]interface{}); ok {
+				if t, _ := m["type"].(string); t == "text" {
+					if txt, _ := m["text"].(string); txt != "" {
+						parts = append(parts, txt)
+					}
+				}
+			} else if s, ok := item.(string); ok && s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+// extractToolResultUserFeedback recovers user answers to AskUserQuestion and
+// user-provided rejection/feedback messages stored in Claude Code tool_result
+// user entries so reloads preserve Q&A and split surrounding assistant bubbles.
+func extractToolResultUserFeedback(raw map[string]interface{}, toolNames map[string]string) string {
+	if raw == nil {
+		return ""
+	}
+	if isMeta, _ := raw["isMeta"].(bool); isMeta {
+		return ""
+	}
+
+	// 1. Prefer structured top-level toolUseResult.answers (AskUserQuestion).
+	if tur, ok := raw["toolUseResult"].(map[string]interface{}); ok {
+		if answers, ok := tur["answers"].(map[string]interface{}); ok && len(answers) > 0 {
+			keys := make([]string, 0, len(answers))
+			for k := range answers {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			var lines []string
+			for _, q := range keys {
+				a := strings.TrimSpace(fmt.Sprint(answers[q]))
+				if a == "" {
+					continue
+				}
+				qTrim := strings.TrimSpace(q)
+				if qTrim != "" {
+					lines = append(lines, fmt.Sprintf("**%s**\n%s", qTrim, a))
+				} else {
+					lines = append(lines, a)
+				}
+			}
+			if len(lines) > 0 {
+				return strings.Join(lines, "\n\n")
+			}
+		}
+	}
+
+	// 2. Fall back to tool_result blocks inside message.content.
+	msgObj, ok := raw["message"].(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	contentArr, ok := msgObj["content"].([]interface{})
+	if !ok {
+		return ""
+	}
+
+	var feedbackParts []string
+	for _, item := range contentArr {
+		cMap, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if cType, _ := cMap["type"].(string); cType != "tool_result" {
+			continue
+		}
+		toolUseID, _ := cMap["tool_use_id"].(string)
+		toolName := ""
+		if toolNames != nil && toolUseID != "" {
+			toolName = toolNames[toolUseID]
+		}
+		isError, _ := cMap["is_error"].(bool)
+		text := strings.TrimSpace(extractToolResultContentText(cMap["content"]))
+		if text == "" {
+			continue
+		}
+
+		if isQuestionToolName(toolName) || strings.HasPrefix(text, "User has answered your questions:") {
+			cleaned := strings.TrimPrefix(text, "User has answered your questions:")
+			if idx := strings.Index(cleaned, ". You can now continue"); idx >= 0 {
+				cleaned = cleaned[:idx]
+			}
+			cleaned = strings.TrimSpace(cleaned)
+			if cleaned != "" {
+				feedbackParts = append(feedbackParts, cleaned)
+			}
+			continue
+		}
+
+		if isError {
+			if reason := extractRejectionReason(text); reason != "" {
+				feedbackParts = append(feedbackParts, reason)
+			}
+		}
+	}
+	return strings.Join(feedbackParts, "\n\n")
+}
+
+func isQuestionToolName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return lower == "askuserquestion" || lower == "ask_question" || lower == "ask_user_question"
+}
+
+func extractRejectionReason(text string) string {
+	markers := []string{
+		"The user provided the following reason for the rejection:",
+		"User rejected tool use with message:",
+		"The user rejected this action with the following feedback:",
+		"rejected with feedback:",
+	}
+	for _, m := range markers {
+		if idx := strings.Index(text, m); idx >= 0 {
+			reason := strings.TrimSpace(text[idx+len(m):])
+			if reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+// extractToolResultImagePaths scans non-feedback tool_result outputs for local
+// image paths so image previews shown during live streaming survive reload
+// without persisting full tool_output payloads.
+func extractToolResultImagePaths(raw map[string]interface{}) []string {
+	if raw == nil {
+		return nil
+	}
+	msgObj, ok := raw["message"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	contentArr, ok := msgObj["content"].([]interface{})
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var paths []string
+	for _, item := range contentArr {
+		cMap, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if cType, _ := cMap["type"].(string); cType != "tool_result" {
+			continue
+		}
+		text := extractToolResultContentText(cMap["content"])
+		if text == "" {
+			continue
+		}
+		matches := toolResultImageRe.FindAllStringSubmatch(text, -1)
+		for _, m := range matches {
+			if len(m) < 2 {
+				continue
+			}
+			p := strings.TrimSpace(m[1])
+			if p == "" {
+				continue
+			}
+			if _, exists := seen[p]; exists {
+				continue
+			}
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+			if len(paths) >= maxToolResultImagesPerEntry {
+				return paths
+			}
+		}
+	}
+	return paths
+}
+
+func appendMissingImageRefs(content string, paths []string) string {
+	if len(paths) == 0 {
+		return content
+	}
+	var refs []string
+	for _, p := range paths {
+		if strings.Contains(content, p) {
+			continue
+		}
+		name := filepath.Base(p)
+		if name == "" || name == "." || name == "/" {
+			name = "image"
+		}
+		refs = append(refs, fmt.Sprintf("![%s](%s)", name, p))
+	}
+	if len(refs) == 0 {
+		return content
+	}
+	block := strings.Join(refs, "\n")
+	if strings.TrimSpace(content) == "" {
+		return block
+	}
+	return content + "\n\n" + block
 }

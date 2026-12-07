@@ -162,14 +162,58 @@ reconcile:
 	}
 	s.subagentsMu.Unlock()
 
-	// If disk discovery found running subagents, return them (disk is source of truth)
-	if len(diskSubs) > 0 {
-		return diskSubs
+	// Merge live background tasks tracked by the headless worker so background
+	// scripts/builds and backgrounded subagents appear in the subagents bar.
+	var bgSubs []SubagentInfo
+	if s.headless != nil {
+		bgSubs = s.headless.GetBgTasks(sessionID)
+		if bgCount := s.headless.GetBgTaskCount(sessionID); bgCount > len(bgSubs) {
+			for i := len(bgSubs); i < bgCount; i++ {
+				bgSubs = append(bgSubs, SubagentInfo{
+					ID:        fmt.Sprintf("bg-task-%d", i+1),
+					Name:      "Background task",
+					Role:      "background",
+					State:     "running",
+					StartedAt: time.Now().UTC(),
+				})
+			}
+		}
 	}
 
-	// If disk discovery found none, return very recent in-memory subagents (<2m)
+	mergeWithBg := func(base []SubagentInfo) []SubagentInfo {
+		if len(bgSubs) == 0 {
+			return base
+		}
+		if len(base) == 0 {
+			return bgSubs
+		}
+		seen := make(map[string]struct{}, len(base))
+		out := make([]SubagentInfo, 0, len(base)+len(bgSubs))
+		for _, sub := range base {
+			seen[sub.ID] = struct{}{}
+			out = append(out, sub)
+		}
+		for _, sub := range bgSubs {
+			if _, ok := seen[sub.ID]; !ok {
+				seen[sub.ID] = struct{}{}
+				out = append(out, sub)
+			}
+		}
+		return out
+	}
+
+	// If disk discovery found running subagents, return them merged with bg tasks
+	if len(diskSubs) > 0 {
+		return mergeWithBg(diskSubs)
+	}
+
+	// If disk discovery found none, return very recent in-memory subagents (<2m) merged with bg tasks
 	if len(freshRunningInMem) > 0 {
-		return freshRunningInMem
+		return mergeWithBg(freshRunningInMem)
+	}
+
+	if len(bgSubs) > 0 {
+		return bgSubs
 	}
 
 	// 3. Fallback to plugin or transcript extraction
@@ -450,6 +494,15 @@ func (s *Server) onBgTaskCountChanged(sessionID, nativeID string, bgCount int) {
 	if sess.RunningSubagents != target {
 		sess.RunningSubagents = target
 		s.broadcast(sess)
+	}
+	if s.headless != nil {
+		running := s.getRunningSubagents(sess.ID, sess.NativeID, sess.Agent, sess.Cwd)
+		ptrs := make([]*SubagentInfo, len(running))
+		for i := range running {
+			cp := running[i]
+			ptrs[i] = &cp
+		}
+		s.headless.EmitSubagentsUpdate(sess.ID, ptrs)
 	}
 }
 

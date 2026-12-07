@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +8,7 @@ import (
 	"time"
 
 	"ackbar/internal/agent"
+	"ackbar/internal/agents/claude"
 )
 
 const maxTranscriptCacheEntries = 128
@@ -34,174 +33,7 @@ type subagentDiskCacheEntry struct {
 
 // ParseClaudeCodeJSONL parses lines from an io.Reader into TranscriptMessages, coalescing onto base.
 func ParseClaudeCodeJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text string) (string, bool), base []TranscriptMessage) ([]TranscriptMessage, error) {
-	messages := make([]TranscriptMessage, len(base))
-	for i, m := range base {
-		messages[i] = m
-		if len(m.ToolCalls) > 0 {
-			tc := make([]string, len(m.ToolCalls))
-			copy(tc, m.ToolCalls)
-			messages[i].ToolCalls = tc
-		}
-		messages[i].Checklist = agent.CloneChecklist(m.Checklist)
-	}
-
-	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 1024*1024)
-	scanner.Buffer(buf, 10*1024*1024)
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if !strings.Contains(line, `"user"`) && !strings.Contains(line, `"assistant"`) {
-			continue
-		}
-
-		var raw map[string]interface{}
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			continue
-		}
-
-		msgType, _ := raw["type"].(string)
-		tsStr, _ := raw["timestamp"].(string)
-		ts, _ := time.Parse(time.RFC3339, tsStr)
-		if ts.IsZero() {
-			ts = time.Now()
-		}
-
-		if msgType == "user" {
-			var fullText string
-			if msgObj, ok := raw["message"].(map[string]interface{}); ok {
-				if contentStr, ok := msgObj["content"].(string); ok {
-					fullText = contentStr
-				} else if contentArr, ok := msgObj["content"].([]interface{}); ok {
-					var textParts []string
-					for _, cItem := range contentArr {
-						if cMap, ok := cItem.(map[string]interface{}); ok {
-							if cType, ok := cMap["type"].(string); ok && cType == "text" {
-								if txt, ok := cMap["text"].(string); ok && txt != "" {
-									textParts = append(textParts, txt)
-								}
-							}
-						} else if cStr, ok := cItem.(string); ok && cStr != "" {
-							textParts = append(textParts, cStr)
-						}
-					}
-					fullText = strings.Join(textParts, "\n")
-				}
-			} else if contentStr, ok := raw["content"].(string); ok {
-				fullText = contentStr
-			} else if textStr, ok := raw["text"].(string); ok {
-				fullText = textStr
-			}
-
-			if filterUser != nil {
-				if clean, keep := filterUser(raw, fullText); keep {
-					messages = append(messages, TranscriptMessage{
-						Role:      "user",
-						Content:   clean,
-						Timestamp: ts,
-					})
-				}
-			} else if strings.TrimSpace(fullText) != "" {
-				messages = append(messages, TranscriptMessage{
-					Role:      "user",
-					Content:   fullText,
-					Timestamp: ts,
-				})
-			}
-		} else if msgType == "assistant" {
-			if msgObj, ok := raw["message"].(map[string]interface{}); ok {
-				if contentStr, ok := msgObj["content"].(string); ok && contentStr != "" {
-					if len(messages) > 0 && messages[len(messages)-1].Role == "assistant" {
-						last := &messages[len(messages)-1]
-						if last.Content != "" {
-							if !strings.Contains(last.Content, contentStr) {
-								last.Content += "\n\n" + contentStr
-							}
-						} else {
-							last.Content = contentStr
-						}
-						last.Timestamp = ts
-					} else {
-						messages = append(messages, TranscriptMessage{
-							Role:      "assistant",
-							Content:   contentStr,
-							Timestamp: ts,
-						})
-					}
-				} else if contentArr, ok := msgObj["content"].([]interface{}); ok {
-					var textParts []string
-					var tools []string
-					for _, cItem := range contentArr {
-						if cMap, ok := cItem.(map[string]interface{}); ok {
-							if cType, ok := cMap["type"].(string); ok {
-								if cType == "text" {
-									if txt, ok := cMap["text"].(string); ok && txt != "" {
-										textParts = append(textParts, txt)
-									}
-								} else if cType == "tool_use" {
-									tName, _ := cMap["name"].(string)
-									if tName != "" {
-										detail := ""
-										if inputMap, ok := cMap["input"].(map[string]interface{}); ok {
-											if cmd, ok := inputMap["command"].(string); ok && cmd != "" {
-												detail = strings.TrimSpace(cmd)
-											} else if desc, ok := inputMap["description"].(string); ok && desc != "" {
-												detail = strings.TrimSpace(desc)
-											} else if fp, ok := inputMap["file_path"].(string); ok && fp != "" {
-												detail = strings.TrimSpace(fp)
-											} else if p, ok := inputMap["path"].(string); ok && p != "" {
-												detail = strings.TrimSpace(p)
-											} else if pat, ok := inputMap["pattern"].(string); ok && pat != "" {
-												detail = strings.TrimSpace(pat)
-											} else if q, ok := inputMap["query"].(string); ok && q != "" {
-												detail = strings.TrimSpace(q)
-											}
-										}
-										if detail != "" {
-											tools = append(tools, fmt.Sprintf("%s: %s", tName, detail))
-										} else {
-											tools = append(tools, tName)
-										}
-									}
-								}
-							}
-						}
-					}
-					fullText := strings.Join(textParts, "\n\n")
-					if fullText != "" || len(tools) > 0 {
-						if len(messages) > 0 && messages[len(messages)-1].Role == "assistant" {
-							last := &messages[len(messages)-1]
-							if fullText != "" {
-								if last.Content != "" {
-									if !strings.Contains(last.Content, fullText) {
-										last.Content += "\n\n" + fullText
-									}
-								} else {
-									last.Content = fullText
-								}
-							}
-							if len(tools) > 0 {
-								last.ToolCalls = append(last.ToolCalls, tools...)
-							}
-							last.Timestamp = ts
-						} else {
-							messages = append(messages, TranscriptMessage{
-								Role:      "assistant",
-								Content:   fullText,
-								ToolCalls: tools,
-								Timestamp: ts,
-							})
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return messages, nil
+	return claude.ParseJSONL(r, filterUser, base)
 }
 
 func resolveTranscriptFileStat(home, agent, nativeID, cwd string) (string, int64, int64, error) {
