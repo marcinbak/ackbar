@@ -30,6 +30,7 @@ import {
 } from './terminal.js';
 import { fetchSessions } from './api.js';
 import { renderMermaidDiagrams, isMermaidSource } from './mermaid.js';
+import { openMediaLightboxFromElement } from './media-lightbox.js';
 import { renderAuthCard, mountMCPStatus } from './chat-auth.js';
 import { interceptChatInput, updateShellModeHint } from './chat-commands.js';
 import {
@@ -4134,6 +4135,13 @@ const APP_ICONS = {
     <rect x="2.5" y="3" width="19" height="18" rx="3" fill="#6366f1"/>
     <path d="M6 15V9l3 3.2L12 9v6" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M15 12l2.5 3 2.5-3M17.5 9v6" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`,
+
+  lightbox: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" class="menu-app-svg">
+    <rect x="2.5" y="3" width="19" height="18" rx="3" fill="#0ea5e9"/>
+    <path d="M8 7H6v2M16 7h2v2M8 17H6v-2M16 17h2v-2" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="9.5" cy="10.5" r="1.4" fill="#fde047"/>
+    <path d="M7.5 15.5l2.8-2.8 2 2 1.8-1.8 2.4 2.6h-9z" fill="#ffffff"/>
   </svg>`
 };
 
@@ -4212,30 +4220,71 @@ function createChatMediaPreviewCard(filePath, session, caption = '') {
   const captionHtml = hasCaption ? `<div class="chat-file-preview-caption">${escapeHtml(cleanCaption)}</div>` : '';
   const icon = isVideo ? '🎬' : '🎵';
 
+  const mimeType = isVideo ? (ext === 'webm' ? 'video/webm' : 'video/mp4') : (ext === 'wav' ? 'audio/wav' : 'audio/mpeg');
+  const lightboxBtnHtml = isVideo ? `
+      <button class="chat-file-btn" data-action="lightbox" title="View in Lightbox" style="display:inline-flex;align-items:center;gap:4px;">
+        ${APP_ICONS.lightbox} <span>Lightbox</span>
+      </button>
+  ` : '';
+
   const card = document.createElement('div');
   card.className = 'chat-file-preview-card';
+  if (isVideo) {
+    card.dataset.lightboxMedia = 'true';
+    card.dataset.lightboxKind = 'video';
+    card.dataset.lightboxUrl = contentUrl;
+    card.dataset.lightboxPath = baseFilePath;
+    card.dataset.lightboxFilename = filename;
+    card.dataset.lightboxCaption = cleanCaption;
+    card.dataset.lightboxMime = mimeType;
+    card._lightboxSession = session || null;
+  }
   card.innerHTML = `
     <div class="chat-file-preview-header">
       <span>${icon} ${escapeHtml(filename)}</span>
-      <button class="chat-file-btn" data-action="preview" title="Open in System App" style="display:inline-flex;align-items:center;gap:4px;">
-        ${APP_ICONS.app} <span>Open in App</span>
-      </button>
+      <span class="chat-file-preview-header-actions">
+        ${lightboxBtnHtml}
+        <button class="chat-file-btn" data-action="preview" title="Open in System App" style="display:inline-flex;align-items:center;gap:4px;">
+          ${APP_ICONS.app} <span>Open in App</span>
+        </button>
+      </span>
     </div>
     ${captionHtml}
     <div class="chat-file-preview-body">
       ${isVideo ? `
         <video controls preload="metadata" style="max-width:100%;border-radius:6px;max-height:400px;background:#000;">
-          <source src="${escapeHtml(contentUrl)}" type="${ext === 'webm' ? 'video/webm' : 'video/mp4'}">
+          <source src="${escapeHtml(contentUrl)}" type="${mimeType}">
           Your browser does not support the video tag.
         </video>
       ` : `
         <audio controls preload="metadata" style="width:100%;">
-          <source src="${escapeHtml(contentUrl)}" type="${ext === 'wav' ? 'audio/wav' : 'audio/mpeg'}">
+          <source src="${escapeHtml(contentUrl)}" type="${mimeType}">
           Your browser does not support the audio element.
         </audio>
       `}
     </div>
   `;
+
+  const lightboxBtn = card.querySelector('button[data-action="lightbox"]');
+  if (lightboxBtn && isVideo) {
+    lightboxBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const inlineVideo = card.querySelector('video');
+      if (inlineVideo && typeof inlineVideo.pause === 'function') {
+        try { inlineVideo.pause(); } catch (_) {}
+      }
+      openMediaLightboxFromElement(card, {
+        kind: 'video',
+        url: contentUrl,
+        filePath: baseFilePath,
+        filename,
+        caption: cleanCaption,
+        mimeType,
+        session
+      }, openChatFileInApp);
+    });
+  }
 
   const previewBtn = card.querySelector('button[data-action="preview"]');
   if (previewBtn) {
@@ -4262,6 +4311,13 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
 
   const card = document.createElement('div');
   card.className = 'chat-file-preview-card';
+  card.dataset.lightboxMedia = 'true';
+  card.dataset.lightboxKind = 'image';
+  card.dataset.lightboxUrl = contentUrl;
+  card.dataset.lightboxPath = cleanPath;
+  card.dataset.lightboxFilename = filename;
+  card.dataset.lightboxCaption = cleanCaption;
+  card._lightboxSession = session || null;
   card.innerHTML = `
     <div class="chat-file-preview-header">
       <span>🖼️ ${escapeHtml(filename)}</span>
@@ -4271,14 +4327,24 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
     </div>
     ${captionHtml}
     <div class="chat-file-preview-body">
-      <img src="${escapeHtml(contentUrl)}" alt="${escapeHtml(altText)}" loading="lazy" title="Click to open full size" />
+      <img src="${escapeHtml(contentUrl)}" alt="${escapeHtml(altText)}" loading="lazy" title="Click to view in lightbox" />
     </div>
   `;
 
   const img = card.querySelector('img');
   if (img) {
-    img.addEventListener('click', () => {
-      window.open(contentUrl, '_blank');
+    img.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMediaLightboxFromElement(card, {
+        kind: 'image',
+        url: contentUrl,
+        filePath: cleanPath,
+        filename,
+        caption: cleanCaption,
+        mimeType: '',
+        session
+      }, openChatFileInApp);
     });
   }
 

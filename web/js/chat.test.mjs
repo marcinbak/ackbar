@@ -5117,6 +5117,46 @@ test('renderInteractiveBlockCard renders Dismiss button and handles non-control 
   }
 });
 
+test('image/video preview cards and file context menu wire into media lightbox', async () => {
+  const { showChatFileContextMenu, hideChatFileContextMenu } = await import('./context-menu.js');
+  const { getMediaLightboxState, closeMediaLightbox } = await import('./media-lightbox.js');
+
+  const session = { id: 'sess-lb', cwd: '/workspace', host: 'local' };
+  const imgCard = chat.createChatImagePreviewCard('/tmp/screen1.png', session, 'First screenshot');
+  assert.equal(imgCard.dataset.lightboxMedia, 'true');
+  assert.equal(imgCard.dataset.lightboxKind, 'image');
+  assert.equal(imgCard.dataset.lightboxFilename, 'screen1.png');
+
+  const vidCard = chat.createChatMediaPreviewCard('/tmp/verify.mp4', session, 'Run recording');
+  assert.equal(vidCard.dataset.lightboxMedia, 'true');
+  assert.equal(vidCard.dataset.lightboxKind, 'video');
+  assert.ok(vidCard.innerHTML.includes('data-action="lightbox"'), 'Video card should render a Lightbox button');
+
+  const audioCard = chat.createChatMediaPreviewCard('/tmp/clip.mp3', session);
+  assert.equal(audioCard.dataset.lightboxMedia, undefined, 'Audio card should not be tagged for lightbox');
+
+  const pill = new MockElement('span');
+  pill.getBoundingClientRect = () => ({ left: 10, bottom: 20, top: 10, right: 100 });
+
+  showChatFileContextMenu(pill, '/tmp/screen1.png', session, 10, 20);
+  const menuEl = document.body.querySelector('#chatFileContextMenu');
+  assert.ok(menuEl, 'Expected file context menu');
+  assert.ok(menuEl.innerHTML.includes('data-action="lightbox"'), 'Image pill menu must include View in Lightbox');
+  assert.ok(menuEl.innerHTML.includes('data-action="browser"'), 'Image pill menu must keep Open in Browser');
+
+  showChatFileContextMenu(pill, '/tmp/verify.mp4', session, 10, 20);
+  assert.ok(menuEl.innerHTML.includes('data-action="lightbox"'), 'Video pill menu must include View in Lightbox');
+  assert.ok(menuEl.innerHTML.includes('data-action="browser"'), 'Video pill menu must keep Open in Browser');
+
+  showChatFileContextMenu(pill, '/tmp/main.go', session, 10, 20);
+  assert.ok(!menuEl.innerHTML.includes('data-action="lightbox"'), 'Non-media pill menu must not include View in Lightbox');
+  assert.ok(menuEl.innerHTML.includes('data-action="browser"'), 'Non-media pill menu must keep Open in Browser');
+
+  hideChatFileContextMenu();
+  closeMediaLightbox();
+  assert.equal(getMediaLightboxState().isOpen, false);
+});
+
 
 
 
