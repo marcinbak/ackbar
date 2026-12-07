@@ -36,10 +36,12 @@ import { showUploadToast } from './terminal.js';
 import {
   openChatFileInApp,
   CHAT_IMAGE_EXTS,
+  CHAT_VIDEO_EXTS,
   getChatFileContentUrl,
   APP_ICONS,
   parseLineRange
 } from './chat.js';
+import { openMediaLightboxFromElement } from './media-lightbox.js';
 
 
 let activeFileMenuPill = null;
@@ -79,6 +81,8 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
   const ext = baseFilePath.split('.').pop().toLowerCase();
   const isMarkdown = (ext === 'md' || ext === 'markdown');
   const isImg = CHAT_IMAGE_EXTS.has(ext);
+  const isVideo = CHAT_VIDEO_EXTS.has(ext);
+  const isLightboxMedia = isImg || isVideo;
   const isHtml = (ext === 'html' || ext === 'htm');
   const isPdf = (ext === 'pdf');
   const filename = baseFilePath.split('/').pop();
@@ -86,6 +90,7 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
 
   let icon = '📄';
   if (isImg) icon = '🖼️';
+  else if (isVideo) icon = '🎬';
   else if (isHtml) icon = '🌐';
   else if (isPdf) icon = '📑';
   else if (['js', 'jsx', 'ts', 'tsx', 'go', 'py', 'rs', 'c', 'cpp', 'swift'].includes(ext)) icon = '💻';
@@ -102,12 +107,23 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
     </div>
   ` : '';
 
+  const lightboxMenuItemHtml = isLightboxMedia ? `
+    <div class="context-menu-item" data-action="lightbox">
+      <span class="menu-app-icon">${APP_ICONS.lightbox || '🖼️'}</span>
+      <div class="menu-item-text">
+        <span class="menu-item-title">View in Lightbox</span>
+        <span class="menu-item-sub">Built-in Media Gallery</span>
+      </div>
+    </div>
+  ` : '';
+
   menu.innerHTML = `
     <div class="chat-file-menu-header">
       <span class="chat-file-menu-icon">${icon}</span>
       <span class="chat-file-menu-name" title="${escapeHtml(cleanPath)}">${escapeHtml(filename)}</span>
     </div>
     ${mdMenuItemHtml}
+    ${lightboxMenuItemHtml}
     <div class="context-menu-item" data-action="browser">
       <span class="menu-app-icon">${APP_ICONS.browser}</span>
       <div class="menu-item-text">
@@ -155,6 +171,16 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
 
       if (action === 'md-viewer') {
         openDocViewerTab(baseFilePath, filename, (session && session.host) || 'local', session);
+      } else if (action === 'lightbox') {
+        openMediaLightboxFromElement(pill, {
+          kind: isVideo ? 'video' : 'image',
+          url: contentUrl,
+          filePath: baseFilePath,
+          filename,
+          caption: '',
+          mimeType: isVideo ? (ext === 'webm' ? 'video/webm' : 'video/mp4') : '',
+          session
+        }, openChatFileInApp);
       } else if (action === 'browser') {
         window.open(contentUrl, '_blank');
       } else if (action === 'preview') {
