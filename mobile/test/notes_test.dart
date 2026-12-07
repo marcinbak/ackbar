@@ -344,7 +344,8 @@ void main() {
     expect(popped?.savedNote?.workspaceId, 'ws_work');
   });
 
-  test('NotesNotifier clears activeWorkspaceId when 0 workspaces exist despite stale stored ID',
+  test(
+      'NotesNotifier clears activeWorkspaceId when 0 workspaces exist despite stale stored ID',
       () {
     final container = ProviderContainer(
       overrides: [

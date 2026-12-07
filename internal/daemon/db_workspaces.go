@@ -1145,6 +1145,7 @@ func (d *DB) exportHierarchyForSync(since time.Time) ([]Workspace, []Project, []
 func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subprojects []Subproject) {
 	// Reconcile in FK order (workspaces -> projects -> subprojects), applying tombstones before active rows
 	// within each tier so peer delete+recreate of the same LOWER(name) does not hit the partial unique index.
+	var deletedWorkspaces []Workspace
 	applyWorkspace := func(incoming Workspace) {
 		if err := validateHierarchyID(incoming.ID); err != nil {
 			return
@@ -1175,12 +1176,7 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 		}
 		if incoming.DeletedAt != nil {
 			_, _ = d.db.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
-			fallbackWS := d.ResolveDefaultNoteWorkspaceID()
-			noteUpdAt := incoming.UpdatedAt
-			if now := time.Now().UTC(); now.After(noteUpdAt) {
-				noteUpdAt = now
-			}
-			_, _ = d.db.Exec(`UPDATE notes SET workspace_id = ?, updated_at = ? WHERE workspace_id = ?;`, fallbackWS, noteUpdAt, incoming.ID)
+			deletedWorkspaces = append(deletedWorkspaces, incoming)
 		}
 	}
 	for _, incoming := range workspaces {
@@ -1191,6 +1187,15 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 	for _, incoming := range workspaces {
 		if incoming.DeletedAt == nil {
 			applyWorkspace(incoming)
+		}
+	}
+	if len(deletedWorkspaces) > 0 {
+		fallbackWS := d.ResolveDefaultNoteWorkspaceID()
+		for _, deleted := range deletedWorkspaces {
+			_, _ = d.db.Exec(
+				`UPDATE notes SET workspace_id = ?, updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END WHERE workspace_id = ?;`,
+				fallbackWS, deleted.UpdatedAt, deleted.UpdatedAt, deleted.ID,
+			)
 		}
 	}
 
