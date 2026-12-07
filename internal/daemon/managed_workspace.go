@@ -210,11 +210,25 @@ func ensureManagedDir(ctx context.Context, targetDir, gitURL string) error {
 }
 
 func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) error {
-	if info, err := os.Stat(cleanTarget); err == nil {
-		if info.IsDir() {
+	preExisted := false
+	if info, err := os.Lstat(cleanTarget); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("managed path %q cannot be a symlink", cleanTarget)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("managed path %q exists and is not a directory", cleanTarget)
+		}
+		if gitURL == "" {
 			return nil
 		}
-		return fmt.Errorf("managed path %q exists and is not a directory", cleanTarget)
+		entries, err := os.ReadDir(cleanTarget)
+		if err != nil {
+			return fmt.Errorf("read managed path %q: %w", cleanTarget, err)
+		}
+		if len(entries) > 0 {
+			return nil
+		}
+		preExisted = true
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("stat managed path %q: %w", cleanTarget, err)
 	}
@@ -223,20 +237,26 @@ func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) err
 		if err := validateGitCloneURL(gitURL); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(cleanTarget), 0755); err != nil {
+		parentDir := filepath.Dir(cleanTarget)
+		if err := os.MkdirAll(parentDir, 0755); err != nil {
 			return fmt.Errorf("create managed workspace parent directory: %w", err)
 		}
+		tmpParent, err := os.MkdirTemp(parentDir, ".ackbar-clone-*")
+		if err != nil {
+			return fmt.Errorf("create temp clone directory: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(tmpParent) }()
+
+		clonedDir := filepath.Join(tmpParent, "repo")
 		cloneCtx, cancel := context.WithTimeout(ctx, managedCloneTimeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(cloneCtx, "git", "clone", "--", gitURL, cleanTarget)
+		cmd := exec.CommandContext(cloneCtx, "git", "clone", "--", gitURL, clonedDir)
 		cmd.Env = nonInteractiveGitEnv()
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			// Safe to remove because Stat confirmed cleanTarget did not exist before clone started.
-			_ = os.RemoveAll(cleanTarget)
 			errMsg := strings.TrimSpace(stderr.String())
 			if errMsg == "" {
 				errMsg = strings.TrimSpace(stdout.String())
@@ -246,6 +266,19 @@ func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) err
 				return fmt.Errorf("git clone %s failed: %w: %s", safeURL, err, sanitizeGitErrorOutput(errMsg, gitURL))
 			}
 			return fmt.Errorf("git clone %s failed: %w", safeURL, err)
+		}
+
+		if preExisted {
+			// os.Remove fails atomically if concurrent writes populated cleanTarget after ReadDir.
+			if err := os.Remove(cleanTarget); err != nil {
+				return fmt.Errorf("replace empty managed directory %q: %w", cleanTarget, err)
+			}
+		}
+		if err := os.Rename(clonedDir, cleanTarget); err != nil {
+			if preExisted {
+				_ = os.MkdirAll(cleanTarget, 0755)
+			}
+			return fmt.Errorf("move cloned repository to %q: %w", cleanTarget, err)
 		}
 		return nil
 	}
