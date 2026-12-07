@@ -1394,21 +1394,59 @@ func stripHTTPGitCredentials(raw string) string {
 	return raw
 }
 
-func (d *DB) resolveDirOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir string) string {
-	dir := strings.TrimSpace(projectDir)
+func expandExistingDir(raw, homeDir string) string {
+	dir := strings.TrimSpace(raw)
 	if dir == "" {
-		dir = d.lookupNodeHostProjectDir(projectID, subprojectID, nodePath, localHost)
+		return ""
 	}
 	if strings.HasPrefix(dir, "~/") && homeDir != "" {
 		dir = filepath.Join(homeDir, dir[2:])
 	}
-	if dir == "" {
-		return ""
-	}
+	dir = filepath.Clean(dir)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return ""
 	}
 	return dir
+}
+
+func (d *DB) candidateDirsOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir string) []string {
+	var rawCandidates []string
+	if projectDir != "" {
+		rawCandidates = append(rawCandidates, projectDir)
+	}
+	if nhpDir := d.lookupNodeHostProjectDir(projectID, subprojectID, nodePath, localHost); nhpDir != "" {
+		rawCandidates = append(rawCandidates, nhpDir)
+	}
+	rawCandidates = append(rawCandidates, d.lookupLocalSessionDirs(projectID, subprojectID, nodePath, localHost)...)
+
+	seen := make(map[string]struct{}, len(rawCandidates))
+	var dirs []string
+	for _, raw := range rawCandidates {
+		dir := expandExistingDir(raw, homeDir)
+		if dir == "" {
+			continue
+		}
+		if _, dup := seen[dir]; dup {
+			continue
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
+func (d *DB) resolveDirOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir string) string {
+	dirs := d.candidateDirsOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir)
+	if len(dirs) == 0 {
+		return ""
+	}
+	// Prefer a candidate inside a git repo so an empty managed dir never shadows a real checkout.
+	for _, dir := range dirs {
+		if _, topLevel, _ := probeGitRepoOrigin(dir); topLevel != "" {
+			return dir
+		}
+	}
+	return dirs[0]
 }
 
 func (d *DB) resolveBackfillGitURL(projectID, subprojectID, nodePath, projectDir, localHost, homeDir string) string {
@@ -1418,17 +1456,61 @@ func (d *DB) resolveBackfillGitURL(projectID, subprojectID, nodePath, projectDir
 			return sanitized
 		}
 	}
-	dir := d.resolveDirOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir)
-	if dir == "" {
-		return ""
-	}
-	if cand := probeGitOriginURL(dir); cand != "" {
-		sanitized := stripHTTPGitCredentials(cand)
-		if validateGitCloneURL(sanitized) == nil && validateHierarchyMeta("", sanitized) == nil {
-			return sanitized
+	for _, dir := range d.candidateDirsOnDisk(projectDir, projectID, subprojectID, nodePath, localHost, homeDir) {
+		if cand := probeGitOriginURL(dir); cand != "" {
+			sanitized := stripHTTPGitCredentials(cand)
+			if validateGitCloneURL(sanitized) == nil && validateHierarchyMeta("", sanitized) == nil {
+				return sanitized
+			}
 		}
 	}
 	return ""
+}
+
+func (d *DB) lookupLocalSessionDirs(projectID, subprojectID, nodePath, localHost string) []string {
+	if strings.TrimSpace(localHost) == "" {
+		return nil
+	}
+	var rows *sql.Rows
+	var err error
+	if subprojectID != "" {
+		rows, err = d.db.Query(`
+			SELECT TRIM(cwd) FROM sessions
+			WHERE COALESCE(TRIM(cwd), '') != ''
+			  AND (LOWER(TRIM(host)) = LOWER(?) OR COALESCE(TRIM(host), '') = '' OR LOWER(TRIM(host)) = 'local')
+			  AND (subproject_id = ? OR (COALESCE(subproject_id, '') = '' AND ? != '' AND LOWER(node_path) = LOWER(?)))
+			GROUP BY TRIM(cwd)
+			ORDER BY MAX(CASE WHEN COALESCE(last_event_at, '') >= COALESCE(started_at, '') THEN COALESCE(last_event_at, '') ELSE COALESCE(started_at, '') END) DESC
+			LIMIT 10;
+		`, localHost, subprojectID, nodePath, nodePath)
+	} else if projectID != "" || nodePath != "" {
+		rows, err = d.db.Query(`
+			SELECT TRIM(cwd) FROM sessions
+			WHERE COALESCE(TRIM(cwd), '') != ''
+			  AND (LOWER(TRIM(host)) = LOWER(?) OR COALESCE(TRIM(host), '') = '' OR LOWER(TRIM(host)) = 'local')
+			  AND ((? != '' AND project_id = ? AND COALESCE(subproject_id, '') = '') OR (COALESCE(project_id, '') = '' AND COALESCE(subproject_id, '') = '' AND ? != '' AND LOWER(node_path) = LOWER(?)))
+			GROUP BY TRIM(cwd)
+			ORDER BY MAX(CASE WHEN COALESCE(last_event_at, '') >= COALESCE(started_at, '') THEN COALESCE(last_event_at, '') ELSE COALESCE(started_at, '') END) DESC
+			LIMIT 10;
+		`, localHost, projectID, projectID, nodePath, nodePath)
+	} else {
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var dirs []string
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) == nil {
+			if trimmed := strings.TrimSpace(raw); trimmed != "" {
+				dirs = append(dirs, trimmed)
+			}
+		}
+	}
+	return dirs
 }
 
 func (d *DB) lookupNodeHostGitRemote(projectID, subprojectID, nodePath, localHost string) string {
