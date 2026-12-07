@@ -287,6 +287,11 @@ func applyPluginStreamEvents(
 			if hooks.emit != nil {
 				hooks.emit(ev)
 			}
+		case "checklist_update":
+			applyStreamEventChecklist(hooks, tracker, &ev)
+			if hooks.emit != nil {
+				hooks.emit(ev)
+			}
 		case "text_delta":
 			if hooks.onTurnContent != nil {
 				hooks.onTurnContent()

@@ -15,6 +15,7 @@ import {
   resetPromptInputUndoHistory
 } from './chat.js';
 import { mountMCPStatus } from './chat-auth.js';
+import { syncSessionProgressPanel } from './chat-checklist.js';
 import {
   appendEphemeralCard,
   renderBashCard,
@@ -90,6 +91,10 @@ export async function rotateSessionTabInPlace(tabObj, oldId, newSess, noticeText
   }
 
   tabObj.ephemeralCards = [];
+  tabObj.lastCompletedTurn = null;
+  tabObj.activeTurnChecklist = null;
+  tabObj.activeTurnChecklistCleared = false;
+  syncSessionProgressPanel(tabObj, []);
   if (tabObj.chatMessagesEl) {
     tabObj.chatMessagesEl.innerHTML = '';
   }
