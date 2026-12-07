@@ -154,7 +154,7 @@ When a cross-platform feature should be validated on iOS (`@macmini`) before sta
 * `legion` automatically unlocks `ngl-android` and seeds its Tmux session with the task spec, design artifacts, and the synced `ios-learnings` (`content_md`).
 
 ### 6.4 Resolving "Premature Idle vs. Done" via `dev-workflow` Node Mapping
-Because finished task sessions **auto-close their Tmux window at `N15`** and move to **`✅ Done`**, a finished task session never sits in `StateIdle`. Whenever an open task session enters `StateIdle` (`Stop` hook), `ackbard` classifies it by its active `dev-workflow` node:
+Because finished task sessions **auto-close their Tmux window at `N15`** and move to **`✅ Done`**, a finished task session never sits in `StateIdle`. Whenever an open task session enters `StateIdle` (`Stop` hook) with no active background tasks or subagents (`running_subagents == 0`), `ackbard` classifies it by its active `dev-workflow` node:
 * **`N1` (Grill-Me):** **`🟠 BLOCKED: Clarifying Question`** — surfaced in Attention Queue and Voice Companion.
 * **`N2` (Change Brief / Plan):** **`🟣 REVIEW: Plan Approval`** — links the hosted Plan artifact with `[✅ Approve Plan]`.
 * **`N3`–`N10` (Mid-Implementation / Tests / Review without `report_blocker`):** **`⚠️ STALLED MID-WORKFLOW`** — badged `⚠️ Stalled` with 1-tap `[▶ Nudge]`.
