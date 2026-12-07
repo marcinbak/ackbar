@@ -1030,6 +1030,38 @@ func TestEnsureManagedDir_ExistingEmptyClones_NonEmptySkips(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(nonEmptyTarget, ".git")); !os.IsNotExist(err) {
 		t.Fatalf("expected no .git created in skipped non-empty dir, stat err=%v", err)
 	}
+
+	// 3. Clone failure into an existing empty directory preserves cleanTarget and leaves no temp dirs
+	failEmptyTarget := filepath.Join(base, "existing-empty-fail")
+	if err := os.MkdirAll(failEmptyTarget, 0755); err != nil {
+		t.Fatalf("mkdir failEmptyTarget: %v", err)
+	}
+	if err := ensureManagedDir(ctx, failEmptyTarget, filepath.Join(base, "missing-bare.git")); err == nil {
+		t.Fatalf("expected clone failure for missing repo")
+	}
+	if info, err := os.Lstat(failEmptyTarget); err != nil || !info.IsDir() {
+		t.Fatalf("expected existing empty target %q preserved on clone failure, info=%v err=%v", failEmptyTarget, info, err)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(base, ".ackbar-clone-*"))
+	if err != nil {
+		t.Fatalf("glob temp dirs: %v", err)
+	}
+	if len(leftovers) > 0 {
+		t.Fatalf("expected no leftover .ackbar-clone-* temp dirs, found %v", leftovers)
+	}
+
+	// 4. Symlink at target path is rejected
+	symlinkReal := filepath.Join(base, "symlink-real")
+	if err := os.MkdirAll(symlinkReal, 0755); err != nil {
+		t.Fatalf("mkdir symlinkReal: %v", err)
+	}
+	symlinkTarget := filepath.Join(base, "symlink-target")
+	if err := os.Symlink(symlinkReal, symlinkTarget); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := ensureManagedDir(ctx, symlinkTarget, bareRepo); err == nil {
+		t.Fatalf("expected symlink target to be rejected")
+	}
 }
 
 func TestBackfillHierarchyGitURLs_SessionCwdFallbackSkipsEmptyManagedDir(t *testing.T) {
