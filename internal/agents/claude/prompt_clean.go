@@ -24,7 +24,7 @@ var (
 	taskSummaryRegex      = regexp.MustCompile(`(?s)<summary>([\s\S]*?)</summary>`)
 	taskStatusRegex       = regexp.MustCompile(`(?s)<status>([\s\S]*?)</status>`)
 	multiNewlinesRegex    = regexp.MustCompile(`\n{3,}`)
-	toolResultImageRe     = regexp.MustCompile(`(?i)(?:^|[\s"'(\[=:])(/[A-Za-z0-9._/@~+-]+\.(?:png|jpe?g|webp|gif|svg))(?:$|[\s"')\].,;:!?])`)
+	toolResultImageRe     = regexp.MustCompile(`(?i)(?:^|[\s"'(\[=])(/[A-Za-z0-9._/@~+-]+\.(?:png|jpe?g|webp|gif|svg))`)
 )
 
 func CleanPrompt(raw string) string {
@@ -277,7 +277,7 @@ func extractToolResultUserFeedback(raw map[string]interface{}, toolNames map[str
 			continue
 		}
 
-		if isQuestionToolName(toolName) || strings.HasPrefix(text, "User has answered your questions:") {
+		if isQuestionToolName(toolName) || (toolName == "" && strings.HasPrefix(text, "User has answered your questions:")) {
 			cleaned := strings.TrimPrefix(text, "User has answered your questions:")
 			if idx := strings.Index(cleaned, ". You can now continue"); idx >= 0 {
 				cleaned = cleaned[:idx]
@@ -350,13 +350,25 @@ func extractToolResultImagePaths(raw map[string]interface{}) []string {
 		if text == "" {
 			continue
 		}
-		matches := toolResultImageRe.FindAllStringSubmatch(text, -1)
-		for _, m := range matches {
-			if len(m) < 2 {
-				continue
+		offset := 0
+		for offset < len(text) {
+			loc := toolResultImageRe.FindStringSubmatchIndex(text[offset:])
+			if len(loc) < 4 {
+				break
 			}
-			p := strings.TrimSpace(m[1])
-			if p == "" {
+			start := offset + loc[2]
+			end := offset + loc[3]
+			offset = end
+			// Verify trailing boundary without consuming it so adjacent paths still match.
+			if end < len(text) {
+				nextCh := text[end]
+				if !strings.ContainsRune(" \t\r\n\"')].,;:!?", rune(nextCh)) {
+					continue
+				}
+			}
+			p := strings.TrimSpace(text[start:end])
+			// Reject protocol-relative URLs (//...) and path traversal segments (..).
+			if p == "" || strings.HasPrefix(p, "//") || strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
 				continue
 			}
 			if _, exists := seen[p]; exists {

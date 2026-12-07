@@ -112,10 +112,11 @@ func (c *workerBgController) resetOnChildChangeLocked() {
 
 func truncateBgField(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
 }
 
 func buildBgTaskSubagentInfo(tid string, m map[string]interface{}, existing *SubagentInfo) SubagentInfo {

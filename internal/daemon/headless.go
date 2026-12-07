@@ -747,6 +747,10 @@ func (h *HeadlessRunner) MigrateSession(oldID, newID string) {
 		delete(h.bgTaskCounts, oldID)
 		h.bgTaskCounts[newID] = cnt
 	}
+	if tasks, exists := h.bgTasks[oldID]; exists {
+		delete(h.bgTasks, oldID)
+		h.bgTasks[newID] = tasks
+	}
 }
 
 func (h *HeadlessRunner) SetRuntimeModel(sessionID, agent, model string) {

@@ -183,7 +183,7 @@ func (s *Server) pruneForeignSessions() {
 		// working directory exists locally, migrate its host (handles mDNS/DHCP
 		// hostname drift) instead of deleting the local session.
 		if s.resolveHost(sess.Host) == nil && sess.EngineType == EngineHeadless && sess.Cwd != "" {
-			if _, statErr := os.Stat(sess.Cwd); statErr == nil {
+			if info, statErr := os.Stat(sess.Cwd); statErr == nil && info.IsDir() {
 				sess.Host = localHost
 				_ = s.db.SaveSession(sess)
 				continue

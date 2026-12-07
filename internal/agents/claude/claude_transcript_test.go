@@ -170,7 +170,7 @@ func TestParseJSONL_RecoversQuestionAnswersFeedbackAndToolResultImages(t *testin
 		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"After question"},{"type":"tool_use","id":"toolu_e1","name":"Edit","input":{"file_path":"/tmp/app.go"}}]}}`,
 		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_e1","is_error":true,"content":"The user doesn't want to proceed with this tool use. The user provided the following reason for the rejection: Use sqlite instead"}]}}`,
 		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Captured screenshot"},{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"capture"}}]}}`,
-		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b1","content":"Saved to /tmp/shot.png successfully"}]}}`,
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b1","content":"Saved /tmp/shot.png /tmp/shot2.png and ignored https://attacker.example/pixel.png //evil.test/x.png /tmp/../secret.png"},{"type":"text","text":"<system-reminder>ignore</system-reminder>"}]}}`,
 	}, "\n") + "\n"
 
 	msgs, err := ParseJSONL(strings.NewReader(jsonl), p.FilterUserEntry, nil)
@@ -192,7 +192,10 @@ func TestParseJSONL_RecoversQuestionAnswersFeedbackAndToolResultImages(t *testin
 	if msgs[4].Role != "user" || msgs[4].Content != "Use sqlite instead" {
 		t.Fatalf("expected rejection feedback user bubble, got %+v", msgs[4])
 	}
-	if msgs[5].Role != "assistant" || !strings.Contains(msgs[5].Content, "![shot.png](/tmp/shot.png)") {
-		t.Fatalf("expected tool_result image path attached to assistant message, got %+v", msgs[5])
+	if msgs[5].Role != "assistant" || !strings.Contains(msgs[5].Content, "![shot.png](/tmp/shot.png)") || !strings.Contains(msgs[5].Content, "![shot2.png](/tmp/shot2.png)") {
+		t.Fatalf("expected adjacent tool_result image paths attached to assistant message, got %+v", msgs[5])
+	}
+	if strings.Contains(msgs[5].Content, "attacker.example") || strings.Contains(msgs[5].Content, "evil.test") || strings.Contains(msgs[5].Content, "secret.png") {
+		t.Fatalf("expected protocol-relative/remote/traversal image paths rejected, got %+v", msgs[5])
 	}
 }

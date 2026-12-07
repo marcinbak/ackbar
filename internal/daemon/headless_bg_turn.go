@@ -357,6 +357,11 @@ func (h *HeadlessRunner) handleWarmWorkerExited(workerID, sessID, nativeID strin
 		}
 	}
 	delete(h.bgTaskCounts, sessID)
+	delete(h.bgTasks, sessID)
+	if nativeID != "" {
+		delete(h.bgTaskCounts, nativeID)
+		delete(h.bgTasks, nativeID)
+	}
 	onExit := h.onWorkerExit
 	h.mu.Unlock()
 	if onExit != nil {

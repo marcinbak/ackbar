@@ -3703,7 +3703,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
         if (toolRunningOnRestore && typeof renderToolGroupHtml === 'function') {
           const existingGroup = restoredInFlight.querySelector('.chat-tool-group');
           if (existingGroup) {
-            existingGroup.outerHTML = renderToolGroupHtml(tabObj.activeTurnTools);
+            existingGroup.outerHTML = renderToolGroupHtml(inFlightTurn.tool_calls);
           }
         }
       }
@@ -4050,7 +4050,7 @@ function isChatFilePath(str) {
   if (trimmed.includes('\n') || trimmed.includes('\r')) return false;
 
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('conversation://') || lower.startsWith('mailto:') || lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('blob:')) {
+  if (lower.startsWith('//') || lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('conversation://') || lower.startsWith('mailto:') || lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('blob:')) {
     return false;
   }
 
@@ -4660,9 +4660,13 @@ function attachChatMessageListeners(msgEl, rawContent, tabObj) {
   }
 }
 
-// Parse tool call string into tool name and detail (e.g. "Bash: ls -la" -> { name: "Bash", detail: "ls -la" })
+// Parse tool call string (or pre-parsed object) into tool name and detail
 function parseToolCall(tc) {
-  if (!tc || typeof tc !== 'string') return { name: 'tool', detail: '' };
+  if (!tc) return { name: 'tool', detail: '' };
+  if (typeof tc === 'object') {
+    return { name: String(tc.name || 'tool'), detail: String(tc.detail || '') };
+  }
+  if (typeof tc !== 'string') return { name: 'tool', detail: '' };
   const trimmed = tc.trim();
   // Pattern 1: "ToolName: detail"
   const colonIdx = trimmed.indexOf(': ');
@@ -6328,7 +6332,9 @@ function handleChatStreamEvent(tabObj, evt) {
         startedAt: evt.timestamp
       });
 
-      if (evt.tool_name === 'Agent' || evt.tool_name === 'Task' || evt.tool_name === 'invoke_subagent' || (typeof evt.tool_name === 'string' && evt.tool_name.startsWith('Task:'))) {
+      const isSubagentTool = (name) =>
+        name === 'Agent' || name === 'Task' || name === 'invoke_subagent' || (typeof name === 'string' && name.startsWith('Task:'));
+      if (isSubagentTool(evt.tool_name)) {
         let promptText = '';
         if (evt.tool_input && typeof evt.tool_input === 'object') {
           promptText = evt.tool_input.prompt || evt.tool_input.description || '';
@@ -6362,7 +6368,9 @@ function handleChatStreamEvent(tabObj, evt) {
       const rawToolName = evt.tool_name || (lastTool ? (lastTool.rawName || lastTool.name) : '');
       const resolvedResult = resolveToolDisplay(rawToolName, evt.tool_input);
 
-      if (rawToolName === 'Agent' || rawToolName === 'Task') {
+      const isSubagentToolResult =
+        rawToolName === 'Agent' || rawToolName === 'Task' || rawToolName === 'invoke_subagent' || (typeof rawToolName === 'string' && rawToolName.startsWith('Task:'));
+      if (isSubagentToolResult) {
         tabObj.runningSubagents = (tabObj.runningSubagents || []).filter(s => s.name !== rawToolName && s.role !== rawToolName);
         renderSubagentsBar(tabObj);
       }

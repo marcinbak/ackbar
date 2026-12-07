@@ -424,8 +424,14 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			}
 		case "text_delta":
 			snap.ActivityKind = "streaming"
-			if needsParaBreak && snap.AssistantText != "" && !strings.HasSuffix(snap.AssistantText, "\n\n") {
-				snap.AssistantText += "\n\n"
+			if needsParaBreak && snap.AssistantText != "" {
+				if !strings.HasSuffix(snap.AssistantText, "\n\n") && !strings.HasPrefix(evt.Text, "\n\n") {
+					if strings.HasSuffix(snap.AssistantText, "\n") || strings.HasPrefix(evt.Text, "\n") {
+						snap.AssistantText += "\n"
+					} else {
+						snap.AssistantText += "\n\n"
+					}
+				}
 			}
 			needsParaBreak = false
 			snap.AssistantText += evt.Text

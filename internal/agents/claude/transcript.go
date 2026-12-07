@@ -72,7 +72,19 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 		switch msgType {
 		case "user":
 			fullText := extractUserMessageText(raw)
-			if strings.TrimSpace(fullText) == "" {
+			keptUserText := false
+			if strings.TrimSpace(fullText) != "" {
+				if filterUser != nil {
+					if clean, keep := filterUser(raw, fullText); keep {
+						messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
+						keptUserText = true
+					}
+				} else {
+					messages = append(messages, agent.TranscriptMessage{Role: "user", Content: fullText, Timestamp: ts})
+					keptUserText = true
+				}
+			}
+			if !keptUserText {
 				if feedback := extractToolResultUserFeedback(raw, toolNames); feedback != "" {
 					if clean := CleanPrompt(feedback); clean != "" {
 						messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
@@ -82,14 +94,6 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 				if imgPaths := extractToolResultImagePaths(raw); len(imgPaths) > 0 && len(messages) > 0 && messages[len(messages)-1].Role == "assistant" {
 					messages[len(messages)-1].Content = appendMissingImageRefs(messages[len(messages)-1].Content, imgPaths)
 				}
-				continue
-			}
-			if filterUser != nil {
-				if clean, keep := filterUser(raw, fullText); keep {
-					messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
-				}
-			} else if strings.TrimSpace(fullText) != "" {
-				messages = append(messages, agent.TranscriptMessage{Role: "user", Content: fullText, Timestamp: ts})
 			}
 
 		case "assistant":

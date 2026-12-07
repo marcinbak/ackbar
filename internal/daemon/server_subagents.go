@@ -442,10 +442,21 @@ func (s *Server) pruneSyntheticSubagents(sessionID, nativeID string) {
 	}
 	s.subagentsMu.Unlock()
 	if s.headless != nil {
-		if kept == nil {
-			kept = []*SubagentInfo{}
+		var emit []*SubagentInfo
+		if sess := s.resolveSession(sessionID); sess != nil {
+			running := s.getRunningSubagents(sess.ID, sess.NativeID, sess.Agent, sess.Cwd)
+			emit = make([]*SubagentInfo, len(running))
+			for i := range running {
+				cp := running[i]
+				emit[i] = &cp
+			}
+		} else {
+			emit = kept
 		}
-		s.headless.EmitSubagentsUpdate(sessionID, kept)
+		if emit == nil {
+			emit = []*SubagentInfo{}
+		}
+		s.headless.EmitSubagentsUpdate(sessionID, emit)
 	}
 }
 
@@ -487,7 +498,8 @@ func (s *Server) onBgTaskCountChanged(sessionID, nativeID string, bgCount int) {
 	if sess == nil {
 		return
 	}
-	target := s.countInMemoryRunningSubagents(sess.ID, sess.NativeID)
+	running := s.getRunningSubagents(sess.ID, sess.NativeID, sess.Agent, sess.Cwd)
+	target := len(running)
 	if bgCount > target {
 		target = bgCount
 	}
@@ -496,7 +508,6 @@ func (s *Server) onBgTaskCountChanged(sessionID, nativeID string, bgCount int) {
 		s.broadcast(sess)
 	}
 	if s.headless != nil {
-		running := s.getRunningSubagents(sess.ID, sess.NativeID, sess.Agent, sess.Cwd)
 		ptrs := make([]*SubagentInfo, len(running))
 		for i := range running {
 			cp := running[i]

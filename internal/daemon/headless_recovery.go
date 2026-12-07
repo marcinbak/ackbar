@@ -212,27 +212,41 @@ func (h *HeadlessRunner) adoptLiveWorkers(runDir string, entries []os.DirEntry) 
 		resp, err := callWorkerSocket(wm.SocketPath, workerIPCReq{Op: "status"}, 250*time.Millisecond)
 		alive := err == nil && resp != nil && resp.OK
 		sess := h.resolveSession(wm.SessionID, wm.OrigSessionID, wm.NativeID)
+		inActiveTurn := alive && (resp.State == "running_turn" || resp.State == "blocked_control")
 		if alive && resp.State != "shutting_down" && resp.State != "exited" && sess == nil && h.db != nil && wm.SessionID != "" && wm.Cwd != "" {
-			if _, statErr := os.Stat(wm.Cwd); statErr == nil {
-				reconstructed := &Session{
-					ID:             wm.SessionID,
-					NativeID:       wm.NativeID,
-					Agent:          wm.Agent,
-					Cwd:            wm.Cwd,
-					Model:          wm.Model,
-					Effort:         wm.Effort,
-					PermissionMode: wm.PermissionMode,
-					EngineType:     EngineHeadless,
-					State:          StateIdle,
-					LastEventAt:    time.Now(),
-				}
-				if h.db.SaveSession(reconstructed) == nil {
-					sess = reconstructed
+			wasDeleted := h.db.IsSessionDeleted(wm.SessionID) ||
+				(wm.OrigSessionID != "" && h.db.IsSessionDeleted(wm.OrigSessionID)) ||
+				(wm.NativeID != "" && h.db.IsSessionDeleted(wm.NativeID))
+			if !wasDeleted {
+				if info, statErr := os.Stat(wm.Cwd); statErr == nil && info.IsDir() {
+					host := "local"
+					if parts := strings.Split(wm.SessionID, ":"); len(parts) == 3 && parts[1] != "" {
+						host = parts[1]
+					}
+					candidate := &Session{
+						ID:             wm.SessionID,
+						NativeID:       wm.NativeID,
+						Agent:          wm.Agent,
+						Host:           host,
+						Cwd:            wm.Cwd,
+						Roots:          []string{},
+						Model:          wm.Model,
+						Effort:         wm.Effort,
+						PermissionMode: wm.PermissionMode,
+						EngineType:     EngineHeadless,
+						Managed:        true,
+						State:          StateIdle,
+						StartedAt:      wm.StartedAt,
+						LastEventAt:    time.Now(),
+					}
+					candMismatch := wm.ConfigFingerprint != ConfigFingerprintWithRegistry(h.pluginRegistry(), candidate)
+					if (!candMismatch || inActiveTurn) && h.db.SaveSession(candidate) == nil {
+						sess = candidate
+					}
 				}
 			}
 		}
 		fpMismatch := sess != nil && wm.ConfigFingerprint != ConfigFingerprintWithRegistry(h.pluginRegistry(), sess)
-		inActiveTurn := alive && (resp.State == "running_turn" || resp.State == "blocked_control")
 		if !alive || resp.State == "shutting_down" || resp.State == "exited" || isInactiveOrNonHeadless(sess) || (fpMismatch && !inActiveTurn) {
 			if alive {
 				h.killWorkerMeta(wm, 300*time.Millisecond)

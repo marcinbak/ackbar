@@ -201,13 +201,19 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 	matchedUserIdx := -1
 	for i := n - 1; i >= 0; i-- {
 		if msgs[i].Role == "user" {
-			lastUserIdx = i
+			if lastUserIdx < 0 {
+				lastUserIdx = i
+			}
 			if strings.TrimSpace(snap.UserPrompt) != "" &&
 				promptsMatchActiveTurn(msgs[i].Content, snap.UserPrompt) &&
 				(i == n-1 || !msgs[i].Timestamp.Before(threshold) || !msgs[n-1].Timestamp.Before(threshold)) {
 				matchedUserIdx = i
+				break
 			}
-			break
+			// Keep scanning past mid-turn Q&A/feedback user entries within the turn window.
+			if !snap.UserTimestamp.IsZero() && msgs[i].Timestamp.Before(threshold) {
+				break
+			}
 		}
 	}
 
