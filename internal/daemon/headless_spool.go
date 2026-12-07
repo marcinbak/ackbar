@@ -403,6 +403,7 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			tracker.Seed(meta.SeedChecklist, meta.SeedChecklistCleared, meta.SeedChecklistHighWater)
 		}
 	}
+	needsParaBreak := false
 	maxSeq, err := forEachTurnSpoolEvent(meta.SpoolPath, 0, func(evt ChatStreamEvent) {
 		if !evt.Timestamp.IsZero() {
 			snap.UpdatedAt = evt.Timestamp
@@ -423,6 +424,16 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			}
 		case "text_delta":
 			snap.ActivityKind = "streaming"
+			if needsParaBreak && snap.AssistantText != "" {
+				if !strings.HasSuffix(snap.AssistantText, "\n\n") && !strings.HasPrefix(evt.Text, "\n\n") {
+					if strings.HasSuffix(snap.AssistantText, "\n") || strings.HasPrefix(evt.Text, "\n") {
+						snap.AssistantText += "\n"
+					} else {
+						snap.AssistantText += "\n\n"
+					}
+				}
+			}
+			needsParaBreak = false
 			snap.AssistantText += evt.Text
 			snap.LastTurnText += evt.Text
 		case "thought_delta":
@@ -483,6 +494,7 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			snap.IsActive = true
 			snap.IsTerminal = false
 			snap.SawControlResolved = true
+			needsParaBreak = true
 		case "error":
 			snap.StreamHadError, snap.IsActive, snap.IsTerminal = true, false, true
 			if t := strings.TrimSpace(evt.Text); t != "" {

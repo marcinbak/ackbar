@@ -1386,14 +1386,23 @@ func (s *Server) ExtractTranscript(agent, nativeID, cwd string) (*Transcript, er
 		Messages: make([]TranscriptMessage, 0),
 	}
 
+	cacheIfStable := func(cacheAgent string, msgs []TranscriptMessage, prePath string, preSize, preModTime int64, preErr error) {
+		if s == nil || preErr != nil {
+			return
+		}
+		postPath, postSize, postModTime, postErr := s.resolveTranscriptStat(home, cacheAgent, nativeID, cwd)
+		if postErr == nil && postPath == prePath && postSize == preSize && postModTime == preModTime {
+			s.setCachedTranscript(cacheAgent, nativeID, cwd, postPath, postSize, postModTime, msgs)
+		}
+	}
+
 	if s != nil {
+		prePath, preSize, preModTime, preErr := s.resolveTranscriptStat(home, agent, nativeID, cwd)
 		if p, ok := s.resolveProvider(agent); ok {
 			msgs, perr := p.ExtractTranscript(home, cwd, nativeID)
 			if perr == nil && len(msgs) > 0 {
 				t.Messages = msgs
-				if path, size, modTime, serr := s.resolveTranscriptStat(home, agent, nativeID, cwd); serr == nil {
-					s.setCachedTranscript(agent, nativeID, cwd, path, size, modTime, msgs)
-				}
+				cacheIfStable(agent, msgs, prePath, preSize, preModTime, preErr)
 				return t, nil
 			}
 		} else if tr, ok := s.PluginRegistry().AsTranscript(agent); ok {
@@ -1402,31 +1411,33 @@ func (s *Server) ExtractTranscript(agent, nativeID, cwd string) (*Transcript, er
 				if pt.Title != "" {
 					t.Title = pt.Title
 				}
-				if path, size, modTime, serr := s.resolveTranscriptStat(home, agent, nativeID, cwd); serr == nil {
-					s.setCachedTranscript(agent, nativeID, cwd, path, size, modTime, pt.Messages)
-				}
+				cacheIfStable(agent, pt.Messages, prePath, preSize, preModTime, preErr)
 				return t, nil
 			}
 		}
 
 		for _, p := range s.snapshotProviders() {
+			pAgent := p.Agent()
+			pPrePath, pPreSize, pPreMod, pPreErr := s.resolveTranscriptStat(home, pAgent, nativeID, cwd)
 			msgs, perr := p.ExtractTranscript(home, cwd, nativeID)
 			if perr == nil && len(msgs) > 0 {
 				t.Messages = msgs
-				t.Agent = p.Agent()
-				if path, size, modTime, serr := s.resolveTranscriptStat(home, t.Agent, nativeID, cwd); serr == nil {
-					s.setCachedTranscript(t.Agent, nativeID, cwd, path, size, modTime, msgs)
-				}
+				t.Agent = pAgent
+				cacheIfStable(t.Agent, msgs, pPrePath, pPreSize, pPreMod, pPreErr)
 				return t, nil
 			}
 		}
 	}
 
+	var legacyPrePath string
+	var legacyPreSize, legacyPreMod int64
+	var legacyPreErr error
+	if s != nil {
+		legacyPrePath, legacyPreSize, legacyPreMod, legacyPreErr = s.resolveTranscriptStat(home, agent, nativeID, cwd)
+	}
 	legacyT, lerr := extractTranscriptWithHome(home, agent, nativeID, cwd)
 	if lerr == nil && legacyT != nil && len(legacyT.Messages) > 0 && s != nil {
-		if path, size, modTime, serr := s.resolveTranscriptStat(home, agent, nativeID, cwd); serr == nil {
-			s.setCachedTranscript(agent, nativeID, cwd, path, size, modTime, legacyT.Messages)
-		}
+		cacheIfStable(agent, legacyT.Messages, legacyPrePath, legacyPreSize, legacyPreMod, legacyPreErr)
 	}
 	return legacyT, lerr
 }

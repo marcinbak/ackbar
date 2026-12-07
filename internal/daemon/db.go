@@ -590,6 +590,7 @@ func (d *DB) SaveSession(s *Session) error {
 		custom_title, ai_title, ai_description, first_prompt, last_prompt, is_unread, last_state_change_at, is_done, is_later, account_id, engine_type, old_id, metadata_updated_at, is_supervisor, current_task_id, model, effort, permission_mode, yolo_mode, extra_dirs, workspace_id, project_id, subproject_id
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
+		host=COALESCE(NULLIF(excluded.host, ''), sessions.host),
 		cwd=excluded.cwd,
 		roots=excluded.roots,
 		project_key=excluded.project_key,
