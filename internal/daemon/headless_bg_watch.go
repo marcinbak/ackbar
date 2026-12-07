@@ -266,7 +266,7 @@ func (h *HeadlessRunner) watchWarmWorker(ctx context.Context, workerID, sockPath
 			}
 			sid, nid := h.resolveWatchSessionID(workerID, initSessID, initNativeID)
 			h.syncWarmWorkerChildPID(workerID, frame.ChildPID, frame.State)
-			h.setBgTaskCount(sid, nid, frame.BgTaskCount)
+			h.setBgTasks(sid, nid, frame.BgTaskCount, frame.BgTasks)
 			if frame.State == "shutting_down" || frame.State == "exited" {
 				h.handleWarmWorkerExited(workerID, sid, nid)
 				_ = conn.Close()

@@ -25,6 +25,11 @@ import {
 import { sendTerminalResize } from './terminal.js';
 import { renderTree } from './tree.js';
 import {
+  removeSessionFromHistory,
+  runWithoutHistoryRecording,
+  recordSessionVisit
+} from './session-history.js';
+import {
   attachChatMessageListeners,
   linkifyChatFiles,
   attachCodeBlockCopyButtons,
@@ -288,12 +293,19 @@ ${escapeHtml(session.last_prompt)}
       const targetName = session.name;
       const nativeId = session.native_id;
       state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
-      closeTab(targetId);
-      if (nativeId) closeTab(nativeId);
-      for (const [tId, tabObj] of state.openTabs.entries()) {
-        if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
-          closeTab(tId);
+      removeSessionFromHistory(targetId, nativeId);
+      runWithoutHistoryRecording(() => {
+        closeTab(targetId);
+        if (nativeId) closeTab(nativeId);
+        for (const [tId, tabObj] of state.openTabs.entries()) {
+          if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
+            closeTab(tId);
+          }
         }
+      });
+      const survivingTab = state.activeTabId ? state.openTabs.get(state.activeTabId) : null;
+      if (survivingTab?.type === 'terminal' && survivingTab.session?.id) {
+        recordSessionVisit(survivingTab.session, state.activeWorkspaceId);
       }
       closeInspectorPane();
       renderTree();

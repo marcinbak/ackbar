@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"ackbar/internal/agent"
@@ -23,7 +25,7 @@ type bgNotificationMeta struct {
 
 type workerBgController struct {
 	rt             *workerRuntime
-	tasks          map[string]struct{}
+	tasks          map[string]SubagentInfo
 	idleSince      time.Time
 	pokeTimer      *time.Timer
 	pokeGen        uint64
@@ -48,7 +50,7 @@ func newWorkerBgController(rt *workerRuntime) *workerBgController {
 	}
 	return &workerBgController{
 		rt:          rt,
-		tasks:       make(map[string]struct{}),
+		tasks:       make(map[string]SubagentInfo),
 		baseQuiet:   quiet,
 		maxCoalesce: maxCoalesce,
 	}
@@ -104,7 +106,72 @@ func (c *workerBgController) resetOnChildChangeLocked() {
 	clear(c.tasks)
 	if c.rt != nil && c.rt.workerMeta != nil {
 		c.rt.workerMeta.BgTaskCount = 0
+		c.rt.workerMeta.BgTasks = nil
 	}
+}
+
+func truncateBgField(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen]) + "..."
+}
+
+func buildBgTaskSubagentInfo(tid string, m map[string]interface{}, existing *SubagentInfo) SubagentInfo {
+	startedAt := time.Now().UTC()
+	if existing != nil && !existing.StartedAt.IsZero() {
+		startedAt = existing.StartedAt
+	}
+	if tsStr := stringField(m, "started_at", "created_at", "timestamp"); tsStr != "" {
+		if parsed, err := time.Parse(time.RFC3339, tsStr); err == nil {
+			startedAt = parsed
+		}
+	}
+	role := stringField(m, "task_type", "type", "kind")
+	if role == "" && existing != nil {
+		role = existing.Role
+	}
+	if role == "" {
+		role = "background"
+	}
+	name := truncateBgField(stringField(m, "description", "name", "title", "summary", "command"), 200)
+	if name == "" && existing != nil {
+		name = existing.Name
+	}
+	if name == "" {
+		name = "Background task"
+	}
+	prompt := truncateBgField(stringField(m, "command", "prompt", "description", "summary"), 200)
+	if prompt == "" && existing != nil {
+		prompt = existing.Prompt
+	}
+	return SubagentInfo{
+		ID:        tid,
+		Name:      name,
+		Role:      role,
+		Prompt:    prompt,
+		State:     "running",
+		StartedAt: startedAt,
+	}
+}
+
+func (c *workerBgController) snapshotTasksLocked() []SubagentInfo {
+	if c == nil || len(c.tasks) == 0 {
+		return nil
+	}
+	out := make([]SubagentInfo, 0, len(c.tasks))
+	for _, info := range c.tasks {
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].StartedAt.Equal(out[j].StartedAt) {
+			return out[i].StartedAt.Before(out[j].StartedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func (c *workerBgController) schedulePokeLocked(delay time.Duration) {
@@ -147,7 +214,7 @@ func (c *workerBgController) handleSystemEvent(gen *workerChildGen, raw map[stri
 
 	switch subtype {
 	case "background_tasks_changed":
-		next := make(map[string]struct{})
+		next := make(map[string]SubagentInfo)
 		for idx, item := range parseInterfaceSlice(raw["tasks"]) {
 			m, ok := item.(map[string]interface{})
 			if !ok {
@@ -160,7 +227,12 @@ func (c *workerBgController) handleSystemEvent(gen *workerChildGen, raw map[stri
 			if tid == "" {
 				tid = "anon_" + strconv.Itoa(idx)
 			}
-			next[tid] = struct{}{}
+			var prev *SubagentInfo
+			if existing, ok := c.tasks[tid]; ok {
+				cp := existing
+				prev = &cp
+			}
+			next[tid] = buildBgTaskSubagentInfo(tid, m, prev)
 		}
 		c.tasks = next
 		if prevCount > 0 && len(c.tasks) == 0 && *c.rt.state == "idle_warm" {
@@ -175,7 +247,12 @@ func (c *workerBgController) handleSystemEvent(gen *workerChildGen, raw map[stri
 	case "task_started":
 		if boolField(raw, "is_backgrounded") && !boolField(raw, "ambient") && !boolField(raw, "off_host") {
 			if tid := stringField(raw, "task_id"); tid != "" {
-				c.tasks[tid] = struct{}{}
+				var prev *SubagentInfo
+				if existing, ok := c.tasks[tid]; ok {
+					cp := existing
+					prev = &cp
+				}
+				c.tasks[tid] = buildBgTaskSubagentInfo(tid, raw, prev)
 			}
 		}
 
@@ -196,8 +273,9 @@ func (c *workerBgController) handleSystemEvent(gen *workerChildGen, raw map[stri
 		}
 	}
 
-	if len(c.tasks) != prevCount {
+	if len(c.tasks) != prevCount || subtype == "background_tasks_changed" || subtype == "task_started" {
 		c.rt.workerMeta.BgTaskCount = len(c.tasks)
+		c.rt.workerMeta.BgTasks = c.snapshotTasksLocked()
 		c.rt.workerMeta.UpdatedAt = time.Now().UTC()
 		c.rt.saveMeta()
 		c.rt.notifyWatchersLocked()

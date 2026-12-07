@@ -44,6 +44,7 @@ type SessionWorkerMeta struct {
 	ActiveTurnID             string                 `json:"active_turn_id,omitempty"`
 	ActiveMetaPath           string                 `json:"active_meta_path,omitempty"`
 	BgTaskCount              int                    `json:"bg_task_count,omitempty"`
+	BgTasks                  []SubagentInfo         `json:"bg_tasks,omitempty"`
 	PendingControl           *PendingControlRequest `json:"pending_control,omitempty"`
 	IdleTTLNs                time.Duration          `json:"idle_ttl_ns,omitempty"`
 	StartedAt                time.Time              `json:"started_at"`
@@ -93,6 +94,7 @@ type workerIPCResp struct {
 	MCPFingerprint           string                 `json:"mcp_fingerprint,omitempty"`
 	PermissionMode           string                 `json:"permission_mode,omitempty"`
 	BgTaskCount              int                    `json:"bg_task_count,omitempty"`
+	BgTasks                  []SubagentInfo         `json:"bg_tasks,omitempty"`
 	Blocked                  *Blocked               `json:"blocked,omitempty"`
 	RewindPoints             []agent.ACPRewindPoint `json:"rewind_points,omitempty"`
 	RewindResult             json.RawMessage        `json:"rewind_result,omitempty"`
@@ -298,12 +300,17 @@ func handleWorkerIPC(c net.Conn, stateMu *sync.Mutex, state *string, workerMeta 
 		if ext.bgTaskCount != nil {
 			bgCount = ext.bgTaskCount()
 		}
+		var bgTasks []SubagentInfo
+		if len(workerMeta.BgTasks) > 0 {
+			bgTasks = make([]SubagentInfo, len(workerMeta.BgTasks))
+			copy(bgTasks, workerMeta.BgTasks)
+		}
 		var blocked *Blocked
 		if ext.pendingBlocked != nil {
 			blocked = ext.pendingBlocked()
 		}
 		stateMu.Unlock()
-		reply(workerIPCResp{OK: ok, WorkerPID: os.Getpid(), ChildPID: curChildPID, TurnID: activeTID, State: curState, ConfigFingerprint: cfgFP, MCPFingerprint: mcpFP, BgTaskCount: bgCount, Blocked: blocked})
+		reply(workerIPCResp{OK: ok, WorkerPID: os.Getpid(), ChildPID: curChildPID, TurnID: activeTID, State: curState, ConfigFingerprint: cfgFP, MCPFingerprint: mcpFP, BgTaskCount: bgCount, BgTasks: bgTasks, Blocked: blocked})
 
 	case "send_turn":
 		if ext.onACPStartTurn != nil {

@@ -52,6 +52,7 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 	}
 	var reducer checklistReducer
 	reducer.seedFromBase(messages)
+	toolNames := make(map[string]string)
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
@@ -71,12 +72,28 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 		switch msgType {
 		case "user":
 			fullText := extractUserMessageText(raw)
-			if filterUser != nil {
-				if clean, keep := filterUser(raw, fullText); keep {
-					messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
+			keptUserText := false
+			if strings.TrimSpace(fullText) != "" {
+				if filterUser != nil {
+					if clean, keep := filterUser(raw, fullText); keep {
+						messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
+						keptUserText = true
+					}
+				} else {
+					messages = append(messages, agent.TranscriptMessage{Role: "user", Content: fullText, Timestamp: ts})
+					keptUserText = true
 				}
-			} else if strings.TrimSpace(fullText) != "" {
-				messages = append(messages, agent.TranscriptMessage{Role: "user", Content: fullText, Timestamp: ts})
+			}
+			if !keptUserText {
+				if feedback := extractToolResultUserFeedback(raw, toolNames); feedback != "" {
+					if clean := CleanPrompt(feedback); clean != "" {
+						messages = append(messages, agent.TranscriptMessage{Role: "user", Content: clean, Timestamp: ts})
+					}
+					continue
+				}
+				if imgPaths := extractToolResultImagePaths(raw); len(imgPaths) > 0 && len(messages) > 0 && messages[len(messages)-1].Role == "assistant" {
+					messages[len(messages)-1].Content = appendMissingImageRefs(messages[len(messages)-1].Content, imgPaths)
+				}
 			}
 
 		case "assistant":
@@ -84,10 +101,35 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 			if !ok {
 				continue
 			}
+			recordAssistantToolNames(msgObj["content"], toolNames)
 			messages = appendAssistantContent(messages, msgObj["content"], ts, &reducer)
 		}
 	}
 	return messages, scanner.Err()
+}
+
+func recordAssistantToolNames(rawContent interface{}, toolNames map[string]string) {
+	if toolNames == nil {
+		return
+	}
+	arr, ok := rawContent.([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range arr {
+		cMap, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if cMap["type"] != "tool_use" {
+			continue
+		}
+		id, _ := cMap["id"].(string)
+		name, _ := cMap["name"].(string)
+		if id != "" && name != "" {
+			toolNames[id] = name
+		}
+	}
 }
 
 func appendAssistantContent(messages []agent.TranscriptMessage, rawContent interface{}, ts time.Time, reducer *checklistReducer) []agent.TranscriptMessage {
