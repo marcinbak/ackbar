@@ -211,10 +211,19 @@ func ensureManagedDir(ctx context.Context, targetDir, gitURL string) error {
 
 func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) error {
 	if info, err := os.Stat(cleanTarget); err == nil {
-		if info.IsDir() {
+		if !info.IsDir() {
+			return fmt.Errorf("managed path %q exists and is not a directory", cleanTarget)
+		}
+		if gitURL == "" {
 			return nil
 		}
-		return fmt.Errorf("managed path %q exists and is not a directory", cleanTarget)
+		entries, err := os.ReadDir(cleanTarget)
+		if err != nil {
+			return fmt.Errorf("read managed path %q: %w", cleanTarget, err)
+		}
+		if len(entries) > 0 {
+			return nil
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("stat managed path %q: %w", cleanTarget, err)
 	}
@@ -235,7 +244,7 @@ func ensureManagedDirLocked(ctx context.Context, cleanTarget, gitURL string) err
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			// Safe to remove because Stat confirmed cleanTarget did not exist before clone started.
+			// Safe to remove because lockManagedDir + pre-clone checks proved cleanTarget was missing or empty.
 			_ = os.RemoveAll(cleanTarget)
 			errMsg := strings.TrimSpace(stderr.String())
 			if errMsg == "" {

@@ -993,3 +993,132 @@ func TestHierarchyIDs_PreservedAcrossAdoptionRotationAndReconciliation(t *testin
 		t.Fatalf("reconcileAntigravityTmuxSession dropped hierarchy IDs: %+v", persistedReal)
 	}
 }
+
+func TestEnsureManagedDir_ExistingEmptyClones_NonEmptySkips(t *testing.T) {
+	enableLocalGitCloneForTest(t)
+	bareRepo := createBareGitRepoFixture(t, map[string]string{"README.md": "empty-dir-clone\n"})
+	base := t.TempDir()
+	ctx := context.Background()
+
+	// 1. Existing empty directory is cloned into when git_url is set
+	emptyTarget := filepath.Join(base, "existing-empty")
+	if err := os.MkdirAll(emptyTarget, 0755); err != nil {
+		t.Fatalf("mkdir emptyTarget: %v", err)
+	}
+	if err := ensureManagedDir(ctx, emptyTarget, bareRepo); err != nil {
+		t.Fatalf("ensureManagedDir into existing empty dir failed: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(emptyTarget, "README.md")); err != nil || string(data) != "empty-dir-clone\n" {
+		t.Fatalf("expected cloned README.md in emptyTarget, err=%v data=%q", err, string(data))
+	}
+
+	// 2. Existing non-empty directory skips cloning and preserves contents
+	nonEmptyTarget := filepath.Join(base, "existing-nonempty")
+	if err := os.MkdirAll(nonEmptyTarget, 0755); err != nil {
+		t.Fatalf("mkdir nonEmptyTarget: %v", err)
+	}
+	keepFile := filepath.Join(nonEmptyTarget, "keep.txt")
+	if err := os.WriteFile(keepFile, []byte("keep-me"), 0644); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+	if err := ensureManagedDir(ctx, nonEmptyTarget, filepath.Join(base, "nonexistent-remote.git")); err != nil {
+		t.Fatalf("expected non-empty dir to skip clone without error, got: %v", err)
+	}
+	if data, err := os.ReadFile(keepFile); err != nil || string(data) != "keep-me" {
+		t.Fatalf("non-empty dir content disturbed: err=%v data=%q", err, string(data))
+	}
+	if _, err := os.Stat(filepath.Join(nonEmptyTarget, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .git created in skipped non-empty dir, stat err=%v", err)
+	}
+}
+
+func TestBackfillHierarchyGitURLs_SessionCwdFallbackSkipsEmptyManagedDir(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "backfill_sessions.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	ws := &Workspace{Name: "Personal"}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	// Project has a foreign Linux project_dir that does not exist on this host.
+	proj := &Project{
+		WorkspaceID: ws.ID,
+		Name:        "Ackbar",
+		ProjectDir:  "/home/dev4u/Personal/ackbar",
+	}
+	if err := db.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	base := t.TempDir()
+	emptyManagedDir := filepath.Join(base, "Ackbar", "workspaces", "Personal", "Ackbar")
+	if err := os.MkdirAll(emptyManagedDir, 0755); err != nil {
+		t.Fatalf("mkdir emptyManagedDir: %v", err)
+	}
+
+	realRepo := filepath.Join(base, "Work", "Personal", "ackbar")
+	if err := os.MkdirAll(realRepo, 0755); err != nil {
+		t.Fatalf("mkdir realRepo: %v", err)
+	}
+	if out, err := exec.Command("git", "-C", realRepo, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, string(out))
+	}
+	if out, err := exec.Command("git", "-C", realRepo, "remote", "add", "origin", "https://github.com/dev4u/ackbar.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v %s", err, string(out))
+	}
+
+	tOld := time.Now().UTC().Add(-2 * time.Hour)
+	tNew := time.Now().UTC().Add(-1 * time.Minute)
+
+	// Older local session points to the real git repository.
+	if err := db.SaveSession(&Session{
+		ID:          "claude-code:macbook:older-real",
+		Agent:       "claude-code",
+		Host:        "macbook",
+		NativeID:    "older-real",
+		Cwd:         realRepo,
+		NodePath:    "Personal/Ackbar",
+		WorkspaceID: ws.ID,
+		ProjectID:   proj.ID,
+		StartedAt:   tOld,
+		LastEventAt: tOld,
+	}); err != nil {
+		t.Fatalf("SaveSession older: %v", err)
+	}
+
+	// Newer failed session points to the empty non-git managed workspace directory.
+	if err := db.SaveSession(&Session{
+		ID:          "claude-code:macbook:newer-empty",
+		Agent:       "claude-code",
+		Host:        "macbook",
+		NativeID:    "newer-empty",
+		Cwd:         emptyManagedDir,
+		NodePath:    "Personal/Ackbar",
+		WorkspaceID: ws.ID,
+		ProjectID:   proj.ID,
+		StartedAt:   tNew,
+		LastEventAt: tNew,
+	}); err != nil {
+		t.Fatalf("SaveSession newer: %v", err)
+	}
+
+	updated, err := db.BackfillHierarchyGitURLs("macbook")
+	if err != nil {
+		t.Fatalf("BackfillHierarchyGitURLs: %v", err)
+	}
+	if updated != 1 {
+		t.Fatalf("updated = %d, want 1", updated)
+	}
+
+	got, err := db.GetProject(proj.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.GitURL != "https://github.com/dev4u/ackbar.git" {
+		t.Fatalf("proj.GitURL = %q, want https://github.com/dev4u/ackbar.git", got.GitURL)
+	}
+}
