@@ -2377,15 +2377,13 @@ function setupChatInterface(tabObj, chatViewEl, session) {
   if (typeof ResizeObserver !== 'undefined') {
     let prevIsNarrow = isNarrowChatView(tabObj);
     const resizeObserver = new ResizeObserver((entries) => {
-      const entryWidth = entries && entries[0] && entries[0].contentRect && typeof entries[0].contentRect.width === 'number'
-        ? entries[0].contentRect.width
-        : 0;
-      const width = Number(chatViewEl.clientWidth || entryWidth || 0);
+      const hasEntryWidth = Boolean(entries && entries[0] && entries[0].contentRect && typeof entries[0].contentRect.width === 'number');
+      const width = hasEntryWidth ? entries[0].contentRect.width : Number(chatViewEl.clientWidth || 0);
       if (width <= 0) return;
       const nextIsNarrow = width <= 820;
       if (nextIsNarrow !== prevIsNarrow) {
         prevIsNarrow = nextIsNarrow;
-        syncSessionProgressPanel(tabObj, tabObj.sessionChecklist);
+        syncSessionProgressPanel(tabObj, tabObj.sessionChecklist, width);
       }
     });
     resizeObserver.observe(chatViewEl);

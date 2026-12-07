@@ -389,3 +389,104 @@ func TestSweepAutoDoneSessions_SkipsWaitingBackgroundSessions(t *testing.T) {
 		t.Fatalf("expected old idle session with bgTaskCount=0 to be marked IsDone by sweepAutoDoneSessions")
 	}
 }
+
+func TestCompleteAndCloseTaskSession_N15IdleDoesNotRecurseOrSpamBroadcasts(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := InitDB(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	defer srv.headless.ShutdownAllWorkers(time.Second)
+
+	sess := &Session{
+		ID:            "claude-code:" + srv.HostName() + ":n15-idle",
+		Agent:         "claude-code",
+		Host:          srv.HostName(),
+		NativeID:      "n15-idle",
+		Cwd:           tmpDir,
+		State:         StateIdle,
+		Managed:       true,
+		EngineType:    EngineHeadless,
+		CurrentTaskID: "task-n15-loop",
+		StartedAt:     time.Now().UTC(),
+		LastEventAt:   time.Now().UTC(),
+	}
+	if err := db.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	task := &Task{
+		ID:          "task-n15-loop",
+		Title:       "N15 Recursion Regression",
+		GroupName:   "Personal",
+		ProjectName: "Ackbar",
+		Status:      "IN_PROGRESS",
+		Substatus:   "active",
+		TaskKind:    "code",
+		Workers: []TaskWorker{
+			{
+				TaskID:       "task-n15-loop",
+				SessionID:    sess.ID,
+				Agent:        sess.Agent,
+				Host:         sess.Host,
+				IsActive:     true,
+				WorkflowNode: "N15",
+				AssignedAt:   time.Now().UTC(),
+			},
+		},
+	}
+	if err := db.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	subCh := make(chan *Session, 32)
+	srv.subMutex.Lock()
+	srv.subscribers[subCh] = true
+	srv.subMutex.Unlock()
+	defer func() {
+		srv.subMutex.Lock()
+		delete(srv.subscribers, subCh)
+		srv.subMutex.Unlock()
+	}()
+
+	// Reproduces workflow_watcher calling completeAndCloseTaskSession before UpdateTask persists DONE.
+	task.Status = "DONE"
+	task.Substatus = "completed"
+	srv.completeAndCloseTaskSession(task, nil)
+
+	gotSess, err := db.GetSession(sess.ID)
+	if err != nil || gotSess == nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if !gotSess.IsDone || gotSess.State != StateEnded || gotSess.RunningSubagents != 0 {
+		t.Fatalf("expected IsDone=true StateEnded RunningSubagents=0, got IsDone=%v State=%s RunningSubagents=%d",
+			gotSess.IsDone, gotSess.State, gotSess.RunningSubagents)
+	}
+	if gotSess.Activity != "Completed (N15)" {
+		t.Fatalf("expected Activity='Completed (N15)', got %q", gotSess.Activity)
+	}
+
+	drainCount := func() int {
+		n := 0
+		for {
+			select {
+			case <-subCh:
+				n++
+			default:
+				return n
+			}
+		}
+	}
+	if count := drainCount(); count != 1 {
+		t.Fatalf("expected exactly 1 broadcast on first N15 close, got %d", count)
+	}
+
+	// Second call must skip already-done ended session with zero broadcasts.
+	srv.completeAndCloseTaskSession(task, nil)
+	if count := drainCount(); count != 0 {
+		t.Fatalf("expected 0 broadcasts on repeat N15 close, got %d", count)
+	}
+}

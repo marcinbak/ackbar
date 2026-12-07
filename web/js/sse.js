@@ -12,7 +12,8 @@ import {
   fetchTreeNodes,
   fetchWorkspaces,
   deduplicateSessions,
-  isRawSessionName
+  isRawSessionName,
+  registerPendingSessionBoundaryCapture
 } from './api.js';
 import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
@@ -20,6 +21,11 @@ import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetCha
 import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { notifyWorkspaceSelectorRender } from './workspaces.js';
 import { refreshNotes, renderNotes, setNotesOffline } from './notes.js';
+import {
+  mergeSessionUpdate,
+  hasMeaningfulSessionChange,
+  createSessionUpdateBatcher
+} from './sse-batch.js';
 import {
   removeSessionFromHistory,
   runWithoutHistoryRecording,
@@ -34,7 +40,9 @@ function triggerWorkspacesRefresh() {
     notifyWorkspaceSelectorRender();
     scheduleRenderTree();
     syncWorkBoardToActiveWorkspace();
-    renderNotes();
+    if (getAppMode() === 'notes') {
+      renderNotes();
+    }
   }, 200);
 }
 
@@ -57,6 +65,54 @@ function triggerTaskBoardRefresh() {
 }
 
 const activeEventSources = new Map();
+
+function applySessionUpdateBatch(batch) {
+  const changedSessions = [];
+  for (const updatedSess of batch) {
+    const idx = state.sessions.findIndex(s => s.id === updatedSess.id);
+    const existing = idx !== -1 ? state.sessions[idx] : null;
+    const merged = mergeSessionUpdate(existing, updatedSess, isRawSessionName);
+    if (existing && !hasMeaningfulSessionChange(existing, merged)) {
+      continue;
+    }
+    if (idx !== -1) {
+      state.sessions[idx] = merged;
+    } else {
+      state.sessions.push(merged);
+    }
+    changedSessions.push(updatedSess);
+  }
+
+  if (changedSessions.length === 0) return;
+
+  state.sessions = deduplicateSessions(state.sessions);
+  scheduleRenderTree(100);
+  updateOpenTabsState();
+  triggerTaskBoardRefresh();
+
+  for (const sess of changedSessions) {
+    if (window.AckbarChat && typeof window.AckbarChat.onSessionUpdated === 'function') {
+      window.AckbarChat.onSessionUpdated(sess);
+    } else {
+      onSessionUpdated(sess);
+    }
+  }
+}
+
+const sessionUpdateBatcher = createSessionUpdateBatcher({
+  onFlush: applySessionUpdateBatch
+});
+
+function clearPendingSessionUpdates() {
+  sessionUpdateBatcher.clear();
+}
+
+function capturePendingSessionBoundary() {
+  const boundarySeq = sessionUpdateBatcher.getSequence();
+  return () => sessionUpdateBatcher.clearUpTo(boundarySeq);
+}
+
+registerPendingSessionBoundaryCapture(capturePendingSessionBoundary);
 
 function connectSSE() {
   const hostsToConnect = [
@@ -109,6 +165,7 @@ function connectSSE() {
           }
 
           if (updatedSess.old_id) {
+            sessionUpdateBatcher.flush();
             const oldId = updatedSess.old_id;
             const newId = updatedSess.id;
             state.sessions = state.sessions.filter(s => s.id !== oldId && (!updatedSess.native_id || s.native_id !== updatedSess.native_id || s.id === newId));
@@ -121,6 +178,7 @@ function connectSSE() {
             }
             const targetId = updatedSess.id;
             const nativeId = updatedSess.native_id;
+            sessionUpdateBatcher.deletePending(targetId);
             state.sessions = state.sessions.filter(s => s.id !== targetId && (!nativeId || s.native_id !== nativeId));
             removeSessionFromHistory(targetId, nativeId);
             runWithoutHistoryRecording(() => {
@@ -142,35 +200,17 @@ function connectSSE() {
             return;
           }
 
-          const normalizedRunningSubagents = typeof updatedSess.running_subagents === 'number' ? updatedSess.running_subagents : 0;
-          const idx = state.sessions.findIndex(s => s.id === updatedSess.id);
-          if (idx !== -1) {
-            const existing = state.sessions[idx];
-            const mergedName = (!isRawSessionName(updatedSess.name) || isRawSessionName(existing.name)) ? (updatedSess.name || existing.name) : existing.name;
-            state.sessions[idx] = {
-              ...existing,
-              ...updatedSess,
-              name: mergedName,
-              model: updatedSess.model || '',
-              effort: updatedSess.effort || '',
-              resolved_model: updatedSess.resolved_model || '',
-              running_subagents: normalizedRunningSubagents
-            };
-          } else {
-            state.sessions.push({ ...updatedSess, running_subagents: normalizedRunningSubagents });
+          if (!sessionUpdateBatcher.hasPending(updatedSess.id)) {
+            const existing = state.sessions.find(s => s.id === updatedSess.id);
+            if (existing) {
+              const merged = mergeSessionUpdate(existing, updatedSess, isRawSessionName);
+              if (!hasMeaningfulSessionChange(existing, merged)) {
+                return;
+              }
+            }
           }
 
-          state.sessions = deduplicateSessions(state.sessions);
-          scheduleRenderTree(100);
-          updateOpenTabsState();
-          triggerTaskBoardRefresh();
-
-          // Sync running subagents and reconcile working/idle turn states for open chat tabs
-          if (window.AckbarChat && typeof window.AckbarChat.onSessionUpdated === 'function') {
-            window.AckbarChat.onSessionUpdated(updatedSess);
-          } else {
-            onSessionUpdated(updatedSess);
-          }
+          sessionUpdateBatcher.enqueue(updatedSess);
         } catch (e) {
           console.error(`[SSE ${h.name}] parse error:`, e);
         }
@@ -202,5 +242,7 @@ window.addEventListener('online', () => {
 
 export {
   activeEventSources,
-  connectSSE
+  connectSSE,
+  clearPendingSessionUpdates,
+  capturePendingSessionBoundary
 };

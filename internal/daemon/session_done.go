@@ -225,20 +225,8 @@ func (s *Server) markSessionDoneAndCleanup(ctx context.Context, sess *Session, a
 		return errors.New("nil session or database")
 	}
 	wasRunning := s.headless != nil && s.headless.IsRunning(sess.ID)
-	hadTmux := sess.TmuxName != "" && sess.TmuxName != "(deleted)"
-
-	if s.isLocalHost(sess.Host) {
-		if s.headless != nil {
-			s.headless.CleanupSessionRuntime(sess.ID, sess.NativeID)
-		}
-		if s.authBroker != nil {
-			s.authBroker.CancelSession(sess.ID)
-		}
-		s.clearSubagents(sess.ID, sess.NativeID)
-		if hadTmux {
-			_ = tmux.Kill(ctx, sess.TmuxName)
-		}
-	}
+	tmuxName := sess.TmuxName
+	hadTmux := tmuxName != "" && tmuxName != "(deleted)"
 
 	now := time.Now().UTC()
 	if hadTmux || wasRunning || sess.State == StateWorking || sess.State == StateBlocked || activity != "" {
@@ -260,9 +248,25 @@ func (s *Server) markSessionDoneAndCleanup(ctx context.Context, sess *Session, a
 	}
 	sess.MetadataUpdatedAt = now
 
+	// Persist done/ended state before runtime cleanup so worker-exit or subagent callbacks cannot re-enter task completion.
 	if err := s.db.SaveSession(sess); err != nil {
 		return err
 	}
+
+	if s.isLocalHost(sess.Host) {
+		if s.headless != nil {
+			s.headless.CleanupSessionRuntime(sess.ID, sess.NativeID)
+		}
+		if s.authBroker != nil {
+			s.authBroker.CancelSession(sess.ID)
+		}
+		s.clearSubagentDiskCache(sess.ID, sess.NativeID)
+		s.clearInMemorySubagents(sess.ID, sess.NativeID)
+		if hadTmux {
+			_ = tmux.Kill(ctx, tmuxName)
+		}
+	}
+
 	s.broadcast(sess)
 	return nil
 }
@@ -270,6 +274,15 @@ func (s *Server) markSessionDoneAndCleanup(ctx context.Context, sess *Session, a
 func (s *Server) completeTaskWorkerSessions(task *Task, triggerSess *Session, activity string) {
 	if task == nil || s == nil || s.db == nil {
 		return
+	}
+	if task.ID != "" {
+		if _, loaded := s.completingTasks.LoadOrStore(task.ID, struct{}{}); loaded {
+			for i := range task.Workers {
+				task.Workers[i].IsActive = false
+			}
+			return
+		}
+		defer s.completingTasks.Delete(task.ID)
 	}
 
 	seen := make(map[string]bool)
@@ -305,54 +318,63 @@ func (s *Server) completeTaskWorkerSessions(task *Task, triggerSess *Session, ac
 		if sess.IsSupervisor {
 			continue
 		}
-
-		if !s.isLocalHost(sess.Host) {
-			sess.IsDone = true
-			sess.IsLater = false
-			sess.State = StateEnded
-			sess.MetadataUpdatedAt = time.Now().UTC()
-			_ = s.db.SaveSession(sess)
-			s.broadcast(sess)
-
-			if hostRec := s.resolveHost(sess.Host); hostRec != nil && hostRec.URL != "" {
-				targetURL := fmt.Sprintf("%s/v1/sessions/control", strings.TrimSuffix(hostRec.URL, "/"))
-				payload, _ := json.Marshal(map[string]string{
-					"id":     sess.ID,
-					"action": "done",
-				})
-				token := s.configuredToken
-				if token == "" {
-					token = os.Getenv("ACKBAR_TOKEN")
-				}
-				go func(u string, b []byte, tok string) {
-					client := &http.Client{Timeout: 3 * time.Second}
-					req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(b))
-					if err == nil {
-						req.Header.Set("Content-Type", "application/json")
-						if tok != "" {
-							req.Header.Set("Authorization", "Bearer "+tok)
-							req.Header.Set("X-Ackbar-Token", tok)
-						}
-						resp, err := client.Do(req)
-						if err == nil {
-							_ = resp.Body.Close()
-						}
-					}
-				}(targetURL, payload, token)
-			}
+		if sess.IsDone && (sess.State == StateEnded || !s.isLocalHost(sess.Host)) {
+			continue
+		}
+		if _, loaded := s.completingSessions.LoadOrStore(sess.ID, struct{}{}); loaded {
 			continue
 		}
 
-		isActivelyMidTurn := (s.headless != nil && s.headless.IsRunning(sess.ID)) || sess.State == StateWorking
-		if isActivelyMidTurn && activity != "Completed (N15)" {
-			sess.IsDone = true
-			sess.IsLater = false
-			sess.MetadataUpdatedAt = time.Now().UTC()
-			_ = s.db.SaveSession(sess)
-			s.broadcast(sess)
-		} else {
-			_ = s.markSessionDoneAndCleanup(context.Background(), sess, activity)
-		}
+		func() {
+			defer s.completingSessions.Delete(sess.ID)
+			if !s.isLocalHost(sess.Host) {
+				sess.IsDone = true
+				sess.IsLater = false
+				sess.State = StateEnded
+				sess.MetadataUpdatedAt = time.Now().UTC()
+				_ = s.db.SaveSession(sess)
+				s.broadcast(sess)
+
+				if hostRec := s.resolveHost(sess.Host); hostRec != nil && hostRec.URL != "" {
+					targetURL := fmt.Sprintf("%s/v1/sessions/control", strings.TrimSuffix(hostRec.URL, "/"))
+					payload, _ := json.Marshal(map[string]string{
+						"id":     sess.ID,
+						"action": "done",
+					})
+					token := s.configuredToken
+					if token == "" {
+						token = os.Getenv("ACKBAR_TOKEN")
+					}
+					go func(u string, b []byte, tok string) {
+						client := &http.Client{Timeout: 3 * time.Second}
+						req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(b))
+						if err == nil {
+							req.Header.Set("Content-Type", "application/json")
+							if tok != "" {
+								req.Header.Set("Authorization", "Bearer "+tok)
+								req.Header.Set("X-Ackbar-Token", tok)
+							}
+							resp, err := client.Do(req)
+							if err == nil {
+								_ = resp.Body.Close()
+							}
+						}
+					}(targetURL, payload, token)
+				}
+				return
+			}
+
+			isActivelyMidTurn := (s.headless != nil && s.headless.IsRunning(sess.ID)) || sess.State == StateWorking
+			if isActivelyMidTurn && activity != "Completed (N15)" {
+				sess.IsDone = true
+				sess.IsLater = false
+				sess.MetadataUpdatedAt = time.Now().UTC()
+				_ = s.db.SaveSession(sess)
+				s.broadcast(sess)
+			} else {
+				_ = s.markSessionDoneAndCleanup(context.Background(), sess, activity)
+			}
+		}()
 	}
 
 	for i := range task.Workers {

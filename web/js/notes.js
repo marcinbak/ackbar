@@ -20,6 +20,7 @@ let viewArchived = false;
 let searchQuery = '';
 let isLoading = false;
 let isOffline = false;
+let notesDirty = false;
 let errorMessage = '';
 let pendingRetryFn = null;
 
@@ -45,6 +46,12 @@ function cancelPendingToggleSave(noteId) {
 
 function el(id) {
   return document.getElementById(id);
+}
+
+function isNotesViewVisible() {
+  const view = el('notesView');
+  if (!view) return true;
+  return view.style.display !== 'none';
 }
 
 function getActiveWorkspaceId() {
@@ -102,6 +109,9 @@ export function setNotesOffline(offline) {
 }
 
 export async function refreshNotes({ federated = false } = {}) {
+  if (notesDirty && isNotesViewVisible()) {
+    renderNotes();
+  }
   const showSkeleton = allNotes.length === 0;
   let skeletonTimer = null;
   if (showSkeleton) {
@@ -265,6 +275,12 @@ function createNoteCard(note) {
 }
 
 export function renderNotes() {
+  if (!isNotesViewVisible()) {
+    notesDirty = true;
+    return;
+  }
+  notesDirty = false;
+
   const skeleton = el('notesSkeletonGrid');
   const emptyBox = el('notesEmptyState');
   const content = el('notesGridContent');

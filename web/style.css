@@ -909,7 +909,6 @@ body, html {
   display: inline-block;
   animation: spinWorking 2.5s linear infinite;
   transform-origin: center center;
-  filter: drop-shadow(0 0 4px rgba(245, 158, 11, 0.4));
 }
 
 @keyframes pulseWaiting {
@@ -920,7 +919,6 @@ body, html {
 .state-waiting-pulse {
   display: inline-block;
   animation: pulseWaiting 2.2s ease-in-out infinite;
-  filter: drop-shadow(0 0 4px rgba(6, 182, 212, 0.45));
 }
 
 /* Modal Fast Loading Spinner */
@@ -941,9 +939,8 @@ body, html {
 
 /* Unread Indicator Pulse */
 @keyframes unreadPulse {
-  0% { transform: scale(0.9); opacity: 0.8; box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.7); }
-  70% { transform: scale(1.1); opacity: 1; box-shadow: 0 0 0 5px rgba(6, 182, 212, 0); }
-  100% { transform: scale(0.9); opacity: 0.8; box-shadow: 0 0 0 0 rgba(6, 182, 212, 0); }
+  0%, 100% { transform: scale(0.9); opacity: 0.65; }
+  50% { transform: scale(1.15); opacity: 1; }
 }
 
 .unread-dot {
@@ -1004,10 +1001,38 @@ body, html {
 
 @keyframes pulse-danger {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4);
+    transform: scale(1);
+    opacity: 1;
   }
   50% {
-    box-shadow: 0 0 5px 2px rgba(239, 68, 68, 0.25);
+    transform: scale(1.04);
+    opacity: 0.72;
+  }
+}
+
+body.page-hidden *,
+body.page-hidden *::before,
+body.page-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .state-working-spinner,
+  .state-waiting-pulse,
+  .unread-dot,
+  .tab-unread-dot,
+  .badge-ctx.context-danger,
+  .pulse-danger,
+  .chat-subagents-pulse,
+  .chat-activity-spinner,
+  .chat-streaming-cursor,
+  .chat-attachment-spinner,
+  .modal-loading-spinner,
+  .fleet-step-spinner,
+  .chat-msg.speaking,
+  .btn-chat-mic.listening,
+  .btn-chat-live-voice.active {
+    animation-play-state: paused !important;
   }
 }
 
@@ -4459,9 +4484,8 @@ body, html {
 }
 
 @keyframes subagents-pulse-anim {
-  0% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
-  70% { transform: scale(1.1); opacity: 1; box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); }
-  100% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.15); opacity: 1; }
 }
 
 .chat-subagents-icon {
