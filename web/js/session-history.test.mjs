@@ -105,16 +105,18 @@ test('initial visit uses replaceState, subsequent visits use pushState, URL is n
   });
 
   nav.record({ id: 's1', native_id: 'n1' }, 'ws1');
+  const token = nav.getState().navToken;
+  assert.ok(token);
   assert.equal(browser.replaceCalls.length, 1);
   assert.equal(browser.pushCalls.length, 0);
-  assert.deepEqual(browser.replaceCalls[0].state, { ackbarNav: true, entryId: 1 });
+  assert.deepEqual(browser.replaceCalls[0].state, { ackbarNav: true, navToken: token, entryId: 1 });
   assert.equal(browser.replaceCalls[0].url, undefined);
   assert.equal(browser.getCurrentUrl(), 'http://127.0.0.1:7777/app');
 
   nav.record({ id: 's2' }, 'ws1');
   assert.equal(browser.replaceCalls.length, 1);
   assert.equal(browser.pushCalls.length, 1);
-  assert.deepEqual(browser.pushCalls[0].state, { ackbarNav: true, entryId: 2 });
+  assert.deepEqual(browser.pushCalls[0].state, { ackbarNav: true, navToken: token, entryId: 2 });
   assert.equal(browser.pushCalls[0].url, undefined);
   assert.equal(browser.getCurrentUrl(), 'http://127.0.0.1:7777/app');
   assert.equal(browser.stack.length, 2);
@@ -202,7 +204,11 @@ test('caps entries at maxEntries (default 20) and bounces back at oldest retaine
   browser.historyObj.back();
   assert.equal(visited[visited.length - 1], 's3');
   assert.equal(nav.getState().cursor, 0);
-  assert.deepEqual(browser.historyObj.state, { ackbarNav: true, entryId: 3 });
+  assert.deepEqual(browser.historyObj.state, {
+    ackbarNav: true,
+    navToken: nav.getState().navToken,
+    entryId: 3,
+  });
 });
 
 test('deleted middle entry is skipped transparently on both Back and Forward', () => {
@@ -433,4 +439,170 @@ test('initSessionHistory is idempotent, ignores non-ackbarNav popstate, and rese
   }
 
   assert.equal(browser.windowObj.listenerCount('popstate'), 0);
+});
+
+test('popstate with stale navToken from a prior load is ignored', () => {
+  const browser = createMockBrowser();
+  const visited = [];
+
+  const prevNav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      visited.push(`prev:${entry.sessionId}`);
+      return true;
+    },
+  });
+  prevNav.record({ id: 'old-1' }, 'ws1');
+  prevNav.record({ id: 'old-2' }, 'ws1');
+  const staleState = browser.historyObj.state;
+  prevNav.destroy();
+
+  const currNav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      visited.push(`curr:${entry.sessionId}`);
+      return true;
+    },
+  });
+  currNav.record({ id: 'new-1' }, 'ws1');
+
+  browser.windowObj.dispatchEvent({
+    type: 'popstate',
+    state: { ...staleState, entryId: 1 },
+  });
+
+  assert.deepEqual(visited, []);
+  assert.equal(currNav.getState().cursor, 0);
+  assert.equal(currNav.getState().lastBrowserEntryId, 1);
+});
+
+test('re-recording active session after deleting newer entry syncs browser history slot', () => {
+  const browser = createMockBrowser();
+  const visited = [];
+  const nav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      visited.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  nav.record({ id: 's1' }, 'ws1');
+  nav.record({ id: 's2' }, 'ws1');
+  nav.record({ id: 's3' }, 'ws1');
+
+  nav.removeSession('s3');
+  const synced = nav.record({ id: 's2' }, 'ws1');
+  assert.equal(synced, true);
+  assert.equal(nav.getState().entries[1].entryId, nav.getState().lastBrowserEntryId);
+
+  browser.historyObj.back();
+  assert.deepEqual(visited, ['s1']);
+  assert.equal(nav.getState().cursor, 0);
+});
+
+test('deleting index-0 current entry leaves cursor at -1 and supports both re-record and forward', () => {
+  const browser = createMockBrowser();
+  const visited = [];
+  const nav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      visited.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  nav.record({ id: 's1' }, 'ws1');
+  nav.record({ id: 's2' }, 'ws1');
+  browser.historyObj.back();
+  assert.deepEqual(visited, ['s1']);
+  assert.equal(nav.getState().cursor, 0);
+
+  nav.removeSession('s1');
+  assert.equal(nav.getState().cursor, -1);
+  assert.deepEqual(nav.getState().entries.map(e => e.sessionId), ['s2']);
+
+  // Activating s2 after deleting s1 truncates forward remnant, uses replaceState, and allows Back from s3 -> s2.
+  nav.record({ id: 's2' }, 'ws1');
+  nav.record({ id: 's3' }, 'ws1');
+  browser.historyObj.back();
+  assert.deepEqual(visited, ['s1', 's2']);
+
+  // Second scenario: delete index-0 current entry and press Forward without re-recording s2.
+  const browser2 = createMockBrowser();
+  const visited2 = [];
+  const nav2 = createSessionHistory({
+    windowObj: browser2.windowObj,
+    historyObj: browser2.historyObj,
+    onNavigate: (entry) => {
+      visited2.push(entry.sessionId);
+      return true;
+    },
+  });
+  nav2.record({ id: 's1' }, 'ws1');
+  nav2.record({ id: 's2' }, 'ws1');
+  browser2.historyObj.back();
+  nav2.removeSession('s1');
+  assert.equal(nav2.getState().cursor, -1);
+
+  browser2.historyObj.forward();
+  assert.deepEqual(visited2, ['s1', 's2']);
+  assert.equal(nav2.getState().cursor, 0);
+});
+
+test('collapsing adjacent duplicates preserves cursor entryId when cursor is on earlier duplicate', () => {
+  const browser = createMockBrowser();
+  const visited = [];
+  const nav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      visited.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  nav.record({ id: 's1' }, 'ws1');
+  nav.record({ id: 's2' }, 'ws1');
+  nav.record({ id: 's1' }, 'ws1');
+
+  browser.historyObj.back();
+  browser.historyObj.back();
+  assert.equal(nav.getState().cursor, 0);
+
+  nav.removeSession('s2');
+  const st = nav.getState();
+  assert.equal(st.entries.length, 1);
+  assert.equal(st.entries[0].entryId, 1);
+  assert.equal(st.cursor, 0);
+
+  nav.record({ id: 's4' }, 'ws1');
+  browser.historyObj.back();
+  assert.deepEqual(visited, ['s2', 's1', 's1']);
+  assert.equal(nav.getState().cursor, 0);
+});
+
+test('migrateSessionId updates nativeId so removing old nativeId does not remove migrated entry', () => {
+  const browser = createMockBrowser();
+  const nav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+  });
+
+  nav.record({ id: 's1', native_id: 'u1' }, 'ws1');
+  nav.migrateSessionId('s1', 's2', 'ws1', 'u2');
+
+  nav.removeSession('s1', 'u1');
+  const st = nav.getState();
+  assert.equal(st.entries.length, 1);
+  assert.deepEqual(st.entries[0], {
+    entryId: 1,
+    sessionId: 's2',
+    nativeId: 'u2',
+    workspaceId: 'ws1',
+  });
 });

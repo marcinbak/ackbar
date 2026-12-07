@@ -20,7 +20,11 @@ import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetCha
 import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { notifyWorkspaceSelectorRender } from './workspaces.js';
 import { refreshNotes, setNotesOffline } from './notes.js';
-import { removeSessionFromHistory } from './session-history.js';
+import {
+  removeSessionFromHistory,
+  runWithoutHistoryRecording,
+  recordSessionVisit
+} from './session-history.js';
 
 let workspacesRefreshTimer = null;
 function triggerWorkspacesRefresh() {
@@ -119,14 +123,20 @@ function connectSSE() {
             const nativeId = updatedSess.native_id;
             state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
             removeSessionFromHistory(targetId, nativeId);
-            closeTab(targetId);
-            if (nativeId) closeTab(nativeId);
-            closeTab(`details_${targetId}`);
-            if (nativeId) closeTab(`details_${nativeId}`);
-            for (const [tId, tabObj] of state.openTabs.entries()) {
-              if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
-                closeTab(tId);
+            runWithoutHistoryRecording(() => {
+              closeTab(targetId);
+              if (nativeId) closeTab(nativeId);
+              closeTab(`details_${targetId}`);
+              if (nativeId) closeTab(`details_${nativeId}`);
+              for (const [tId, tabObj] of state.openTabs.entries()) {
+                if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
+                  closeTab(tId);
+                }
               }
+            });
+            const survivingTab = state.activeTabId ? state.openTabs.get(state.activeTabId) : null;
+            if (survivingTab?.type === 'terminal' && survivingTab.session?.id) {
+              recordSessionVisit(survivingTab.session, state.activeWorkspaceId);
             }
             scheduleRenderTree(100);
             return;

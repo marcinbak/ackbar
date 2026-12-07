@@ -1016,7 +1016,7 @@ function closeTab(tabId, options = {}) {
 function migrateTabId(oldId, newId, session) {
   if (!oldId || !newId || oldId === newId) return;
   migrateChatDraft(oldId, newId);
-  migrateSessionHistoryId(oldId, newId, session?.workspace_id || '');
+  migrateSessionHistoryId(oldId, newId, session?.workspace_id || '', session?.native_id ?? '');
 
   const tab = state.openTabs.get(oldId);
   if (tab) {

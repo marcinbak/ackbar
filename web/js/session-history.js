@@ -6,7 +6,7 @@ function collapseAdjacentDuplicates(list, cursorIdx) {
     const entry = list[i];
     const last = collapsed[collapsed.length - 1];
     if (last && last.sessionId === entry.sessionId) {
-      if (entry.entryId >= last.entryId) {
+      if (entry.entryId >= last.entryId && newCursor !== collapsed.length - 1) {
         collapsed[collapsed.length - 1] = entry;
       }
       if (i === cursorIdx) {
@@ -23,6 +23,10 @@ function collapseAdjacentDuplicates(list, cursorIdx) {
   return { entries: collapsed, cursor: newCursor };
 }
 
+function generateNavToken() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function createSessionHistory({
   maxEntries = 20,
   historyObj,
@@ -36,6 +40,7 @@ export function createSessionHistory({
     : (win?.history || (typeof history !== 'undefined' ? history : null));
   let navHandler = typeof onNavigate === 'function' ? onNavigate : null;
 
+  let navToken = generateNavToken();
   let entries = [];
   let cursor = -1;
   let nextEntryId = 1;
@@ -70,7 +75,7 @@ export function createSessionHistory({
   }
 
   function handlePopState(event) {
-    if (!event?.state?.ackbarNav) return;
+    if (!event?.state?.ackbarNav || event.state.navToken !== navToken) return;
 
     const incomingId = event.state.entryId;
     if (typeof incomingId !== 'number' || !Number.isFinite(incomingId)) return;
@@ -110,12 +115,31 @@ export function createSessionHistory({
 
   function record(session, workspaceId = '', { replace = false } = {}) {
     if (isNavigating || suppressRecording > 0 || !session?.id) return false;
-    if (cursor >= 0 && entries[cursor]?.sessionId === session.id) return false;
 
-    const useReplace = entries.length === 0 || Boolean(replace);
-    if (cursor >= 0 && cursor < entries.length - 1) {
+    const current = cursor >= 0 ? entries[cursor] : null;
+    if (current && current.sessionId === session.id) {
+      if (current.entryId === lastBrowserEntryId) return false;
+      if (cursor < entries.length - 1) {
+        entries.splice(cursor + 1);
+      }
+      const entryId = nextEntryId++;
+      entries[cursor] = {
+        entryId,
+        sessionId: session.id,
+        nativeId: session.native_id || '',
+        workspaceId: workspaceId || session.workspace_id || '',
+      };
+      lastBrowserEntryId = entryId;
+      try {
+        hist?.replaceState?.({ ackbarNav: true, navToken, entryId }, '');
+      } catch (_) {}
+      return true;
+    }
+
+    if (cursor < entries.length - 1) {
       entries.splice(cursor + 1);
     }
+    const useReplace = entries.length === 0 || Boolean(replace);
     if (useReplace && entries.length > 0) {
       entries.pop();
     }
@@ -144,9 +168,9 @@ export function createSessionHistory({
 
     try {
       if (useReplace) {
-        hist?.replaceState?.({ ackbarNav: true, entryId }, '');
+        hist?.replaceState?.({ ackbarNav: true, navToken, entryId }, '');
       } else {
-        hist?.pushState?.({ ackbarNav: true, entryId }, '');
+        hist?.pushState?.({ ackbarNav: true, navToken, entryId }, '');
       }
     } catch (_) {}
 
@@ -176,24 +200,23 @@ export function createSessionHistory({
       return;
     }
 
-    if (targetIdx === -1) {
-      targetIdx = 0;
-    }
-
     const collapsed = collapseAdjacentDuplicates(kept, targetIdx);
     entries = collapsed.entries;
     cursor = collapsed.cursor;
   }
 
-  function migrateSessionId(oldId, newId, workspaceId = '') {
+  function migrateSessionId(oldId, newId, workspaceId = '', nativeId = undefined) {
     if (!oldId || !newId || entries.length === 0) return;
-    if (oldId === newId && !workspaceId) return;
+    if (oldId === newId && !workspaceId && nativeId === undefined) return;
 
     for (let i = 0; i < entries.length; i++) {
       if (entries[i].sessionId === oldId) {
         entries[i].sessionId = newId;
         if (workspaceId) {
           entries[i].workspaceId = workspaceId;
+        }
+        if (nativeId !== undefined) {
+          entries[i].nativeId = nativeId;
         }
       }
     }
@@ -242,6 +265,7 @@ export function createSessionHistory({
 
   function reset() {
     destroy();
+    navToken = generateNavToken();
     entries = [];
     cursor = -1;
     nextEntryId = 1;
@@ -253,6 +277,7 @@ export function createSessionHistory({
 
   function getState() {
     return {
+      navToken,
       entries: entries.map(e => ({ ...e })),
       cursor,
       nextEntryId,
@@ -304,9 +329,9 @@ export function removeSessionFromHistory(sessionId, nativeId = '') {
   singleton.removeSession(sessionId, nativeId);
 }
 
-export function migrateSessionHistoryId(oldId, newId, workspaceId = '') {
+export function migrateSessionHistoryId(oldId, newId, workspaceId = '', nativeId = undefined) {
   if (!singleton) return;
-  singleton.migrateSessionId(oldId, newId, workspaceId);
+  singleton.migrateSessionId(oldId, newId, workspaceId, nativeId);
 }
 
 export function runWithoutHistoryRecording(fn) {

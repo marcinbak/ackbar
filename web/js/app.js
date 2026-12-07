@@ -93,7 +93,12 @@ import { updateStatusbar, resetStatusbar } from './statusbar.js';
 import { copyTextToClipboard } from './chat.js';
 import { initWorkBoard, syncWorkBoardToActiveWorkspace, getAppMode, switchAppMode } from './tasks.js';
 import { initNotes } from './notes.js';
-import { initSessionHistory, removeSessionFromHistory } from './session-history.js';
+import {
+  initSessionHistory,
+  removeSessionFromHistory,
+  runWithoutHistoryRecording,
+  recordSessionVisit
+} from './session-history.js';
 
 
 const CREATE_WORKSPACE_OPTION = '__create_workspace__';
@@ -118,9 +123,11 @@ registerWorkspaceSelectorRenderer(renderWorkspaceSelector);
 
 function navigateToHistoryEntry(entry) {
   const list = Array.isArray(state.sessions) ? state.sessions : [];
+  const isShellTab = typeof entry.sessionId === 'string' && entry.sessionId.startsWith('shell_');
   const sess = list.find(s => s.id === entry.sessionId)
     || list.find(s => s.old_id && s.old_id === entry.sessionId)
-    || (entry.nativeId ? list.find(s => s.native_id && s.native_id === entry.nativeId) : null);
+    || state.openTabs.get(entry.sessionId)?.session
+    || (!isShellTab && entry.nativeId ? list.find(s => s.native_id && s.native_id === entry.nativeId) : null);
   if (!sess) return false;
 
   if (getAppMode() !== 'workspace') {
@@ -623,14 +630,20 @@ function setupEventListeners() {
           const nativeId = sess.native_id;
           state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
           removeSessionFromHistory(targetId, nativeId);
-          closeTab(targetId);
-          if (nativeId) closeTab(nativeId);
-          closeTab(`details_${targetId}`);
-          if (nativeId) closeTab(`details_${nativeId}`);
-          for (const [tId, tabObj] of state.openTabs.entries()) {
-            if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
-              closeTab(tId);
+          runWithoutHistoryRecording(() => {
+            closeTab(targetId);
+            if (nativeId) closeTab(nativeId);
+            closeTab(`details_${targetId}`);
+            if (nativeId) closeTab(`details_${nativeId}`);
+            for (const [tId, tabObj] of state.openTabs.entries()) {
+              if (tabObj.session && (tabObj.session.id === targetId || (nativeId && tabObj.session.native_id === nativeId))) {
+                closeTab(tId);
+              }
             }
+          });
+          const survivingTab = state.activeTabId ? state.openTabs.get(state.activeTabId) : null;
+          if (survivingTab?.type === 'terminal' && survivingTab.session?.id) {
+            recordSessionVisit(survivingTab.session, state.activeWorkspaceId);
           }
           if (state.inspectorState && (state.inspectorState.sessionId === targetId || (nativeId && state.inspectorState.sessionId === nativeId))) {
             closeInspectorPane();
