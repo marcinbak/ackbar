@@ -20,6 +20,7 @@ import { renderSubagentsBar, fetchRunningSubagents, loadChatTranscript, resetCha
 import { getAppMode, refreshWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { notifyWorkspaceSelectorRender } from './workspaces.js';
 import { refreshNotes, setNotesOffline } from './notes.js';
+import { removeSessionFromHistory } from './session-history.js';
 
 let workspacesRefreshTimer = null;
 function triggerWorkspacesRefresh() {
@@ -117,6 +118,7 @@ function connectSSE() {
             const targetName = updatedSess.name;
             const nativeId = updatedSess.native_id;
             state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
+            removeSessionFromHistory(targetId, nativeId);
             closeTab(targetId);
             if (nativeId) closeTab(nativeId);
             closeTab(`details_${targetId}`);

@@ -39,6 +39,11 @@ import { showTabContextMenu } from './context-menu.js';
 import { fetchSessions } from './api.js';
 import { toggleCommandPalette } from './palette.js';
 import { renderTree, scheduleRenderTree, updateTreeActiveSelection } from './tree.js';
+import {
+  recordSessionVisit,
+  migrateSessionHistoryId,
+  runWithoutHistoryRecording
+} from './session-history.js';
 
 
 function isAuxiliaryInputFocused(chatInputEl) {
@@ -945,6 +950,10 @@ function activateTab(tabId) {
 
   savePersistedTabs();
   updateTreeActiveSelection(tabId);
+  const currentTab = state.openTabs.get(tabId);
+  if (currentTab?.type === 'terminal' && currentTab.session?.id) {
+    recordSessionVisit(currentTab.session, state.activeWorkspaceId);
+  }
 }
 
 // Close Tab
@@ -1007,6 +1016,7 @@ function closeTab(tabId, options = {}) {
 function migrateTabId(oldId, newId, session) {
   if (!oldId || !newId || oldId === newId) return;
   migrateChatDraft(oldId, newId);
+  migrateSessionHistoryId(oldId, newId, session?.workspace_id || '');
 
   const tab = state.openTabs.get(oldId);
   if (tab) {
@@ -1181,66 +1191,73 @@ function restorePersistedTabs() {
 
     const activeId = localStorage.getItem('ackbar_active_tab_id');
 
-    if (isHideTabsEnabled()) {
-      const resolvedItems = [];
+    runWithoutHistoryRecording(() => {
+      if (isHideTabsEnabled()) {
+        const resolvedItems = [];
+        list.forEach(item => {
+          if (item && item.sessionId && (!item.type || item.type === 'terminal')) {
+            const sess = state.sessions.find(s => s.id === item.sessionId || s.old_id === item.sessionId);
+            if (sess) {
+              resolvedItems.push({ item, sess, resolvedTabId: sess.id });
+            }
+          }
+        });
+        if (resolvedItems.length === 0) return;
+
+        let chosen = null;
+        if (activeId) {
+          chosen = resolvedItems.find(entry =>
+            entry.item.tabId === activeId ||
+            entry.resolvedTabId === activeId ||
+            entry.sess.id === activeId ||
+            entry.sess.old_id === activeId
+          );
+        }
+        if (!chosen) {
+          chosen = resolvedItems[resolvedItems.length - 1];
+        }
+        if (chosen) {
+          openSessionInTab(chosen.sess);
+        }
+        return;
+      }
+
+      const seenTabKeys = new Set();
+      const seenTmuxKeys = new Set();
+
       list.forEach(item => {
         if (item && item.sessionId && (!item.type || item.type === 'terminal')) {
           const sess = state.sessions.find(s => s.id === item.sessionId || s.old_id === item.sessionId);
           if (sess) {
-            resolvedItems.push({ item, sess, resolvedTabId: sess.id });
+            const tabKey = `terminal:${sess.id}`;
+            if (seenTabKeys.has(tabKey)) return;
+            seenTabKeys.add(tabKey);
+
+            if (sess.tmux_name) {
+              const tmuxKey = `${sess.host || 'local'}:${sess.tmux_name}`;
+              if (seenTmuxKeys.has(tmuxKey)) return;
+              seenTmuxKeys.add(tmuxKey);
+            }
+            openSessionInTab(sess);
           }
         }
       });
-      if (resolvedItems.length === 0) return;
 
-      let chosen = null;
       if (activeId) {
-        chosen = resolvedItems.find(entry =>
-          entry.item.tabId === activeId ||
-          entry.resolvedTabId === activeId ||
-          entry.sess.id === activeId ||
-          entry.sess.old_id === activeId
-        );
-      }
-      if (!chosen) {
-        chosen = resolvedItems[resolvedItems.length - 1];
-      }
-      if (chosen) {
-        openSessionInTab(chosen.sess);
-      }
-      return;
-    }
-
-    const seenTabKeys = new Set();
-    const seenTmuxKeys = new Set();
-
-    list.forEach(item => {
-      if (item && item.sessionId && (!item.type || item.type === 'terminal')) {
-        const sess = state.sessions.find(s => s.id === item.sessionId || s.old_id === item.sessionId);
-        if (sess) {
-          const tabKey = `terminal:${sess.id}`;
-          if (seenTabKeys.has(tabKey)) return;
-          seenTabKeys.add(tabKey);
-
-          if (sess.tmux_name) {
-            const tmuxKey = `${sess.host || 'local'}:${sess.tmux_name}`;
-            if (seenTmuxKeys.has(tmuxKey)) return;
-            seenTmuxKeys.add(tmuxKey);
+        if (state.openTabs.has(activeId)) {
+          activateTab(activeId);
+        } else {
+          const migratedSess = state.sessions.find(s => s.old_id === activeId);
+          if (migratedSess && state.openTabs.has(migratedSess.id)) {
+            activateTab(migratedSess.id);
           }
-          openSessionInTab(sess);
         }
       }
     });
 
-    if (activeId) {
-      if (state.openTabs.has(activeId)) {
-        activateTab(activeId);
-      } else {
-        const migratedSess = state.sessions.find(s => s.old_id === activeId);
-        if (migratedSess && state.openTabs.has(migratedSess.id)) {
-          activateTab(migratedSess.id);
-        }
-      }
+    const activeTab = state.activeTabId ? state.openTabs.get(state.activeTabId) : null;
+    if (activeTab?.type === 'terminal' && activeTab.session?.id) {
+      recordSessionVisit(activeTab.session, state.activeWorkspaceId, { replace: true });
     }
   } catch (e) {}
 }

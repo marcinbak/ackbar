@@ -1,6 +1,6 @@
 // Ackbar GUI Application Main Entrypoint (ES Module)
 import { state, el, saveCollapsedGroups } from './state.js';
-import { getActiveWorkspace, saveStoredWorkspaceId, registerWorkspaceSelectorRenderer } from './workspaces.js';
+import { getActiveWorkspace, saveStoredWorkspaceId, registerWorkspaceSelectorRenderer, sessionMatchesWorkspace } from './workspaces.js';
 import './auth.js';
 import {
   configureMarked,
@@ -91,8 +91,9 @@ import {
 } from './modals.js';
 import { updateStatusbar, resetStatusbar } from './statusbar.js';
 import { copyTextToClipboard } from './chat.js';
-import { initWorkBoard, syncWorkBoardToActiveWorkspace } from './tasks.js';
+import { initWorkBoard, syncWorkBoardToActiveWorkspace, getAppMode, switchAppMode } from './tasks.js';
 import { initNotes } from './notes.js';
+import { initSessionHistory, removeSessionFromHistory } from './session-history.js';
 
 
 const CREATE_WORKSPACE_OPTION = '__create_workspace__';
@@ -115,8 +116,42 @@ function renderWorkspaceSelector() {
 }
 registerWorkspaceSelectorRenderer(renderWorkspaceSelector);
 
+function navigateToHistoryEntry(entry) {
+  const list = Array.isArray(state.sessions) ? state.sessions : [];
+  const sess = list.find(s => s.id === entry.sessionId)
+    || list.find(s => s.old_id && s.old_id === entry.sessionId)
+    || (entry.nativeId ? list.find(s => s.native_id && s.native_id === entry.nativeId) : null);
+  if (!sess) return false;
+
+  if (getAppMode() !== 'workspace') {
+    switchAppMode('workspace');
+  }
+
+  const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+  let targetWsId = sess.workspace_id || '';
+  if (!targetWsId) {
+    const matchedWs = workspaces.find(ws => sessionMatchesWorkspace(sess, ws));
+    if (matchedWs) targetWsId = matchedWs.id;
+  }
+  if (!targetWsId) {
+    targetWsId = entry.workspaceId || '';
+  }
+
+  if (targetWsId && targetWsId !== state.activeWorkspaceId && workspaces.some(ws => ws && ws.id === targetWsId)) {
+    state.activeWorkspaceId = targetWsId;
+    saveStoredWorkspaceId(targetWsId);
+    renderWorkspaceSelector();
+    renderTree();
+    syncWorkBoardToActiveWorkspace();
+  }
+
+  openSessionInTab(sess);
+  return true;
+}
+
 async function init() {
   setupEventListeners();
+  initSessionHistory({ onNavigate: navigateToHistoryEntry });
   initWorkBoard();
   initNotes();
   await fetchVersion();
@@ -587,6 +622,7 @@ function setupEventListeners() {
           const targetName = sess.name;
           const nativeId = sess.native_id;
           state.sessions = state.sessions.filter(s => s.id !== targetId && s.name !== targetName && (!nativeId || s.native_id !== nativeId));
+          removeSessionFromHistory(targetId, nativeId);
           closeTab(targetId);
           if (nativeId) closeTab(nativeId);
           closeTab(`details_${targetId}`);
