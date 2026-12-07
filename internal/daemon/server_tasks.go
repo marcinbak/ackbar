@@ -303,7 +303,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 				sessState := StateIdle
 				for _, w := range t.Workers {
 					if w.IsActive {
-						if sSess, _ := s.db.GetSession(w.SessionID); sSess != nil && sSess.State == StateWorking {
+						if sSess, _ := s.db.GetSession(w.SessionID); sSess != nil && (sSess.State == StateWorking || (sSess.State == StateIdle && s.effectiveRunningSubagents(sSess) > 0)) {
 							sessState = StateWorking
 							break
 						}
@@ -517,7 +517,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 				for _, w := range existing.Workers {
 					if w.IsActive {
 						if sSess, _ := s.db.GetSession(w.SessionID); sSess != nil {
-							if sSess.State == StateWorking {
+							if sSess.State == StateWorking || (sSess.State == StateIdle && s.effectiveRunningSubagents(sSess) > 0) {
 								sessState = StateWorking
 								break
 							} else if sSess.State == StateIdle && (sSess.Activity == "" || sSess.Activity == "Session started") {

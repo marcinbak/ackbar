@@ -11,6 +11,7 @@ import {
   formatRelativeTime,
   formatFullDateTime,
   formatHostLabel,
+  isSessionWaiting,
   getStateEmoji,
   getStateText,
   getAgentBadgeHtml,
@@ -70,8 +71,8 @@ function isSessionDone(sess) {
   const settings = state.settings || {};
   if (settings.auto_done_enabled === 'false') return false;
 
-  // Active agent states (1 = Working, 2 = Question) are never auto-done
-  if (sess.state === 1 || sess.state === 2) return false;
+  // Active agent states (1 = Working, 2 = Question) and waiting-on-background sessions are never auto-done
+  if (sess.state === 1 || sess.state === 2 || isSessionWaiting(sess)) return false;
 
   const hours = parseFloat(settings.auto_done_hours || '24');
   if (isNaN(hours) || hours <= 0) return false;
@@ -853,7 +854,7 @@ function createSessionRowElement(session) {
   dot.className = 'session-state-dot';
   dot.innerHTML = getStateEmoji(session);
   const bgRunning = typeof session.running_subagents === 'number' ? session.running_subagents : 0;
-  const stateStr = session.state === 1 ? 'Work in progress (agent is working)' : (session.state === 2 ? 'Waiting for feedback (agent is asking a question)' : (session.state === 3 ? (bgRunning > 0 ? `Running ${bgRunning} background task(s) / subagent(s)` : 'Idle (ready for prompt)') : (session.state === 4 ? 'Ended (process terminated)' : (session.state === 5 ? 'Failed (process error)' : 'Not connected / Status unknown'))));
+  const stateStr = session.state === 1 ? 'Work in progress (agent is working)' : (session.state === 2 ? 'Waiting for feedback (agent is asking a question)' : (session.state === 3 ? (bgRunning > 0 ? `Waiting on ${bgRunning} background task(s) / subagent(s)` : 'Idle (ready for prompt)') : (session.state === 4 ? 'Ended (process terminated)' : (session.state === 5 ? 'Failed (process error)' : 'Not connected / Status unknown'))));
   dot.title = `Status: ${stateStr}\nMode: ${isManaged ? 'Live tmux session' : 'Observed process/transcript'}`;
 
   if (session.is_unread) {

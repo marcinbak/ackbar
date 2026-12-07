@@ -65,6 +65,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * Drag-and-drop ordering of session nodes and project groups.
 * **Animated Status Badges:**
   * `⚙️` *(animated spinner)* **WORKING:** Agent is actively generating or executing tools.
+  * `⏳` *(pulsing cyan)* **WAITING:** Turn idle while background tasks or subagents run (`running_subagents > 0`), exempt from `auto_done`.
   * `❓` **BLOCKED:** Agent is waiting for user confirmation or choice.
   * `✅` **IDLE:** Turn completed, awaiting next prompt.
   * `⏹️` **ENDED:** Process finished or cleared into a new turn.

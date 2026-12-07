@@ -829,8 +829,18 @@ async function openInVSCode(cwd, host = 'local') {
 
 
 // Session State Helpers
+function isSessionWaiting(session) {
+  return Boolean(
+    session &&
+    (session.state === 3 || session.state === 'idle') &&
+    typeof session.running_subagents === 'number' &&
+    session.running_subagents > 0
+  );
+}
+
 function getStateText(session) {
   if (!session) return 'Unknown';
+  if (isSessionWaiting(session)) return 'Waiting';
   switch (session.state) {
     case 1: return 'Working';
     case 2: return 'Blocked';
@@ -843,6 +853,7 @@ function getStateText(session) {
 
 function getStateRawEmoji(session) {
   if (!session) return '◌';
+  if (isSessionWaiting(session)) return '⏳';
   switch (session.state) {
     case 1: return '⚙️';
     case 2: return '❓';
@@ -855,15 +866,15 @@ function getStateRawEmoji(session) {
 
 function getStateEmoji(session) {
   if (!session) return '<span title="Standby / Unknown">◌</span>';
+  if (isSessionWaiting(session)) {
+    return `<span class="state-waiting-pulse" title="Waiting on ${session.running_subagents} background task(s) / subagent(s)">⏳</span>`;
+  }
   switch (session.state) {
     case 1: // StateWorking (work in progress - agent is working)
       return '<span class="state-working-spinner" title="Working (generating / executing tools)">⚙️</span>';
     case 2: // StateBlocked (waiting for feedback - agent is asking a question and waiting for response)
       return '<span title="Blocked (waiting for feedback / authorization)">❓</span>';
     case 3: // StateIdle (idle - ready for next prompt)
-      if (session.running_subagents > 0) {
-        return `<span class="state-working-spinner" title="Running ${session.running_subagents} background task(s) / subagent(s)">⚙️</span>`;
-      }
       return '<span title="Idle (ready for prompt)">✅</span>';
     case 4: // StateEnded (session terminated / exited)
       return '<span title="Ended (process terminated)">⏹️</span>';
@@ -1200,6 +1211,7 @@ export {
   formatHostLabel,
   formatRelativeTime,
   formatFullDateTime,
+  isSessionWaiting,
   getStateText,
   getStateRawEmoji,
   getStateEmoji,

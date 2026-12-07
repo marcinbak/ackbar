@@ -403,7 +403,7 @@ func (s *Server) sweepAutoDoneSessions(ctx context.Context) {
 		if !s.isLocalHost(sess.Host) {
 			continue
 		}
-		if sess.State == StateWorking || sess.State == StateBlocked {
+		if sess.State == StateWorking || sess.State == StateBlocked || s.effectiveRunningSubagents(sess) > 0 {
 			continue
 		}
 		if s.headless != nil {

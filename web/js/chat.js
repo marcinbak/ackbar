@@ -6791,7 +6791,7 @@ function resetChatComposer(tabObj) {
   if (tabObj.chatCancelBtn) tabObj.chatCancelBtn.style.display = 'none';
   if (tabObj.chatStatusBadge) {
     const bgCount = tabObj.session && typeof tabObj.session.running_subagents === 'number' ? tabObj.session.running_subagents : 0;
-    tabObj.chatStatusBadge.textContent = bgCount > 0 ? `⚙️ ${bgCount} running...` : '🟢 Ready';
+    tabObj.chatStatusBadge.textContent = bgCount > 0 ? `⏳ Waiting (${bgCount} background)` : '🟢 Ready';
   }
   updateComposerButtonState(tabObj);
   if (tabObj.chatInputEl && state.activeTabId === tabObj.id && tabObj.viewMode === 'chat' && !isAuxiliaryInputFocused(tabObj.chatInputEl)) {
@@ -6848,6 +6848,7 @@ function onSessionUpdated(updatedSess) {
 
     const prevState = tabObj.session.state;
     const prevBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
+    const nextRunningSubagents = typeof updatedSess.running_subagents === 'number' ? updatedSess.running_subagents : 0;
     tabObj.session = {
       ...tabObj.session,
       ...updatedSess,
@@ -6856,7 +6857,8 @@ function onSessionUpdated(updatedSess) {
       name: updatedSess.name || tabObj.session.name,
       model: updatedSess.model || '',
       effort: updatedSess.effort || '',
-      resolved_model: updatedSess.resolved_model || ''
+      resolved_model: updatedSess.resolved_model || '',
+      running_subagents: nextRunningSubagents
     };
     const nextBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
     if (updatedSess.state !== prevState || nextBlockedReq !== prevBlockedReq) {
@@ -6877,18 +6879,18 @@ function onSessionUpdated(updatedSess) {
       }
     }
 
-    if (typeof updatedSess.running_subagents === 'number') {
-      if (updatedSess.running_subagents === 0) {
+    if (nextRunningSubagents === 0) {
+      if (tabObj.runningSubagents && tabObj.runningSubagents.length > 0) {
         tabObj.runningSubagents = [];
         renderSubagentsBar(tabObj);
-      } else if (!tabObj.runningSubagents || tabObj.runningSubagents.length !== updatedSess.running_subagents) {
-        fetchRunningSubagents(tabObj);
       }
-      if (tabObj.chatStatusBadge && !isSessionWorking(updatedSess) && !isSessionBlocked(updatedSess)) {
-        tabObj.chatStatusBadge.textContent = updatedSess.running_subagents > 0
-          ? `⚙️ ${updatedSess.running_subagents} running...`
-          : '🟢 Ready';
-      }
+    } else if (!tabObj.runningSubagents || tabObj.runningSubagents.length !== nextRunningSubagents) {
+      fetchRunningSubagents(tabObj);
+    }
+    if (tabObj.chatStatusBadge && !isSessionWorking(updatedSess) && !isSessionBlocked(updatedSess)) {
+      tabObj.chatStatusBadge.textContent = nextRunningSubagents > 0
+        ? `⏳ Waiting (${nextRunningSubagents} background)`
+        : '🟢 Ready';
     }
 
     const working = isSessionWorking(updatedSess);

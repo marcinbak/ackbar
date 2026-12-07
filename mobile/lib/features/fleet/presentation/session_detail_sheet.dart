@@ -31,7 +31,7 @@ class SessionDetailSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final statusColor = session.state.toBadgeStatus().color;
+    final statusColor = session.effectiveBadgeStatus.color;
 
     if (session.isUnread) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -155,7 +155,10 @@ class SessionDetailSheet extends ConsumerWidget {
               ],
               const Spacer(),
               StatusBadge(
-                status: session.state.toBadgeStatus(),
+                status: session.effectiveBadgeStatus,
+                customLabel: session.isWaitingBackground
+                    ? 'WAITING (${session.runningSubagents})'
+                    : null,
                 isCompact: true,
               ),
             ],

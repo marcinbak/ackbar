@@ -142,6 +142,7 @@ function connectSSE() {
             return;
           }
 
+          const normalizedRunningSubagents = typeof updatedSess.running_subagents === 'number' ? updatedSess.running_subagents : 0;
           const idx = state.sessions.findIndex(s => s.id === updatedSess.id);
           if (idx !== -1) {
             const existing = state.sessions[idx];
@@ -152,10 +153,11 @@ function connectSSE() {
               name: mergedName,
               model: updatedSess.model || '',
               effort: updatedSess.effort || '',
-              resolved_model: updatedSess.resolved_model || ''
+              resolved_model: updatedSess.resolved_model || '',
+              running_subagents: normalizedRunningSubagents
             };
           } else {
-            state.sessions.push(updatedSess);
+            state.sessions.push({ ...updatedSess, running_subagents: normalizedRunningSubagents });
           }
 
           state.sessions = deduplicateSessions(state.sessions);

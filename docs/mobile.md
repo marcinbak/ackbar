@@ -58,6 +58,7 @@ It communicates with local and remote `ackbard` daemons over standard HTTP/REST,
 * **Show/Hide Done Filter ([`fleet_screen.dart`](../mobile/lib/features/fleet/presentation/fleet_screen.dart), [`fleet_providers.dart`](../mobile/lib/core/providers/fleet_providers.dart)):** Toggle (`fleet_toggle_show_done`, default `false`) queries `include_archived=false&include_done=<showDone>` and evicts `deleted`/`archived`/`is_done` SSE updates.
 * **Rich Session Cards ([`fleet_session_card.dart`](../mobile/lib/features/fleet/presentation/fleet_session_card.dart)):** Displays wrapped metadata pills, agent badges, git branches, host tags, context gauges, and status pills:
   * `⚙️` *(animated spinner)* **WORKING:** Active command execution or code generation.
+  * `⏳` **WAITING:** Turn idle while background tasks or subagents run (`running_subagents > 0`), grouped under Working.
   * `❓` **BLOCKED:** Waiting for developer response or permission.
   * `✅` **IDLE:** Turn completed, awaiting next prompt.
   * `⏹️` **ENDED:** Process completed or cleared into a new turn.

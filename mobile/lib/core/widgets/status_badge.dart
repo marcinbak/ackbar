@@ -6,6 +6,7 @@ import '../theme/app_typography.dart';
 /// Semantic session status enum for Ackbar agents.
 enum AckbarSessionStatus {
   working,
+  waiting,
   blocked,
   idle,
   ended,
@@ -18,6 +19,8 @@ enum AckbarSessionStatus {
     switch (this) {
       case AckbarSessionStatus.working:
         return 'WORKING';
+      case AckbarSessionStatus.waiting:
+        return 'WAITING';
       case AckbarSessionStatus.blocked:
         return 'BLOCKED';
       case AckbarSessionStatus.idle:
@@ -39,6 +42,8 @@ enum AckbarSessionStatus {
     switch (this) {
       case AckbarSessionStatus.working:
         return '⚙️';
+      case AckbarSessionStatus.waiting:
+        return '⏳';
       case AckbarSessionStatus.blocked:
         return '❓';
       case AckbarSessionStatus.idle:
@@ -60,6 +65,8 @@ enum AckbarSessionStatus {
     switch (this) {
       case AckbarSessionStatus.working:
         return AppColors.statusAmber;
+      case AckbarSessionStatus.waiting:
+        return AppColors.infoCyan;
       case AckbarSessionStatus.blocked:
         return AppColors.statusCoral;
       case AckbarSessionStatus.idle:
@@ -140,6 +147,13 @@ class StatusBadge extends StatelessWidget {
   const StatusBadge.working(
       {super.key, this.customLabel, this.isCompact = false})
       : status = AckbarSessionStatus.working,
+        customSymbol = null,
+        showDotOnly = false,
+        overrideColor = null;
+
+  const StatusBadge.waiting(
+      {super.key, this.customLabel, this.isCompact = false})
+      : status = AckbarSessionStatus.waiting,
         customSymbol = null,
         showDotOnly = false,
         overrideColor = null;

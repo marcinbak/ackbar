@@ -491,7 +491,7 @@ func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, act
 	sessState := StateIdle
 	for _, w := range task.Workers {
 		if w.IsActive && w.SessionID != "" {
-			if sess, _ := s.db.GetSession(w.SessionID); sess != nil && sess.State == StateWorking {
+			if sess, _ := s.db.GetSession(w.SessionID); sess != nil && (sess.State == StateWorking || (sess.State == StateIdle && s.effectiveRunningSubagents(sess) > 0)) {
 				sessState = StateWorking
 				break
 			}

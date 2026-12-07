@@ -184,7 +184,7 @@ type Session struct {
 	PermissionMode    string    `json:"permission_mode,omitempty"`
 	YoloMode          bool      `json:"yolo_mode,omitempty"`
 	ExtraDirs         []string  `json:"extra_dirs,omitempty"`
-	RunningSubagents  int       `json:"running_subagents,omitempty"`
+	RunningSubagents  int       `json:"running_subagents"`
 	HostOffline       bool      `json:"host_offline,omitempty"`
 	MetadataUpdatedAt time.Time `json:"metadata_updated_at,omitempty"`
 	OldID             string    `json:"old_id,omitempty"`

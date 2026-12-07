@@ -48,7 +48,10 @@ class _FleetTreePaneState extends ConsumerState<FleetTreePane> {
     final hosts = ref.watch(hostsListProvider);
     final act = all.where((s) => !s.archived && !s.deleted && !s.isDone);
     final att = act.where((s) => s.isBlocked).length;
-    int count(SessionState st) => act.where((s) => s.state == st).length;
+    final workingCount =
+        act.where((s) => s.isWorking || s.isWaitingBackground).length;
+    final idleCount =
+        act.where((s) => s.isIdle && !s.isWaitingBackground).length;
 
     return RefreshIndicator(
       color: AppColors.infoCyan,
@@ -75,16 +78,14 @@ class _FleetTreePaneState extends ConsumerState<FleetTreePane> {
                       ref.read(fleetFilterIndexProvider.notifier).state = i,
                   tabs: [
                     FilterTabItem(label: 'All Sessions', count: act.length),
-                    FilterTabItem(
-                        label: 'Working', count: count(SessionState.working)),
+                    FilterTabItem(label: 'Working', count: workingCount),
                     FilterTabItem(
                       label: 'Attention',
                       count: att,
                       countBadgeColor: att > 0 ? AppColors.statusCoral : null,
                       countTextColor: att > 0 ? Colors.white : null,
                     ),
-                    FilterTabItem(
-                        label: 'Idle', count: count(SessionState.idle)),
+                    FilterTabItem(label: 'Idle', count: idleCount),
                   ],
                 ),
               ),
