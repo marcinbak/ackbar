@@ -277,6 +277,9 @@ func (s *Server) completeTaskWorkerSessions(task *Task, triggerSess *Session, ac
 	}
 	if task.ID != "" {
 		if _, loaded := s.completingTasks.LoadOrStore(task.ID, struct{}{}); loaded {
+			for i := range task.Workers {
+				task.Workers[i].IsActive = false
+			}
 			return
 		}
 		defer s.completingTasks.Delete(task.ID)

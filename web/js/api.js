@@ -360,6 +360,11 @@ async function fetchTreeNodes() {
 }
 
 const lastReconnectAttempt = {};
+let pendingSessionUpdatesClearer = null;
+
+function registerPendingSessionUpdatesClearer(fn) {
+  pendingSessionUpdatesClearer = typeof fn === 'function' ? fn : null;
+}
 
 // Client-Side Multi-Host Session Aggregation & Deduplication
 async function fetchSessions() {
@@ -400,6 +405,9 @@ async function fetchSessions() {
     }));
 
     const rawSessions = sessionArrays.flat();
+    if (pendingSessionUpdatesClearer) {
+      pendingSessionUpdatesClearer();
+    }
     state.sessions = deduplicateSessions(rawSessions);
     renderTree();
     updateOpenTabsState();
@@ -1110,6 +1118,7 @@ export {
   setSessionLaterState,
   deduplicateSessions,
   isRawSessionName,
+  registerPendingSessionUpdatesClearer,
   moveSessionToGroup,
   handleReconnectHost,
   handleUpdateHost,

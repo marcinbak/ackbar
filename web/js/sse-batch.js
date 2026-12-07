@@ -1,5 +1,47 @@
 const IGNORED_METADATA_KEYS = new Set(['metadata_updated_at', 'updated_at']);
 
+// Go agent.Session marks optional/boolean fields omitempty, so omitted keys represent zero values on clear.
+const SESSION_ZERO_DEFAULTS = {
+  host: '',
+  hostUrl: '',
+  name: '',
+  blocked: null,
+  extra_dirs: null,
+  is_unread: false,
+  is_done: false,
+  is_later: false,
+  is_supervisor: false,
+  archived: false,
+  yolo_mode: false,
+  deleted: false,
+  host_offline: false,
+  context_pct: 0,
+  running_subagents: 0,
+  activity: '',
+  node_path: '',
+  workspace_id: '',
+  project_id: '',
+  subproject_id: '',
+  entrypoint: '',
+  kind: '',
+  version: '',
+  git_branch: '',
+  custom_title: '',
+  ai_title: '',
+  ai_description: '',
+  first_prompt: '',
+  last_prompt: '',
+  current_task_id: '',
+  account_id: '',
+  engine_type: '',
+  model: '',
+  resolved_model: '',
+  effort: '',
+  permission_mode: '',
+  old_id: '',
+  migrated_to: ''
+};
+
 function valuesEqual(a, b) {
   if (a === b) return true;
   if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') {
@@ -8,23 +50,36 @@ function valuesEqual(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function normalizeComparableValue(key, value) {
+  if (value === undefined || value === null) {
+    return Object.prototype.hasOwnProperty.call(SESSION_ZERO_DEFAULTS, key)
+      ? SESSION_ZERO_DEFAULTS[key]
+      : null;
+  }
+  return value;
+}
+
 export function mergeSessionUpdate(existing, updatedSess, isRawNameFn = () => false) {
   const normalizedRunningSubagents = typeof updatedSess.running_subagents === 'number'
     ? updatedSess.running_subagents
     : 0;
   if (!existing) {
-    return { ...updatedSess, running_subagents: normalizedRunningSubagents };
+    return {
+      ...SESSION_ZERO_DEFAULTS,
+      ...updatedSess,
+      running_subagents: normalizedRunningSubagents
+    };
   }
   const mergedName = (!isRawNameFn(updatedSess.name) || isRawNameFn(existing.name))
-    ? (updatedSess.name || existing.name)
-    : existing.name;
+    ? (updatedSess.name || existing.name || '')
+    : (existing.name || '');
   return {
     ...existing,
+    ...SESSION_ZERO_DEFAULTS,
     ...updatedSess,
+    host: updatedSess.host || existing.host || '',
+    hostUrl: updatedSess.hostUrl !== undefined ? updatedSess.hostUrl : (existing.hostUrl || ''),
     name: mergedName,
-    model: updatedSess.model || '',
-    effort: updatedSess.effort || '',
-    resolved_model: updatedSess.resolved_model || '',
     running_subagents: normalizedRunningSubagents
   };
 }
@@ -34,7 +89,9 @@ export function hasMeaningfulSessionChange(existing, merged) {
   const keys = new Set([...Object.keys(existing), ...Object.keys(merged)]);
   for (const key of keys) {
     if (IGNORED_METADATA_KEYS.has(key)) continue;
-    if (!valuesEqual(existing[key], merged[key])) {
+    const prevVal = normalizeComparableValue(key, existing[key]);
+    const nextVal = normalizeComparableValue(key, merged[key]);
+    if (!valuesEqual(prevVal, nextVal)) {
       return true;
     }
   }
@@ -47,9 +104,13 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
 
   const schedule = typeof scheduleFrame === 'function'
     ? scheduleFrame
-    : (cb) => (typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(cb)
-      : setTimeout(cb, 16));
+    : (cb) => {
+        const isHidden = typeof document !== 'undefined' && Boolean(document.hidden);
+        if (!isHidden && typeof requestAnimationFrame === 'function') {
+          return requestAnimationFrame(cb);
+        }
+        return setTimeout(cb, 16);
+      };
 
   function flush() {
     scheduled = false;
@@ -75,6 +136,10 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
     pending.delete(sessionId);
   }
 
+  function clear() {
+    pending.clear();
+  }
+
   function hasPending(sessionId) {
     return pending.has(sessionId);
   }
@@ -87,6 +152,7 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
     enqueue,
     flush,
     deletePending,
+    clear,
     hasPending,
     size
   };

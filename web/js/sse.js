@@ -12,7 +12,8 @@ import {
   fetchTreeNodes,
   fetchWorkspaces,
   deduplicateSessions,
-  isRawSessionName
+  isRawSessionName,
+  registerPendingSessionUpdatesClearer
 } from './api.js';
 import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
@@ -101,6 +102,12 @@ function applySessionUpdateBatch(batch) {
 const sessionUpdateBatcher = createSessionUpdateBatcher({
   onFlush: applySessionUpdateBatch
 });
+
+function clearPendingSessionUpdates() {
+  sessionUpdateBatcher.clear();
+}
+
+registerPendingSessionUpdatesClearer(clearPendingSessionUpdates);
 
 function connectSSE() {
   const hostsToConnect = [
@@ -230,5 +237,6 @@ window.addEventListener('online', () => {
 
 export {
   activeEventSources,
-  connectSSE
+  connectSSE,
+  clearPendingSessionUpdates
 };

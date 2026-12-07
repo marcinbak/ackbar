@@ -95,3 +95,79 @@ test('hasMeaningfulSessionChange ignores metadata_updated_at and updated_at time
   assert.equal(hasMeaningfulSessionChange(existing, stateChanged), true);
   assert.equal(hasMeaningfulSessionChange(null, stateChanged), true);
 });
+
+test('mergeSessionUpdate resets omitted Go omitempty fields and detects clearing as a meaningful change', () => {
+  const existing = {
+    id: 's1',
+    name: 'My Session',
+    host: 'macmini',
+    hostUrl: 'https://macmini.example',
+    state: 3,
+    is_unread: true,
+    is_done: true,
+    blocked: { kind: 'question', reason: 'Need input' },
+    extra_dirs: ['/tmp/extra'],
+    context_pct: 42
+  };
+
+  const clearedPayload = {
+    id: 's1',
+    name: 'My Session',
+    host: 'macmini',
+    state: 3,
+    running_subagents: 0
+  };
+
+  const merged = mergeSessionUpdate(existing, clearedPayload);
+  assert.equal(merged.is_unread, false);
+  assert.equal(merged.is_done, false);
+  assert.equal(merged.blocked, null);
+  assert.equal(merged.extra_dirs, null);
+  assert.equal(merged.context_pct, 0);
+  assert.equal(merged.hostUrl, 'https://macmini.example');
+  assert.equal(hasMeaningfulSessionChange(existing, merged), true);
+});
+
+test('hasMeaningfulSessionChange treats undefined optional fields from fetchSessions as zero values', () => {
+  const fetchedSession = {
+    id: 's1',
+    name: 'My Session',
+    host: 'macmini',
+    hostUrl: '',
+    state: 3,
+    running_subagents: 0,
+    metadata_updated_at: '2026-12-07T00:00:00Z'
+  };
+
+  const metadataOnlyPayload = {
+    id: 's1',
+    name: 'My Session',
+    host: 'macmini',
+    state: 3,
+    running_subagents: 0,
+    metadata_updated_at: '2026-12-07T00:05:00Z',
+    updated_at: '2026-12-07T00:05:00Z'
+  };
+
+  const merged = mergeSessionUpdate(fetchedSession, metadataOnlyPayload);
+  assert.equal(hasMeaningfulSessionChange(fetchedSession, merged), false);
+});
+
+test('createSessionUpdateBatcher clear() discards queued updates before flush', () => {
+  const scheduled = [];
+  const flushes = [];
+  const batcher = createSessionUpdateBatcher({
+    scheduleFrame: (cb) => scheduled.push(cb),
+    onFlush: (batch) => flushes.push(batch)
+  });
+
+  batcher.enqueue({ id: 's1', state: 1 });
+  batcher.enqueue({ id: 's2', state: 3 });
+  assert.equal(batcher.size(), 2);
+
+  batcher.clear();
+  assert.equal(batcher.size(), 0);
+
+  scheduled.shift()();
+  assert.equal(flushes.length, 0);
+});

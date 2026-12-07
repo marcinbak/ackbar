@@ -1010,12 +1010,9 @@ body, html {
   }
 }
 
-body.page-hidden .state-working-spinner,
-body.page-hidden .state-waiting-pulse,
-body.page-hidden .unread-dot,
-body.page-hidden .tab-unread-dot,
-body.page-hidden .badge-ctx.context-danger,
-body.page-hidden .pulse-danger {
+body.page-hidden *,
+body.page-hidden *::before,
+body.page-hidden *::after {
   animation-play-state: paused !important;
 }
 
@@ -1025,7 +1022,16 @@ body.page-hidden .pulse-danger {
   .unread-dot,
   .tab-unread-dot,
   .badge-ctx.context-danger,
-  .pulse-danger {
+  .pulse-danger,
+  .chat-subagents-pulse,
+  .chat-activity-spinner,
+  .chat-streaming-cursor,
+  .chat-attachment-spinner,
+  .modal-loading-spinner,
+  .fleet-step-spinner,
+  .chat-msg.speaking,
+  .btn-chat-mic.listening,
+  .btn-chat-live-voice.active {
     animation-play-state: paused !important;
   }
 }
@@ -4478,9 +4484,8 @@ body.page-hidden .pulse-danger {
 }
 
 @keyframes subagents-pulse-anim {
-  0% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
-  70% { transform: scale(1.1); opacity: 1; box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); }
-  100% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.15); opacity: 1; }
 }
 
 .chat-subagents-icon {
