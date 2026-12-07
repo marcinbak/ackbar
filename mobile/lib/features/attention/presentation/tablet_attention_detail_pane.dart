@@ -109,9 +109,10 @@ class _TabletAttentionDetailPaneState
     if (widget.filterIndex == 1) {
       final s = widget.selectedInProgress;
       if (s == null) return const Center(child: Text('No active tasks.'));
+      final badgeStatus = s.effectiveBadgeStatus;
       return _centered(
         GlassCard(
-          accentColor: AppColors.statusAmber,
+          accentColor: badgeStatus.color,
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -123,7 +124,7 @@ class _TabletAttentionDetailPaneState
                         .copyWith(color: AppColors.infoCyan)),
               ),
               const SizedBox(width: 8),
-              StatusBadge.working(isCompact: true),
+              StatusBadge(status: badgeStatus, isCompact: true),
             ]),
             AppSpacing.gapH8,
             Text(s.displayTitle, style: AppTypography.titleMedium),

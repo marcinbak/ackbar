@@ -808,10 +808,12 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
       itemCount: inProgress.length,
       itemBuilder: (context, index) {
         final session = inProgress[index];
+        final badgeStatus = session.effectiveBadgeStatus;
+        final statusColor = badgeStatus.color;
         return Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: GlassCard(
-            accentColor: AppColors.statusAmber,
+            accentColor: statusColor,
             onTap: () => SessionNavigator.openSession(context, ref, session),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -821,8 +823,8 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
                     Container(
                       width: 8,
                       height: 8,
-                      decoration: const BoxDecoration(
-                        color: AppColors.statusAmber,
+                      decoration: BoxDecoration(
+                        color: statusColor,
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -838,7 +840,7 @@ class _AttentionScreenState extends ConsumerState<AttentionScreen> {
                     Text('• ${session.agentDisplayName}',
                         style: AppTypography.codeXs),
                     const Spacer(),
-                    StatusBadge.working(isCompact: true),
+                    StatusBadge(status: badgeStatus, isCompact: true),
                   ],
                 ),
                 AppSpacing.gapH8,

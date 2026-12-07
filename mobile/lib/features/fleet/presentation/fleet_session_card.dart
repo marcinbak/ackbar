@@ -28,9 +28,15 @@ class FleetSessionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = session.state.toBadgeStatus().color;
+    final badgeStatus = session.effectiveBadgeStatus;
+    final statusColor = badgeStatus.color;
     final isOffline = isSessionHostOffline(session, hosts);
     final isSelected = selectedSessionId == session.id;
+    final activityText = session.activity.isNotEmpty
+        ? session.activity
+        : (session.isWaitingBackground
+            ? 'Waiting on ${session.runningSubagents} background task(s)'
+            : '');
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
@@ -236,7 +242,7 @@ class FleetSessionCard extends StatelessWidget {
                         ),
                       ),
                     StatusBadge(
-                      status: session.state.toBadgeStatus(),
+                      status: badgeStatus,
                       isCompact: true,
                     ),
                     if (onActions != null) ...[
@@ -267,20 +273,22 @@ class FleetSessionCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             AppSpacing.gapH6,
-            if (session.activity.isNotEmpty)
+            if (activityText.isNotEmpty)
               Row(
                 children: [
                   Icon(
                     session.isBlocked
                         ? Icons.help_outline_rounded
-                        : Icons.bolt_rounded,
+                        : (session.isWaitingBackground
+                            ? Icons.hourglass_top_rounded
+                            : Icons.bolt_rounded),
                     size: 13,
                     color: statusColor,
                   ),
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(
-                      session.activity,
+                      activityText,
                       style: AppTypography.codeXs.copyWith(
                         color: session.isBlocked
                             ? AppColors.statusCoral

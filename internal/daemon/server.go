@@ -823,6 +823,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			sessCopy := *sess
 			s.populateResolvedModel(&sessCopy)
+			if s.isLocalHost(sessCopy.Host) {
+				sessCopy.RunningSubagents = s.effectiveRunningSubagents(&sessCopy)
+			}
 			data, err := json.Marshal(&sessCopy)
 			if err == nil {
 				_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
@@ -866,6 +869,7 @@ func (s *Server) broadcast(sess *Session) {
 	// Invariant: broadcast clones sess to populate resolved_model without racing concurrent callers or DB saves
 	sessCopy := *sess
 	s.populateResolvedModel(&sessCopy)
+	sessCopy.RunningSubagents = s.effectiveRunningSubagents(&sessCopy)
 
 	s.subMutex.Lock()
 	defer s.subMutex.Unlock()

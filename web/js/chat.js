@@ -6791,7 +6791,7 @@ function resetChatComposer(tabObj) {
   if (tabObj.chatCancelBtn) tabObj.chatCancelBtn.style.display = 'none';
   if (tabObj.chatStatusBadge) {
     const bgCount = tabObj.session && typeof tabObj.session.running_subagents === 'number' ? tabObj.session.running_subagents : 0;
-    tabObj.chatStatusBadge.textContent = bgCount > 0 ? `⚙️ ${bgCount} running...` : '🟢 Ready';
+    tabObj.chatStatusBadge.textContent = bgCount > 0 ? `⏳ Waiting (${bgCount} background)` : '🟢 Ready';
   }
   updateComposerButtonState(tabObj);
   if (tabObj.chatInputEl && state.activeTabId === tabObj.id && tabObj.viewMode === 'chat' && !isAuxiliaryInputFocused(tabObj.chatInputEl)) {
@@ -6886,7 +6886,7 @@ function onSessionUpdated(updatedSess) {
       }
       if (tabObj.chatStatusBadge && !isSessionWorking(updatedSess) && !isSessionBlocked(updatedSess)) {
         tabObj.chatStatusBadge.textContent = updatedSess.running_subagents > 0
-          ? `⚙️ ${updatedSess.running_subagents} running...`
+          ? `⏳ Waiting (${updatedSess.running_subagents} background)`
           : '🟢 Ready';
       }
     }

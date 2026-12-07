@@ -407,6 +407,25 @@ func (s *Server) clearSubagentDiskCache(sessionID, nativeID string) {
 	s.subagentDiskMu.Unlock()
 }
 
+func (s *Server) effectiveRunningSubagents(sess *Session) int {
+	if s == nil || sess == nil || sess.State == StateEnded {
+		return 0
+	}
+	count := sess.RunningSubagents
+	if count < 0 {
+		count = 0
+	}
+	if s.headless != nil {
+		if bg := s.headless.GetBgTaskCount(sess.ID); bg > count {
+			count = bg
+		}
+	}
+	if hookCount := s.countInMemoryRunningSubagents(sess.ID, sess.NativeID); hookCount > count {
+		count = hookCount
+	}
+	return count
+}
+
 func (s *Server) clearSubagents(sessionID, nativeID string) {
 	s.clearSubagentDiskCache(sessionID, nativeID)
 	s.clearInMemorySubagents(sessionID, nativeID)
@@ -414,6 +433,7 @@ func (s *Server) clearSubagents(sessionID, nativeID string) {
 	if sess := s.resolveSession(sessionID); sess != nil {
 		sess.RunningSubagents = 0
 		s.broadcast(sess)
+		s.SyncSessionTaskWorker(sess)
 	}
 }
 
@@ -503,10 +523,9 @@ func (s *Server) onBgTaskCountChanged(sessionID, nativeID string, bgCount int) {
 	if bgCount > target {
 		target = bgCount
 	}
-	if sess.RunningSubagents != target {
-		sess.RunningSubagents = target
-		s.broadcast(sess)
-	}
+	sess.RunningSubagents = target
+	s.broadcast(sess)
+	s.SyncSessionTaskWorker(sess)
 	if s.headless != nil {
 		ptrs := make([]*SubagentInfo, len(running))
 		for i := range running {

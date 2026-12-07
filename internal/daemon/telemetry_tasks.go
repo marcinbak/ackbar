@@ -524,6 +524,7 @@ func (s *Server) SyncSessionTaskWorker(sess *Session) {
 	// 3. Reflect blocked / active / idle workflow state
 	oldStatus := task.Status
 	taskNeedsUpdate := false
+	hasActiveBg := sess.State == StateIdle && s.effectiveRunningSubagents(sess) > 0
 	if sess.State == StateBlocked {
 		if task.Substatus != "blocked" {
 			task.Substatus = "blocked"
@@ -541,7 +542,7 @@ func (s *Server) SyncSessionTaskWorker(sess *Session) {
 			task.BlockerQuestion = reason
 			taskNeedsUpdate = true
 		}
-	} else if sess.State == StateWorking && (task.Status == "NEW" || task.Substatus == "blocked" || task.Substatus == "stalled" || task.Substatus == "question") {
+	} else if (sess.State == StateWorking || hasActiveBg) && (task.Status == "NEW" || task.Substatus == "blocked" || task.Substatus == "stalled" || task.Substatus == "question") {
 		task.Status = "IN_PROGRESS"
 		task.Substatus = "active"
 		task.BlockerQuestion = ""
@@ -554,7 +555,7 @@ func (s *Server) SyncSessionTaskWorker(sess *Session) {
 			}
 		}
 		taskNeedsUpdate = true
-	} else if sess.State == StateIdle && task.TaskKind != "design" && workflowNode != "" {
+	} else if sess.State == StateIdle && !hasActiveBg && task.TaskKind != "design" && workflowNode != "" {
 		newStatus, newSubstatus := ClassifyWorkflowNodeState(workflowNode, sess.State, task.Substatus == "blocked" && task.BlockerQuestion != "")
 
 		// Monotonic Guard 1: Once a task has left NEW (e.g. IN_PROGRESS), going idle at N0 must never snap it back to NEW.

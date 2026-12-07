@@ -125,8 +125,10 @@ class _TabletAttentionViewState extends ConsumerState<TabletAttentionView> {
       return ListView.builder(
         padding: const EdgeInsets.all(AppSpacing.md),
         itemCount: inProgress.length,
-        itemBuilder: (_, i) => _sessionTile(inProgress[i],
-            inProgress[i].id == activeInProgId, AppColors.statusAmber),
+        itemBuilder: (_, i) => _sessionTile(
+            inProgress[i],
+            inProgress[i].id == activeInProgId,
+            inProgress[i].effectiveBadgeStatus.color),
       );
     }
     if (history.isEmpty) return _emptyList('No decision records.');

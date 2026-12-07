@@ -1228,11 +1228,12 @@ final filteredSessionsProvider = Provider<List<Session>>((ref) {
       return false;
     }
 
-    if (filterIndex == 1 && (s.isDone || s.state != SessionState.working)) {
+    if (filterIndex == 1 &&
+        (s.isDone || (!s.isWorking && !s.isWaitingBackground))) {
       return false;
     }
     if (filterIndex == 2 && (s.isDone || !s.isBlocked)) return false;
-    if (filterIndex == 3 && (s.isDone || s.state != SessionState.idle)) {
+    if (filterIndex == 3 && (s.isDone || !s.isIdle || s.isWaitingBackground)) {
       return false;
     }
 
@@ -1740,7 +1741,7 @@ final inProgressSessionsProvider = Provider<List<Session>>((ref) {
     if (s.deleted ||
         s.archived ||
         s.isDone ||
-        s.state != SessionState.working) {
+        (!s.isWorking && !s.isWaitingBackground)) {
       return false;
     }
     if (activeWs != null && !sessionMatchesWorkspace(s, activeWs)) return false;

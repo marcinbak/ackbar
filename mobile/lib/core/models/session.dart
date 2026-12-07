@@ -423,6 +423,10 @@ class Session {
   bool get isBlocked => state == SessionState.blocked || blocked != null;
   bool get isWorking => state == SessionState.working;
   bool get isIdle => state == SessionState.idle;
+  bool get isWaitingBackground =>
+      state == SessionState.idle && runningSubagents > 0;
+  AckbarSessionStatus get effectiveBadgeStatus =>
+      isWaitingBackground ? AckbarSessionStatus.waiting : state.toBadgeStatus();
   bool get isEnded => state == SessionState.ended;
   bool get isHeadless => engineType == 'headless';
 
