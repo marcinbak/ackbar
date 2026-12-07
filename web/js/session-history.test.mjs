@@ -526,7 +526,7 @@ test('deleting index-0 current entry leaves cursor at -1 and supports both re-re
   assert.equal(nav.getState().cursor, -1);
   assert.deepEqual(nav.getState().entries.map(e => e.sessionId), ['s2']);
 
-  // Activating s2 after deleting s1 truncates forward remnant, uses replaceState, and allows Back from s3 -> s2.
+  // Activating s2 after deleting s1 truncates forward remnant and allows Back from s3 -> s2.
   nav.record({ id: 's2' }, 'ws1');
   nav.record({ id: 's3' }, 'ws1');
   browser.historyObj.back();
@@ -605,4 +605,84 @@ test('migrateSessionId updates nativeId so removing old nativeId does not remove
     nativeId: 'u2',
     workspaceId: 'ws1',
   });
+});
+
+test('preserves monotonic entryIds and truncates forward slots when forward browser slots exist', () => {
+  // Scenario (a): s1 -> s2 -> back() -> removeSession(s1) -> record(s2)
+  const browserA = createMockBrowser();
+  const visitedA = [];
+  const navA = createSessionHistory({
+    windowObj: browserA.windowObj,
+    historyObj: browserA.historyObj,
+    onNavigate: (entry) => {
+      visitedA.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  navA.record({ id: 's1' }, 'ws1');
+  navA.record({ id: 's2' }, 'ws1');
+  browserA.historyObj.back();
+  navA.removeSession('s1');
+  navA.record({ id: 's2' }, 'ws1');
+
+  assert.equal(browserA.getIndex(), browserA.stack.length - 1);
+  assert.deepEqual(browserA.stack.map(item => item.state.entryId), [1, 3]);
+  assert.equal(navA.getState().maxBrowserEntryId, 3);
+
+  browserA.historyObj.back();
+  assert.equal(visitedA[visitedA.length - 1], 's2');
+  assert.equal(browserA.getIndex(), browserA.stack.length - 1);
+
+  // Scenario (b): s1 -> s2 -> s3 -> back() to s2 -> removeSession(s2) -> record(s1)
+  const browserB = createMockBrowser();
+  const visitedB = [];
+  const navB = createSessionHistory({
+    windowObj: browserB.windowObj,
+    historyObj: browserB.historyObj,
+    onNavigate: (entry) => {
+      visitedB.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  navB.record({ id: 's1' }, 'ws1');
+  navB.record({ id: 's2' }, 'ws1');
+  navB.record({ id: 's3' }, 'ws1');
+  browserB.historyObj.back();
+  navB.removeSession('s2');
+  navB.record({ id: 's1' }, 'ws1');
+
+  assert.equal(browserB.getIndex(), browserB.stack.length - 1);
+  assert.deepEqual(browserB.stack.map(item => item.state.entryId), [1, 2, 4]);
+  assert.deepEqual(navB.getState().entries.map(e => ({ id: e.sessionId, eid: e.entryId })), [
+    { id: 's1', eid: 4 },
+  ]);
+  assert.equal(navB.getState().maxBrowserEntryId, 4);
+
+  browserB.historyObj.forward();
+  assert.deepEqual(visitedB, ['s2']);
+});
+
+test('failed navigation to closed shell_ tab does not purge live parent session sharing nativeId', () => {
+  const browser = createMockBrowser();
+  const visited = [];
+  const nav = createSessionHistory({
+    windowObj: browser.windowObj,
+    historyObj: browser.historyObj,
+    onNavigate: (entry) => {
+      if (entry.sessionId === 'shell_s1') return false;
+      visited.push(entry.sessionId);
+      return true;
+    },
+  });
+
+  nav.record({ id: 's1', native_id: 'u1' }, 'ws1');
+  nav.record({ id: 'shell_s1', native_id: 'u1' }, 'ws1');
+  nav.record({ id: 's2' }, 'ws1');
+
+  browser.historyObj.back();
+  assert.deepEqual(visited, ['s1']);
+  assert.deepEqual(nav.getState().entries.map(e => e.sessionId), ['s1', 's2']);
+  assert.equal(nav.getState().cursor, 0);
 });

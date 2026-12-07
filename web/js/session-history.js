@@ -45,6 +45,7 @@ export function createSessionHistory({
   let cursor = -1;
   let nextEntryId = 1;
   let lastBrowserEntryId = null;
+  let maxBrowserEntryId = 0;
   let isNavigating = false;
   let suppressRecording = 0;
   let skipHops = 0;
@@ -105,7 +106,7 @@ export function createSessionHistory({
     }
 
     if (navResult === false) {
-      removeSession(targetEntry.sessionId, targetEntry.nativeId);
+      removeSession(targetEntry.sessionId, '');
       stepAfterMissingEntry(incomingId, delta);
       return;
     }
@@ -116,6 +117,7 @@ export function createSessionHistory({
   function record(session, workspaceId = '', { replace = false } = {}) {
     if (isNavigating || suppressRecording > 0 || !session?.id) return false;
 
+    const hasForwardBrowserSlots = lastBrowserEntryId !== null && lastBrowserEntryId < maxBrowserEntryId;
     const current = cursor >= 0 ? entries[cursor] : null;
     if (current && current.sessionId === session.id) {
       if (current.entryId === lastBrowserEntryId) return false;
@@ -129,9 +131,15 @@ export function createSessionHistory({
         nativeId: session.native_id || '',
         workspaceId: workspaceId || session.workspace_id || '',
       };
+      const useReplace = !hasForwardBrowserSlots;
       lastBrowserEntryId = entryId;
+      maxBrowserEntryId = useReplace ? Math.max(maxBrowserEntryId, entryId) : entryId;
       try {
-        hist?.replaceState?.({ ackbarNav: true, navToken, entryId }, '');
+        if (useReplace) {
+          hist?.replaceState?.({ ackbarNav: true, navToken, entryId }, '');
+        } else {
+          hist?.pushState?.({ ackbarNav: true, navToken, entryId }, '');
+        }
       } catch (_) {}
       return true;
     }
@@ -139,7 +147,7 @@ export function createSessionHistory({
     if (cursor < entries.length - 1) {
       entries.splice(cursor + 1);
     }
-    const useReplace = entries.length === 0 || Boolean(replace);
+    const useReplace = !hasForwardBrowserSlots && (entries.length === 0 || Boolean(replace));
     if (useReplace && entries.length > 0) {
       entries.pop();
     }
@@ -165,6 +173,7 @@ export function createSessionHistory({
 
     cursor = entries.length - 1;
     lastBrowserEntryId = entryId;
+    maxBrowserEntryId = useReplace ? Math.max(maxBrowserEntryId, entryId) : entryId;
 
     try {
       if (useReplace) {
@@ -270,6 +279,7 @@ export function createSessionHistory({
     cursor = -1;
     nextEntryId = 1;
     lastBrowserEntryId = null;
+    maxBrowserEntryId = 0;
     isNavigating = false;
     suppressRecording = 0;
     skipHops = 0;
@@ -282,6 +292,7 @@ export function createSessionHistory({
       cursor,
       nextEntryId,
       lastBrowserEntryId,
+      maxBrowserEntryId,
       isNavigating,
       suppressRecording,
       skipHops,
