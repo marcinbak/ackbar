@@ -2819,6 +2819,22 @@ function assistantTextsOverlap(a, b) {
   return normA === normB || normA.includes(normB) || normB.includes(normA);
 }
 
+// Directional check: true only when disk transcript covers the streamed turn
+// (prevents a short pre-flush disk prefix from overwriting final text/images).
+function diskCoversStreamedAssistantText(diskText, streamedText) {
+  const normStreamed = normalizeComparisonText(streamedText);
+  if (!normStreamed) return true;
+  const normDisk = normalizeComparisonText(diskText);
+  if (!normDisk) return false;
+  if (normDisk === normStreamed || normDisk.includes(normStreamed)) return true;
+  if (normDisk.length >= Math.floor(normStreamed.length * 0.92)) {
+    const tailLen = Math.min(40, normStreamed.length);
+    const tail = normStreamed.slice(-tailLen);
+    if (tail && normDisk.includes(tail)) return true;
+  }
+  return false;
+}
+
 function domMessageMatchesTranscript(el, msg) {
   if (!el || !msg) return false;
   if (msg.role === 'user') {
@@ -3359,7 +3375,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
           }
           tabObj.lastCompletedTurn = null;
         } else if (lastVisibleMsg && lastVisibleMsg.role === 'assistant' && lastDomEl.classList.contains('assistant-msg')) {
-          const recentPending = recentTurn && recentTurn.assistantText && !assistantTextsOverlap(lastVisibleMsg.content || '', recentTurn.assistantText);
+          const recentPending = recentTurn && recentTurn.assistantText && !diskCoversStreamedAssistantText(lastVisibleMsg.content || '', recentTurn.assistantText);
           if (!recentPending) {
             const replacementEl = createChatMessageElement(tabObj, lastVisibleMsg);
             if (replacementEl) {
@@ -3501,7 +3517,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
           }
           tabObj.lastCompletedTurn = null;
         } else if (lastVisibleMsg.role === 'assistant' && lastDomEl.classList.contains('assistant-msg')) {
-          const recentPending = recentTurn && recentTurn.assistantText && !assistantTextsOverlap(lastVisibleMsg.content || '', recentTurn.assistantText);
+          const recentPending = recentTurn && recentTurn.assistantText && !diskCoversStreamedAssistantText(lastVisibleMsg.content || '', recentTurn.assistantText);
           if (!recentPending) {
             const replacementEl = createChatMessageElement(tabObj, lastVisibleMsg);
             if (replacementEl) {
@@ -3638,7 +3654,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     if (recentTurn.assistantEl) {
       const lastMsg = coalesced[coalesced.length - 1];
       if (!lastMsg || lastMsg.role !== 'assistant' ||
-          (recentTurn.assistantText && !assistantTextsOverlap(lastMsg.content || '', recentTurn.assistantText))) {
+          (recentTurn.assistantText && !diskCoversStreamedAssistantText(lastMsg.content || '', recentTurn.assistantText))) {
         missingAssistant = true;
       }
     }
@@ -3677,11 +3693,19 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
       if (!tabObj.activeTurnThinking && inFlightTurn.thinking) {
         tabObj.activeTurnThinking = inFlightTurn.thinking;
       }
+      const toolRunningOnRestore = inFlightTurn.activity_kind === 'tool' && Array.isArray(inFlightTurn.tool_calls) && inFlightTurn.tool_calls.length > 0;
       if ((!tabObj.activeTurnTools || tabObj.activeTurnTools.length === 0) && Array.isArray(inFlightTurn.tool_calls) && inFlightTurn.tool_calls.length > 0) {
-        tabObj.activeTurnTools = inFlightTurn.tool_calls.map(tc => {
+        tabObj.activeTurnTools = inFlightTurn.tool_calls.map((tc, idx, arr) => {
           const parsed = parseToolCall(tc);
-          return { name: parsed.name, detail: parsed.detail, status: 'done', output: '' };
+          const isLastRunning = toolRunningOnRestore && idx === arr.length - 1;
+          return { name: parsed.name, detail: parsed.detail, status: isLastRunning ? 'running' : 'done', output: '' };
         });
+        if (toolRunningOnRestore && typeof renderToolGroupHtml === 'function') {
+          const existingGroup = restoredInFlight.querySelector('.chat-tool-group');
+          if (existingGroup) {
+            existingGroup.outerHTML = renderToolGroupHtml(inFlightTurn.tool_calls);
+          }
+        }
       }
       if (inFlightTurn.checklist_cleared) {
         tabObj.activeTurnChecklist = null;
@@ -3689,6 +3713,15 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
       } else if (Array.isArray(inFlightTurn.checklist) && inFlightTurn.checklist.length > 0) {
         tabObj.activeTurnChecklist = inFlightTurn.checklist;
         upsertTurnChecklistCard(restoredInFlight, inFlightTurn.checklist);
+      }
+      if (toolRunningOnRestore && typeof showInStreamActivity === 'function' && typeof formatToolActivity === 'function') {
+        const lastTool = tabObj.activeTurnTools[tabObj.activeTurnTools.length - 1];
+        const activity = formatToolActivity(lastTool.name, lastTool.detail);
+        showInStreamActivity(tabObj, {
+          ...activity,
+          phaseKey: `tool:restored:${lastTool.name || 'run'}`,
+          startedAt: inFlightTurn.activity_started_at || undefined
+        });
       }
     }
     setChatSending(tabObj, true);
@@ -4017,7 +4050,7 @@ function isChatFilePath(str) {
   if (trimmed.includes('\n') || trimmed.includes('\r')) return false;
 
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('conversation://') || lower.startsWith('mailto:') || lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('blob:')) {
+  if (lower.startsWith('//') || lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('conversation://') || lower.startsWith('mailto:') || lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('blob:')) {
     return false;
   }
 
@@ -4627,9 +4660,13 @@ function attachChatMessageListeners(msgEl, rawContent, tabObj) {
   }
 }
 
-// Parse tool call string into tool name and detail (e.g. "Bash: ls -la" -> { name: "Bash", detail: "ls -la" })
+// Parse tool call string (or pre-parsed object) into tool name and detail
 function parseToolCall(tc) {
-  if (!tc || typeof tc !== 'string') return { name: 'tool', detail: '' };
+  if (!tc) return { name: 'tool', detail: '' };
+  if (typeof tc === 'object') {
+    return { name: String(tc.name || 'tool'), detail: String(tc.detail || '') };
+  }
+  if (typeof tc !== 'string') return { name: 'tool', detail: '' };
   const trimmed = tc.trim();
   // Pattern 1: "ToolName: detail"
   const colonIdx = trimmed.indexOf(': ');
@@ -6295,7 +6332,9 @@ function handleChatStreamEvent(tabObj, evt) {
         startedAt: evt.timestamp
       });
 
-      if (evt.tool_name === 'Agent' || evt.tool_name === 'Task') {
+      const isSubagentTool = (name) =>
+        name === 'Agent' || name === 'Task' || name === 'invoke_subagent' || (typeof name === 'string' && name.startsWith('Task:'));
+      if (isSubagentTool(evt.tool_name)) {
         let promptText = '';
         if (evt.tool_input && typeof evt.tool_input === 'object') {
           promptText = evt.tool_input.prompt || evt.tool_input.description || '';
@@ -6329,7 +6368,9 @@ function handleChatStreamEvent(tabObj, evt) {
       const rawToolName = evt.tool_name || (lastTool ? (lastTool.rawName || lastTool.name) : '');
       const resolvedResult = resolveToolDisplay(rawToolName, evt.tool_input);
 
-      if (rawToolName === 'Agent' || rawToolName === 'Task') {
+      const isSubagentToolResult =
+        rawToolName === 'Agent' || rawToolName === 'Task' || rawToolName === 'invoke_subagent' || (typeof rawToolName === 'string' && rawToolName.startsWith('Task:'));
+      if (isSubagentToolResult) {
         tabObj.runningSubagents = (tabObj.runningSubagents || []).filter(s => s.name !== rawToolName && s.role !== rawToolName);
         renderSubagentsBar(tabObj);
       }
@@ -6423,8 +6464,12 @@ function handleChatStreamEvent(tabObj, evt) {
         tabObj._idleReconcileTimer = null;
       }
       flushActiveTurnStreamRender(tabObj);
-      tabObj.runningSubagents = [];
-      renderSubagentsBar(tabObj);
+      if (tabObj.session && tabObj.session.running_subagents > 0) {
+        fetchRunningSubagents(tabObj);
+      } else {
+        tabObj.runningSubagents = [];
+        renderSubagentsBar(tabObj);
+      }
       hideInStreamActivity(tabObj);
 
       const hasTurnContext = Boolean(
@@ -6678,11 +6723,28 @@ function resetChatComposer(tabObj) {
   tabObj.activeTurnChecklist = null;
   tabObj.activeTurnThinking = '';
   if (tabObj.chatCancelBtn) tabObj.chatCancelBtn.style.display = 'none';
-  if (tabObj.chatStatusBadge) tabObj.chatStatusBadge.textContent = '🟢 Ready';
+  if (tabObj.chatStatusBadge) {
+    const bgCount = tabObj.session && typeof tabObj.session.running_subagents === 'number' ? tabObj.session.running_subagents : 0;
+    tabObj.chatStatusBadge.textContent = bgCount > 0 ? `⚙️ ${bgCount} running...` : '🟢 Ready';
+  }
   updateComposerButtonState(tabObj);
   if (tabObj.chatInputEl && state.activeTabId === tabObj.id && tabObj.viewMode === 'chat' && !isAuxiliaryInputFocused(tabObj.chatInputEl)) {
     tabObj.chatInputEl.focus();
   }
+}
+
+function snapshotActiveTurnAsCompleted(tabObj) {
+  if (!tabObj || tabObj.lastCompletedTurn) return;
+  const hasStreamed = Boolean(tabObj.activeTurnMsgEl || (tabObj.activeTurnBuffer && tabObj.activeTurnBuffer.trim()));
+  if (!hasStreamed) return;
+  tabObj.lastCompletedTurn = {
+    userText: tabObj.inFlightPrompt ? tabObj.inFlightPrompt.text : '',
+    userEl: tabObj.inFlightPrompt ? tabObj.inFlightPrompt.el : null,
+    assistantText: tabObj.activeTurnBuffer || '',
+    assistantEl: tabObj.activeTurnMsgEl || null,
+    timestamp: Date.now(),
+    followupRetries: 0
+  };
 }
 
 function isInPromptDispatchGrace(tabObj) {
@@ -6699,6 +6761,7 @@ function scheduleIdleReconcile(tabObj, delayMs) {
   tabObj._idleReconcileTimer = setTimeout(() => {
     tabObj._idleReconcileTimer = null;
     if (!isSessionWorking(tabObj.session) && hasActiveTurnUI(tabObj) && !tabObj.dispatchingPrompt && !isInPromptDispatchGrace(tabObj)) {
+      snapshotActiveTurnAsCompleted(tabObj);
       setChatSending(tabObj, false);
       loadChatTranscript(tabObj);
       loadChatQueue(tabObj);
@@ -6755,6 +6818,11 @@ function onSessionUpdated(updatedSess) {
       } else if (!tabObj.runningSubagents || tabObj.runningSubagents.length !== updatedSess.running_subagents) {
         fetchRunningSubagents(tabObj);
       }
+      if (tabObj.chatStatusBadge && !isSessionWorking(updatedSess) && !isSessionBlocked(updatedSess)) {
+        tabObj.chatStatusBadge.textContent = updatedSess.running_subagents > 0
+          ? `⚙️ ${updatedSess.running_subagents} running...`
+          : '🟢 Ready';
+      }
     }
 
     const working = isSessionWorking(updatedSess);
@@ -6773,6 +6841,7 @@ function onSessionUpdated(updatedSess) {
         if (hasOpenStream) {
           scheduleIdleReconcile(tabObj, 350);
         } else {
+          snapshotActiveTurnAsCompleted(tabObj);
           setChatSending(tabObj, false);
           loadChatTranscript(tabObj);
           loadChatQueue(tabObj);

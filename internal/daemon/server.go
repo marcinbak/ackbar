@@ -174,10 +174,22 @@ func (s *Server) pruneForeignSessions() {
 	if err != nil {
 		return
 	}
+	localHost := s.HostName()
 	for _, sess := range sessions {
-		if sess != nil && s.isForeignSession(sess.Host) {
-			_ = s.db.DeleteSession(sess.ID)
+		if sess == nil || !s.isForeignSession(sess.Host) {
+			continue
 		}
+		// If the host is not a configured remote host and the headless session's
+		// working directory exists locally, migrate its host (handles mDNS/DHCP
+		// hostname drift) instead of deleting the local session.
+		if s.resolveHost(sess.Host) == nil && sess.EngineType == EngineHeadless && sess.Cwd != "" {
+			if info, statErr := os.Stat(sess.Cwd); statErr == nil && info.IsDir() {
+				sess.Host = localHost
+				_ = s.db.SaveSession(sess)
+				continue
+			}
+		}
+		_ = s.db.DeleteSession(sess.ID)
 	}
 }
 
