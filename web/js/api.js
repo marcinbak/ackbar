@@ -360,15 +360,16 @@ async function fetchTreeNodes() {
 }
 
 const lastReconnectAttempt = {};
-let pendingSessionUpdatesClearer = null;
+let pendingSessionBoundaryCapturer = null;
 
-function registerPendingSessionUpdatesClearer(fn) {
-  pendingSessionUpdatesClearer = typeof fn === 'function' ? fn : null;
+function registerPendingSessionBoundaryCapture(fn) {
+  pendingSessionBoundaryCapturer = typeof fn === 'function' ? fn : null;
 }
 
 // Client-Side Multi-Host Session Aggregation & Deduplication
 async function fetchSessions() {
   try {
+    const clearStalePending = pendingSessionBoundaryCapturer ? pendingSessionBoundaryCapturer() : null;
     const targetHosts = [
       { name: getSelfHostName(), url: '' },
       ...state.hosts.filter(h => h.url && !isLocalHost(h.name))
@@ -405,8 +406,8 @@ async function fetchSessions() {
     }));
 
     const rawSessions = sessionArrays.flat();
-    if (pendingSessionUpdatesClearer) {
-      pendingSessionUpdatesClearer();
+    if (clearStalePending) {
+      clearStalePending();
     }
     state.sessions = deduplicateSessions(rawSessions);
     renderTree();
@@ -1118,7 +1119,7 @@ export {
   setSessionLaterState,
   deduplicateSessions,
   isRawSessionName,
-  registerPendingSessionUpdatesClearer,
+  registerPendingSessionBoundaryCapture,
   moveSessionToGroup,
   handleReconnectHost,
   handleUpdateHost,

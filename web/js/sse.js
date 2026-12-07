@@ -13,7 +13,7 @@ import {
   fetchWorkspaces,
   deduplicateSessions,
   isRawSessionName,
-  registerPendingSessionUpdatesClearer
+  registerPendingSessionBoundaryCapture
 } from './api.js';
 import { renderTree, scheduleRenderTree } from './tree.js';
 import { closeTab, updateOpenTabsState, checkAndReconnectActiveTabs, migrateTabId } from './tabs.js';
@@ -107,7 +107,12 @@ function clearPendingSessionUpdates() {
   sessionUpdateBatcher.clear();
 }
 
-registerPendingSessionUpdatesClearer(clearPendingSessionUpdates);
+function capturePendingSessionBoundary() {
+  const boundarySeq = sessionUpdateBatcher.getSequence();
+  return () => sessionUpdateBatcher.clearUpTo(boundarySeq);
+}
+
+registerPendingSessionBoundaryCapture(capturePendingSessionBoundary);
 
 function connectSSE() {
   const hostsToConnect = [
@@ -238,5 +243,6 @@ window.addEventListener('online', () => {
 export {
   activeEventSources,
   connectSSE,
-  clearPendingSessionUpdates
+  clearPendingSessionUpdates,
+  capturePendingSessionBoundary
 };

@@ -171,3 +171,33 @@ test('createSessionUpdateBatcher clear() discards queued updates before flush', 
   scheduled.shift()();
   assert.equal(flushes.length, 0);
 });
+
+test('createSessionUpdateBatcher clearUpTo drops pre-boundary entries and preserves in-flight entries', () => {
+  const scheduled = [];
+  const flushes = [];
+  const batcher = createSessionUpdateBatcher({
+    scheduleFrame: (cb) => scheduled.push(cb),
+    onFlush: (batch) => flushes.push(batch)
+  });
+
+  batcher.enqueue({ id: 's1', state: 1 });
+  batcher.enqueue({ id: 's2', state: 1 });
+  const boundarySeq = batcher.getSequence();
+
+  // Arrives while fetchSessions() is in flight: updates s1 and adds s3.
+  batcher.enqueue({ id: 's1', state: 3 });
+  batcher.enqueue({ id: 's3', state: 2 });
+
+  batcher.clearUpTo(boundarySeq);
+  assert.equal(batcher.size(), 2);
+
+  scheduled.shift()();
+  assert.equal(flushes.length, 1);
+  assert.deepEqual(
+    flushes[0].map((s) => [s.id, s.state]),
+    [
+      ['s1', 3],
+      ['s3', 2]
+    ]
+  );
+});

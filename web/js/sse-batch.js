@@ -101,6 +101,7 @@ export function hasMeaningfulSessionChange(existing, merged) {
 export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
   const pending = new Map();
   let scheduled = false;
+  let seq = 0;
 
   const schedule = typeof scheduleFrame === 'function'
     ? scheduleFrame
@@ -115,7 +116,7 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
   function flush() {
     scheduled = false;
     if (pending.size === 0) return [];
-    const batch = Array.from(pending.values());
+    const batch = Array.from(pending.values(), (entry) => entry.sess);
     pending.clear();
     if (typeof onFlush === 'function') {
       onFlush(batch);
@@ -125,7 +126,7 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
 
   function enqueue(updatedSess) {
     if (!updatedSess || !updatedSess.id) return;
-    pending.set(updatedSess.id, updatedSess);
+    pending.set(updatedSess.id, { sess: updatedSess, seq: ++seq });
     if (!scheduled) {
       scheduled = true;
       schedule(() => flush());
@@ -134,6 +135,18 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
 
   function deletePending(sessionId) {
     pending.delete(sessionId);
+  }
+
+  function getSequence() {
+    return seq;
+  }
+
+  function clearUpTo(maxSeq) {
+    for (const [id, entry] of pending.entries()) {
+      if (entry.seq <= maxSeq) {
+        pending.delete(id);
+      }
+    }
   }
 
   function clear() {
@@ -152,6 +165,8 @@ export function createSessionUpdateBatcher({ onFlush, scheduleFrame } = {}) {
     enqueue,
     flush,
     deletePending,
+    getSequence,
+    clearUpTo,
     clear,
     hasPending,
     size
