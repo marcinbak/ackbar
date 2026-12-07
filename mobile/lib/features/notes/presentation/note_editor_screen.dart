@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/note.dart';
+import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_typography.dart';
 
 class NoteEditorResult {
   final Note? savedNote;
@@ -10,7 +13,7 @@ class NoteEditorResult {
   const NoteEditorResult({this.savedNote, this.deleted = false});
 }
 
-class NoteEditorScreen extends StatefulWidget {
+class NoteEditorScreen extends ConsumerStatefulWidget {
   final Note initialNote;
   final bool isNew;
   final bool readOnly;
@@ -23,16 +26,17 @@ class NoteEditorScreen extends StatefulWidget {
   });
 
   @override
-  State<NoteEditorScreen> createState() => _NoteEditorScreenState();
+  ConsumerState<NoteEditorScreen> createState() => _NoteEditorScreenState();
 }
 
-class _NoteEditorScreenState extends State<NoteEditorScreen> {
+class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
   late TextEditingController _titleController;
   late TextEditingController _bodyController;
   late String _kind;
   late String _color;
   late bool _pinned;
   late bool _archived;
+  late String _workspaceId;
   late List<NoteChecklistItem> _items;
   bool _showCompleted = false;
 
@@ -46,6 +50,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _color = n.color;
     _pinned = n.pinned;
     _archived = n.archived;
+    _workspaceId = n.workspaceId;
     _items = List<NoteChecklistItem>.from(n.items);
   }
 
@@ -117,6 +122,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       color: _color,
       pinned: _pinned,
       archived: overrideArchived ?? _archived,
+      workspaceId: _workspaceId,
       updatedAt: DateTime.now().toUtc(),
     );
     Navigator.of(context).pop(NoteEditorResult(savedNote: result));
@@ -129,6 +135,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     final fgPrimary = NoteColorTokens.textPrimary(brightness);
     final openItems = _items.where((i) => !i.checked).toList();
     final doneItems = _items.where((i) => i.checked).toList();
+    final workspaces = ref.watch(workspacesProvider);
+    final selectedWorkspaceId =
+        workspaces.any((w) => w.id == _workspaceId) ? _workspaceId : null;
 
     return Scaffold(
       backgroundColor: bg,
@@ -299,29 +308,103 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                   top: BorderSide(color: AppColors.outlineSubtle),
                 ),
               ),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final c in NoteColorTokens.all)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: GestureDetector(
-                        onTap: () => setState(() => _color = c),
-                        child: Container(
-                          width: 28,
-                          height: 28,
+                  if (workspaces.isNotEmpty) ...[
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.workspaces_outline,
+                          size: 16,
+                          color: AppColors.textMuted,
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Workspace',
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Container(
+                          height: 30,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                           decoration: BoxDecoration(
-                            color: NoteColorTokens.swatchColor(c),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: _color == c
-                                  ? AppColors.textPrimary
-                                  : AppColors.outlineSubtle,
-                              width: _color == c ? 2.5 : 1.5,
+                            color: AppColors.surfaceHighlight,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: AppColors.outlineSubtle),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              key: const Key('note_editor_workspace_dropdown'),
+                              value: selectedWorkspaceId,
+                              hint: const Text('Unassigned'),
+                              isDense: true,
+                              dropdownColor: AppColors.surfaceHighlight,
+                              style: AppTypography.codeXs.copyWith(
+                                color: AppColors.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              items: workspaces
+                                  .map(
+                                    (ws) => DropdownMenuItem<String>(
+                                      value: ws.id,
+                                      child: ConstrainedBox(
+                                        constraints:
+                                            const BoxConstraints(maxWidth: 160),
+                                        child: Text(
+                                          ws.name,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: widget.readOnly
+                                  ? null
+                                  : (nextId) {
+                                      if (nextId != null) {
+                                        setState(() => _workspaceId = nextId);
+                                      }
+                                    },
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
+                    const SizedBox(height: 10),
+                  ],
+                  Row(
+                    children: [
+                      for (final c in NoteColorTokens.all)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: GestureDetector(
+                            onTap: widget.readOnly
+                                ? null
+                                : () => setState(() => _color = c),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: NoteColorTokens.swatchColor(c),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _color == c
+                                      ? AppColors.textPrimary
+                                      : AppColors.outlineSubtle,
+                                  width: _color == c ? 2.5 : 1.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),

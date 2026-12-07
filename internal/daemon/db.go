@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	color TEXT DEFAULT '',
 	pinned INTEGER DEFAULT 0,
 	archived INTEGER DEFAULT 0,
+	workspace_id TEXT NOT NULL DEFAULT '',
 	created_at TIMESTAMP,
 	updated_at TIMESTAMP,
 	deleted_at TIMESTAMP
@@ -246,6 +247,7 @@ CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_id ON task_deliverables(ta
 CREATE INDEX IF NOT EXISTS idx_node_host_paths_node_path ON node_host_paths(node_path);
 CREATE INDEX IF NOT EXISTS idx_sessions_native_id ON sessions(native_id);
 CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
+CREATE INDEX IF NOT EXISTS idx_notes_workspace_id ON notes(workspace_id);
 `
 
 func InitDB(dbPath string) (*DB, error) {

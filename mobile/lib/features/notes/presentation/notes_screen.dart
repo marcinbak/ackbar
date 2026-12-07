@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/note.dart';
 import '../../../core/providers/notes_provider.dart';
+import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/widgets/ackbar_app_bar.dart';
+import '../../../core/widgets/workspace_dropdown.dart';
 import 'note_card.dart';
 import 'note_editor_screen.dart';
 
@@ -26,10 +29,14 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
   Future<void> _openEditor(
       {Note? existing, String defaultKind = 'text'}) async {
     final now = DateTime.now().toUtc();
+    final activeWorkspaceId = ref.read(activeWorkspaceProvider)?.id ??
+        ref.read(activeWorkspaceIdProvider) ??
+        '';
     final initial = existing ??
         Note(
           id: generateNoteUuid(),
           kind: defaultKind,
+          workspaceId: activeWorkspaceId,
           items: defaultKind == 'checklist'
               ? [NoteChecklistItem(id: generateNoteUuid(), text: '', order: 0)]
               : const [],
@@ -67,19 +74,13 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface,
-        elevation: 0,
-        title: const Text(
-          'Notes',
-          style: TextStyle(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
+      appBar: AckbarAppBar(
+        title: 'NOTES',
+        titleTrailing: const WorkspaceDropdown(),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh_rounded),
+            icon: const Icon(Icons.refresh_rounded,
+                size: 18, color: AppColors.infoCyan),
             tooltip: 'Refresh notes',
             onPressed: () => notifier.refreshNotes(federated: true),
           ),

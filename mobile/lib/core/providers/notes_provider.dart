@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/host.dart';
 import '../models/note.dart';
+import '../models/workspace.dart';
 import '../network/api_client.dart';
 import 'fleet_providers.dart';
+import 'workspace_providers.dart';
 
 class NotesState {
   final List<Note> notes;
@@ -14,6 +16,7 @@ class NotesState {
   final String? errorMessage;
   final bool showArchived;
   final String searchQuery;
+  final String? activeWorkspaceId;
 
   const NotesState({
     this.notes = const [],
@@ -22,12 +25,20 @@ class NotesState {
     this.errorMessage,
     this.showArchived = false,
     this.searchQuery = '',
+    this.activeWorkspaceId,
   });
+
+  bool _matchesWorkspace(Note n) {
+    final wsId = activeWorkspaceId;
+    if (wsId == null || wsId.isEmpty) return true;
+    return n.workspaceId == wsId;
+  }
 
   List<Note> get visibleNotes {
     final q = searchQuery.trim().toLowerCase();
     final filtered = notes.where((n) {
       if (n.deletedAt != null) return false;
+      if (!_matchesWorkspace(n)) return false;
       if (n.archived != showArchived) return false;
       if (q.isEmpty) return true;
       if (n.title.toLowerCase().contains(q)) return true;
@@ -42,11 +53,13 @@ class NotesState {
     return filtered;
   }
 
-  int get activeCount =>
-      notes.where((n) => n.deletedAt == null && !n.archived).length;
+  int get activeCount => notes
+      .where((n) => n.deletedAt == null && _matchesWorkspace(n) && !n.archived)
+      .length;
 
-  int get archivedCount =>
-      notes.where((n) => n.deletedAt == null && n.archived).length;
+  int get archivedCount => notes
+      .where((n) => n.deletedAt == null && _matchesWorkspace(n) && n.archived)
+      .length;
 
   NotesState copyWith({
     List<Note>? notes,
@@ -56,6 +69,8 @@ class NotesState {
     bool clearError = false,
     bool? showArchived,
     String? searchQuery,
+    String? activeWorkspaceId,
+    bool clearWorkspaceId = false,
   }) {
     return NotesState(
       notes: notes ?? this.notes,
@@ -64,6 +79,9 @@ class NotesState {
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       showArchived: showArchived ?? this.showArchived,
       searchQuery: searchQuery ?? this.searchQuery,
+      activeWorkspaceId: clearWorkspaceId
+          ? null
+          : (activeWorkspaceId ?? this.activeWorkspaceId),
     );
   }
 }
@@ -72,16 +90,32 @@ class NotesNotifier extends StateNotifier<NotesState> {
   final ApiClient _apiClient;
   final Ref _ref;
   ProviderSubscription<List<HostRecord>>? _hostsSub;
+  ProviderSubscription<Workspace?>? _workspaceSub;
   StreamSubscription<void>? _sseNotesSub;
   Timer? _sseDebounce;
 
-  NotesNotifier(this._apiClient, this._ref) : super(const NotesState()) {
+  NotesNotifier(this._apiClient, this._ref)
+      : super(NotesState(
+          activeWorkspaceId: _ref.read(activeWorkspaceProvider)?.id ??
+              _ref.read(activeWorkspaceIdProvider),
+        )) {
     refreshNotes();
     _hostsSub = _ref.listen<List<HostRecord>>(hostsListProvider, (prev, next) {
       if (didHostsConnectionChange(prev, next)) {
         refreshNotes();
       }
     });
+    _workspaceSub = _ref.listen<Workspace?>(
+      activeWorkspaceProvider,
+      (_, next) {
+        final nextId = next?.id ?? _ref.read(activeWorkspaceIdProvider);
+        if (nextId == null || nextId.isEmpty) {
+          state = state.copyWith(clearWorkspaceId: true);
+        } else {
+          state = state.copyWith(activeWorkspaceId: nextId);
+        }
+      },
+    );
     _sseNotesSub = _ref.read(sseClientProvider).onNotesChanged.listen((_) {
       _sseDebounce?.cancel();
       _sseDebounce = Timer(const Duration(milliseconds: 200), () {
@@ -95,6 +129,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     _sseDebounce?.cancel();
     _sseNotesSub?.cancel();
     _hostsSub?.close();
+    _workspaceSub?.close();
     super.dispose();
   }
 
@@ -150,7 +185,13 @@ class NotesNotifier extends StateNotifier<NotesState> {
       return false;
     }
 
-    final optimistic = note.copyWith(updatedAt: DateTime.now().toUtc());
+    final effectiveWorkspaceId = note.workspaceId.isNotEmpty
+        ? note.workspaceId
+        : (state.activeWorkspaceId ?? '');
+    final optimistic = note.copyWith(
+      workspaceId: effectiveWorkspaceId,
+      updatedAt: DateTime.now().toUtc(),
+    );
     _upsertLocal(optimistic);
 
     final saved = await _apiClient.saveNote(

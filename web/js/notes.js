@@ -1,4 +1,6 @@
 import { fetchNotes, saveNote, deleteNote } from './api.js';
+import { state } from './state.js';
+import { getActiveWorkspace } from './workspaces.js';
 import {
   NOTE_COLORS,
   MAX_NOTE_TITLE_CHARS,
@@ -43,6 +45,11 @@ function cancelPendingToggleSave(noteId) {
 
 function el(id) {
   return document.getElementById(id);
+}
+
+function getActiveWorkspaceId() {
+  const active = getActiveWorkspace(state);
+  return active?.id || state.activeWorkspaceId || '';
 }
 
 function setBannerState() {
@@ -269,8 +276,13 @@ export function renderNotes() {
 
   if (!content) return;
 
-  const activeCount = allNotes.filter(n => !n.deleted_at && !n.archived).length;
-  const archivedCount = allNotes.filter(n => !n.deleted_at && n.archived).length;
+  const activeWs = getActiveWorkspace(state);
+  const activeWsId = activeWs?.id || state.activeWorkspaceId || '';
+  const scopedNotes = allNotes.filter(
+    n => n && !n.deleted_at && (!activeWsId || (n.workspace_id || '') === activeWsId)
+  );
+  const activeCount = scopedNotes.filter(n => !n.archived).length;
+  const archivedCount = scopedNotes.filter(n => n.archived).length;
   const activeCountEl = el('notesActiveCount');
   const archivedCountEl = el('notesArchivedCount');
   if (activeCountEl) activeCountEl.textContent = String(activeCount);
@@ -283,7 +295,11 @@ export function renderNotes() {
     return;
   }
 
-  const visible = filterAndSortNotes(allNotes, { archived: viewArchived, query: searchQuery });
+  const visible = filterAndSortNotes(allNotes, {
+    archived: viewArchived,
+    query: searchQuery,
+    workspaceId: activeWsId
+  });
 
   if (visible.length === 0) {
     content.style.display = 'none';
@@ -301,8 +317,9 @@ export function renderNotes() {
         if (descEl) descEl.textContent = 'Archived notes appear here when you move them out of Active.';
         if (actionBtn) actionBtn.textContent = 'Back to Active';
       } else {
+        const wsSuffix = activeWs?.name ? ` in ${activeWs.name}` : '';
         if (titleEl) titleEl.textContent = 'No notes yet';
-        if (descEl) descEl.textContent = 'Capture a quick thought or checklist above. Notes sync automatically across Ackbar hosts.';
+        if (descEl) descEl.textContent = `Capture a quick thought or checklist above${wsSuffix}. Notes sync automatically across Ackbar hosts.`;
         if (actionBtn) actionBtn.textContent = 'Take a note';
       }
     }
@@ -365,6 +382,7 @@ async function submitCaptureNote() {
     color: captureColor,
     pinned: capturePinned,
     archived: false,
+    workspace_id: getActiveWorkspaceId(),
     body: captureKind === 'text' ? rawBody.slice(0, MAX_NOTE_BODY_CHARS) : '',
     items: captureKind === 'checklist'
       ? rawBody.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, MAX_NOTE_ITEMS).map((text, idx) => ({
@@ -540,6 +558,33 @@ function syncModalUI() {
   document.querySelectorAll('#noteModalSwatches .note-swatch').forEach(s => {
     s.setAttribute('aria-pressed', String(s.dataset.color === (editingNote.color || '')));
   });
+  const wsSelect = el('noteModalWorkspace');
+  if (wsSelect) {
+    const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    wsSelect.replaceChildren();
+    if (workspaces.length === 0) {
+      wsSelect.style.display = 'none';
+    } else {
+      wsSelect.style.display = '';
+      wsSelect.disabled = isOffline;
+      const currentWsId = editingNote.workspace_id || '';
+      const hasCurrent = workspaces.some(ws => ws && ws.id === currentWsId);
+      if (!hasCurrent) {
+        const placeholder = document.createElement('option');
+        placeholder.value = currentWsId;
+        placeholder.textContent = currentWsId ? 'Unknown workspace' : 'Unassigned';
+        wsSelect.appendChild(placeholder);
+      }
+      workspaces.forEach((ws) => {
+        if (!ws || !ws.id) return;
+        const opt = document.createElement('option');
+        opt.value = ws.id;
+        opt.textContent = ws.name || ws.id;
+        wsSelect.appendChild(opt);
+      });
+      wsSelect.value = currentWsId;
+    }
+  }
 }
 
 function openNoteModal(note) {
@@ -570,6 +615,11 @@ async function saveAndCloseModal() {
     editingNote.items = (editingNote.items || [])
       .filter(i => (i.text || '').trim() !== '')
       .map((i, idx) => ({ ...i, text: i.text.trim().slice(0, MAX_NOTE_ITEM_TEXT_CHARS), order: idx }));
+  }
+
+  const wsSelect = el('noteModalWorkspace');
+  if (wsSelect && wsSelect.style.display !== 'none') {
+    editingNote.workspace_id = wsSelect.value || '';
   }
 
   const doneBtn = el('noteModalDoneBtn');
@@ -727,6 +777,11 @@ export function initNotes() {
     editingNote = null;
     draggedItemIndex = null;
     clearError();
+  });
+
+  el('noteModalWorkspace')?.addEventListener('change', (e) => {
+    if (!editingNote) return;
+    editingNote.workspace_id = e.target.value || '';
   });
 
   el('noteModalDoneBtn')?.addEventListener('click', () => saveAndCloseModal());

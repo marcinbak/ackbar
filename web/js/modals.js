@@ -48,6 +48,7 @@ import {
   buildSessionSpawnPayload,
 } from './workspaces.js';
 import { syncWorkBoardToActiveWorkspace } from './tasks.js';
+import { renderNotes } from './notes.js';
 
 
 function showSettingsModal() {
@@ -494,6 +495,7 @@ function showSettingsModal() {
           notifyWorkspaceSelectorRender();
           renderTree();
           syncWorkBoardToActiveWorkspace();
+          renderNotes();
           if (wsStatusEl) wsStatusEl.textContent = 'Saved';
         } catch (err) {
           if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
@@ -517,6 +519,7 @@ function showSettingsModal() {
           notifyWorkspaceSelectorRender();
           renderTree();
           syncWorkBoardToActiveWorkspace();
+          renderNotes();
           if (wsStatusEl) wsStatusEl.textContent = `Deleted "${curWs.name}"`;
         } catch (err) {
           if (wsStatusEl) wsStatusEl.textContent = `Error: ${err.message}`;
@@ -541,6 +544,7 @@ function showSettingsModal() {
           notifyWorkspaceSelectorRender();
           renderTree();
           syncWorkBoardToActiveWorkspace();
+          renderNotes();
           newWsInput.value = '';
           if (wsStatusEl) wsStatusEl.textContent = `Created "${created.name}"`;
         } catch (err) {
@@ -1652,6 +1656,7 @@ async function showNewGroupModal(prefillPath = '') {
       await fetchSessions();
       renderTree();
       syncWorkBoardToActiveWorkspace();
+      renderNotes();
       hideModal();
 
       setTimeout(() => {

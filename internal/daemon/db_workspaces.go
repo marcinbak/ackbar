@@ -260,12 +260,14 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 		"ALTER TABLE node_host_paths ADD COLUMN project_id TEXT DEFAULT '';",
 		"ALTER TABLE node_host_paths ADD COLUMN subproject_id TEXT DEFAULT '';",
 		"ALTER TABLE subprojects ADD COLUMN subpath TEXT DEFAULT '';",
+		"ALTER TABLE notes ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '';",
 	}
 	for _, stmt := range alterStmts {
 		_, _ = db.Exec(stmt)
 	}
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id);")
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_notes_workspace_id ON notes(workspace_id);")
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -287,7 +289,35 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 			return fmt.Errorf("mark workspace migration complete: %w", err)
 		}
 	}
+	if err := backfillNotesWorkspaceTx(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// Separate migration key because workspace_hierarchy_migrated_v1 is already '1' on existing DBs.
+func backfillNotesWorkspaceTx(tx *sql.Tx) error {
+	var backfilled string
+	_ = tx.QueryRow(`SELECT value FROM settings WHERE key = 'notes_workspace_backfilled_v1';`).Scan(&backfilled)
+	if backfilled == "1" {
+		return nil
+	}
+	var defaultWSID string
+	_ = tx.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL AND LOWER(name) = 'personal' LIMIT 1;`).Scan(&defaultWSID)
+	if defaultWSID == "" {
+		_ = tx.QueryRow(`SELECT id FROM workspaces WHERE deleted_at IS NULL ORDER BY LOWER(name) ASC LIMIT 1;`).Scan(&defaultWSID)
+	}
+	if defaultWSID == "" {
+		return nil
+	}
+	// Preserve updated_at so backfilled notes do not trigger unnecessary LWW churn across peers.
+	if _, err := tx.Exec(`UPDATE notes SET workspace_id = ? WHERE COALESCE(workspace_id, '') = '';`, defaultWSID); err != nil {
+		return fmt.Errorf("backfill notes workspace_id: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES ('notes_workspace_backfilled_v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1';`); err != nil {
+		return fmt.Errorf("mark notes workspace backfill complete: %w", err)
+	}
+	return nil
 }
 
 func splitLegacyPath(raw string) (wsName, projName, subName string) {
@@ -657,6 +687,7 @@ func (d *DB) DeleteWorkspace(id string) error {
 	_, _ = tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE project_id IN (SELECT id FROM projects WHERE workspace_id = ?) AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE projects SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ?;`, now, id)
+	_, _ = tx.Exec(`UPDATE notes SET workspace_id = '', updated_at = ? WHERE workspace_id = ?;`, now, id)
 	return tx.Commit()
 }
 

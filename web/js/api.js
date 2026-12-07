@@ -1051,10 +1051,12 @@ async function spawnZeroInputSupervisor(agent = 'claude-code', hostName = '') {
   return data;
 }
 
-async function fetchNotes({ includeArchived = true, federated = false } = {}) {
+async function fetchNotes({ includeArchived = true, federated = false, workspaceId = '' } = {}) {
   const params = new URLSearchParams();
   if (includeArchived) params.set('include_archived', 'true');
   if (federated) params.set('federated', 'true');
+  const cleanWsId = String(workspaceId || '').trim();
+  if (cleanWsId) params.set('workspace_id', cleanWsId);
   const qs = params.toString();
   const res = await fetch(`/v1/notes${qs ? `?${qs}` : ''}`);
   if (!res.ok) {
