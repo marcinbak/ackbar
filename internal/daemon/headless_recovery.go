@@ -233,6 +233,7 @@ func (h *HeadlessRunner) adoptLiveWorkers(runDir string, entries []os.DirEntry) 
 						Model:          wm.Model,
 						Effort:         wm.Effort,
 						PermissionMode: wm.PermissionMode,
+						IsSupervisor:   wm.IsSupervisor,
 						EngineType:     EngineHeadless,
 						Managed:        true,
 						State:          StateIdle,
