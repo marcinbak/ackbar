@@ -605,6 +605,150 @@ class HeadlessChatStreamController extends ChangeNotifier {
 
   Future<void> loadTranscript() => _loadInitialTranscript();
 
+  bool _hasAssistantPayload(TranscriptMessage m) =>
+      m.content.trim().isNotEmpty ||
+      (m.thinking != null && m.thinking!.trim().isNotEmpty) ||
+      m.toolCalls.isNotEmpty ||
+      m.checklist.isNotEmpty ||
+      m.checklistCleared;
+
+  List<TranscriptMessage> _preserveUnflushedAssistant(
+    List<TranscriptMessage> merged,
+  ) {
+    final prevMsgs = _transcriptData?.messages ?? const <TranscriptMessage>[];
+    if (prevMsgs.isEmpty) return merged;
+
+    TranscriptMessage? live;
+    for (var i = prevMsgs.length - 1; i >= 0; i--) {
+      final m = prevMsgs[i];
+      if (m.isUser) break;
+      if (m.isAssistant &&
+          (m.inFlight ||
+              (_currentTurnId.isNotEmpty && m.turnId == _currentTurnId))) {
+        if (_hasAssistantPayload(m)) {
+          live = m;
+        }
+        break;
+      }
+    }
+    if (live == null) return merged;
+
+    final liveTurnId = live.turnId ?? '';
+    final liveTrimmed = live.content.trim();
+
+    // If a settled pre-question bubble is already persisted immediately before a later user
+    // message (e.g. mid-turn Q&A answer), never merge it into or re-append it after the
+    // post-answer segment. Guard exactMatch so an identical earlier-turn reply (e.g. "Done.")
+    // cannot swallow a newly settled reply on the current turn before it flushes to disk.
+    final lastMergedUserIdx = merged.lastIndexWhere((m) => m.isUser);
+    if (!live.inFlight && lastMergedUserIdx > 0) {
+      final hasPostUserAssistant =
+          merged.skip(lastMergedUserIdx + 1).any((m) => m.isAssistant);
+      final userIsClearlyAfterLive = merged[lastMergedUserIdx]
+          .timestamp
+          .isAfter(live.timestamp.add(const Duration(seconds: 2)));
+      for (var i = lastMergedUserIdx - 1; i >= 0; i--) {
+        final m = merged[i];
+        if (m.isUser) break;
+        if (!m.isAssistant) continue;
+        final mTurnId = m.turnId ?? '';
+        final sameTurnId = liveTurnId.isNotEmpty && mTurnId == liveTurnId;
+        final conflictingTurnIds = liveTurnId.isNotEmpty &&
+            mTurnId.isNotEmpty &&
+            mTurnId != liveTurnId;
+        final mTrimmed = m.content.trim();
+        final exactMatch = !conflictingTurnIds &&
+            liveTrimmed.isNotEmpty &&
+            mTrimmed == liveTrimmed;
+        if (sameTurnId ||
+            (exactMatch && (hasPostUserAssistant || userIsClearlyAfterLive))) {
+          return merged;
+        }
+      }
+    }
+
+    int matchIdx = -1;
+    for (var i = merged.length - 1; i >= 0; i--) {
+      final m = merged[i];
+      if (m.isUser) break;
+      if (!m.isAssistant) continue;
+      if (liveTurnId.isNotEmpty && m.turnId == liveTurnId) {
+        matchIdx = i;
+        break;
+      }
+      if (m.inFlight) {
+        matchIdx = i;
+        break;
+      }
+      final mTrimmed = m.content.trim();
+      if (liveTrimmed.isNotEmpty &&
+          mTrimmed.isNotEmpty &&
+          (liveTrimmed.startsWith(mTrimmed) ||
+              mTrimmed.startsWith(liveTrimmed))) {
+        matchIdx = i;
+        break;
+      }
+    }
+
+    if (matchIdx >= 0) {
+      final existing = merged[matchIdx];
+      final nextContent = live.content.length > existing.content.length
+          ? live.content
+          : existing.content;
+      final nextThinking =
+          (live.thinking?.length ?? 0) > (existing.thinking?.length ?? 0)
+              ? live.thinking
+              : existing.thinking;
+      final nextTools = live.toolCalls.length > existing.toolCalls.length
+          ? live.toolCalls
+          : existing.toolCalls;
+      final nextChecklistCleared =
+          existing.checklistCleared || live.checklistCleared;
+      final nextChecklist = nextChecklistCleared
+          ? const <ChecklistItem>[]
+          : (live.checklist.length > existing.checklist.length
+              ? live.checklist
+              : existing.checklist);
+      final updated = existing.copyWith(
+        content: nextContent,
+        thinking: nextThinking,
+        toolCalls: nextTools,
+        checklist: nextChecklist,
+        checklistCleared: nextChecklistCleared,
+        turnId: (existing.turnId != null && existing.turnId!.isNotEmpty)
+            ? existing.turnId
+            : live.turnId,
+        inFlight: existing.inFlight || live.inFlight,
+      );
+      final out = List<TranscriptMessage>.from(merged);
+      out[matchIdx] = updated;
+      return out;
+    }
+
+    // Do not re-append a settled bubble if a newer turn's user message already follows it on disk,
+    // allowing a 2s grace window for same-turn JSONL write skew.
+    if (!live.inFlight &&
+        lastMergedUserIdx >= 0 &&
+        (liveTurnId.isEmpty ||
+            merged[lastMergedUserIdx].turnId != liveTurnId) &&
+        merged[lastMergedUserIdx].timestamp.isAfter(
+              live.timestamp.add(const Duration(seconds: 2)),
+            )) {
+      return merged;
+    }
+
+    // Do not re-append a stale local bubble if disk has already advanced to a newer turn.
+    if (merged.isNotEmpty &&
+        merged.last.timestamp.isAfter(
+          live.timestamp.add(const Duration(seconds: 2)),
+        ) &&
+        (liveTurnId.isEmpty || merged.last.turnId != liveTurnId)) {
+      return merged;
+    }
+
+    return [...merged, live];
+  }
+
   Future<void> refreshTranscriptSilently() async {
     final epoch = _sessionEpoch;
     if (_isRefreshing) return;
@@ -639,6 +783,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
           merged = [...merged, _pendingUserMessage!];
         }
       }
+      merged = _preserveUnflushedAssistant(merged);
       final cleaned = _stripResolvedInFlightBlock(fetched);
       _transcriptData = cleaned.copyWith(messages: merged);
       _errorMessage = null;

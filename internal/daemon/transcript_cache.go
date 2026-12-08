@@ -23,6 +23,7 @@ type transcriptCacheEntry struct {
 	header128       [128]byte
 	hasHeader       bool
 	messages        []TranscriptMessage
+	toolNames       map[string]string
 	cachedAt        time.Time
 }
 
@@ -115,6 +116,7 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 	entryHead := entry.header128
 	entryHasHead := entry.hasHeader
 	cachedMsgs := entry.messages
+	entryToolNames := entry.toolNames
 	s.transcriptCacheMu.RUnlock()
 
 	var curPath string
@@ -137,13 +139,21 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 		return cloneTranscriptMessages(cachedMsgs), true
 	}
 
+	isClaude := agent == "claude-code" || strings.HasPrefix(agent, "claude")
+	var updatedToolNames map[string]string
 	var appendFn func(r io.Reader, existing []TranscriptMessage) ([]TranscriptMessage, error)
-	if inc, ok := s.PluginRegistry().AsIncrementalTranscript(agent); ok {
-		appendFn = inc.AppendTranscript
-	} else if agent == "claude-code" || strings.HasPrefix(agent, "claude") {
-		appendFn = func(r io.Reader, existing []TranscriptMessage) ([]TranscriptMessage, error) {
-			return ParseClaudeCodeJSONL(r, (ClaudeAgentAdapter{}).FilterUserEntry, existing)
+	if isClaude {
+		filterFn := (ClaudeAgentAdapter{}).FilterUserEntry
+		if tr, ok := s.PluginRegistry().AsTranscript(agent); ok {
+			filterFn = tr.FilterUserEntry
 		}
+		appendFn = func(r io.Reader, existing []TranscriptMessage) ([]TranscriptMessage, error) {
+			msgs, nextNames, err := claude.ParseJSONLWithToolNames(r, filterFn, existing, entryToolNames)
+			updatedToolNames = nextNames
+			return msgs, err
+		}
+	} else if inc, ok := s.PluginRegistry().AsIncrementalTranscript(agent); ok {
+		appendFn = inc.AppendTranscript
 	}
 
 	if appendFn != nil && curPath == filePath && curSize > entrySize && entrySize > 0 {
@@ -172,6 +182,7 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 								header128:       entryHead,
 								hasHeader:       entryHasHead,
 								messages:        storedMsgs,
+								toolNames:       updatedToolNames,
 								cachedAt:        time.Now(),
 							}
 							s.transcriptCacheMu.Lock()
@@ -196,10 +207,16 @@ func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, file
 
 	var head [128]byte
 	hasHeader := false
+	var toolNames map[string]string
 	if f, err := openRegularFile(filePath); err == nil {
 		n, _ := io.ReadFull(f, head[:])
 		if n == 128 {
 			hasHeader = true
+		}
+		if (agent == "claude-code" || strings.HasPrefix(agent, "claude")) && fileSize > 0 {
+			if _, serr := f.Seek(0, io.SeekStart); serr == nil {
+				toolNames = claude.ExtractToolNames(io.LimitReader(f, fileSize))
+			}
 		}
 		f.Close()
 	}
@@ -238,6 +255,7 @@ func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, file
 		header128:       head,
 		hasHeader:       hasHeader,
 		messages:        storedMsgs,
+		toolNames:       toolNames,
 		cachedAt:        time.Now(),
 	}
 }

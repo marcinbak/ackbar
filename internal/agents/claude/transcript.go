@@ -40,6 +40,55 @@ func (p *Plugin) AppendTranscript(r io.Reader, existing []agent.TranscriptMessag
 }
 
 func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text string) (string, bool), base []agent.TranscriptMessage) ([]agent.TranscriptMessage, error) {
+	msgs, _, err := ParseJSONLWithToolNames(r, filterUser, base, nil)
+	return msgs, err
+}
+
+func isSidechainTranscriptEntry(raw map[string]interface{}) bool {
+	if raw == nil {
+		return false
+	}
+	if sc, ok := raw["isSidechain"].(bool); ok && sc {
+		return true
+	}
+	if pid, _ := raw["parent_tool_use_id"].(string); strings.TrimSpace(pid) != "" {
+		return true
+	}
+	if aid, _ := raw["agentId"].(string); strings.TrimSpace(aid) != "" {
+		return true
+	}
+	return false
+}
+
+// ExtractToolNames scans a Claude JSONL transcript and returns tool_use id -> tool name mappings
+// for main-chain assistant entries so incremental parses can resolve tool_result feedback.
+func ExtractToolNames(r io.Reader) map[string]string {
+	toolNames := make(map[string]string)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || !strings.Contains(line, `"tool_use"`) {
+			continue
+		}
+		var raw map[string]interface{}
+		if json.Unmarshal([]byte(line), &raw) != nil {
+			continue
+		}
+		if isSidechainTranscriptEntry(raw) {
+			continue
+		}
+		if msgType, _ := raw["type"].(string); msgType != "assistant" {
+			continue
+		}
+		if msgObj, ok := raw["message"].(map[string]interface{}); ok {
+			recordAssistantToolNames(msgObj["content"], toolNames)
+		}
+	}
+	return toolNames
+}
+
+func ParseJSONLWithToolNames(r io.Reader, filterUser func(raw map[string]interface{}, text string) (string, bool), base []agent.TranscriptMessage, initialToolNames map[string]string) ([]agent.TranscriptMessage, map[string]string, error) {
 	messages := make([]agent.TranscriptMessage, len(base))
 	for i, m := range base {
 		messages[i] = m
@@ -52,7 +101,10 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 	}
 	var reducer checklistReducer
 	reducer.seedFromBase(messages)
-	toolNames := make(map[string]string)
+	toolNames := make(map[string]string, len(initialToolNames))
+	for k, v := range initialToolNames {
+		toolNames[k] = v
+	}
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
@@ -64,6 +116,9 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 		}
 		var raw map[string]interface{}
 		if json.Unmarshal([]byte(line), &raw) != nil {
+			continue
+		}
+		if isSidechainTranscriptEntry(raw) {
 			continue
 		}
 		msgType, _ := raw["type"].(string)
@@ -105,7 +160,7 @@ func ParseJSONL(r io.Reader, filterUser func(raw map[string]interface{}, text st
 			messages = appendAssistantContent(messages, msgObj["content"], ts, &reducer)
 		}
 	}
-	return messages, scanner.Err()
+	return messages, toolNames, scanner.Err()
 }
 
 func recordAssistantToolNames(rawContent interface{}, toolNames map[string]string) {
