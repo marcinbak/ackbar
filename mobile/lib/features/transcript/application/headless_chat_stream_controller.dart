@@ -636,17 +636,20 @@ class HeadlessChatStreamController extends ChangeNotifier {
     final liveTurnId = live.turnId ?? '';
     final liveTrimmed = live.content.trim();
 
-    // If a settled pre-question bubble is already persisted before a later user message
-    // (e.g. mid-turn Q&A answer), never merge it into or re-append it after the post-answer segment.
+    // If a settled pre-question bubble is already persisted immediately before a later user
+    // message (e.g. mid-turn Q&A answer), never merge it into or re-append it after the
+    // post-answer segment. Require matching turnId or exact content within that adjacent segment
+    // so an earlier turn's longer text cannot swallow a short settled reply on the current turn.
     final lastMergedUserIdx = merged.lastIndexWhere((m) => m.isUser);
     if (!live.inFlight && lastMergedUserIdx > 0) {
       for (var i = lastMergedUserIdx - 1; i >= 0; i--) {
         final m = merged[i];
+        if (m.isUser) break;
         if (!m.isAssistant) continue;
         final mTrimmed = m.content.trim();
-        if (liveTrimmed.isNotEmpty &&
-            mTrimmed.isNotEmpty &&
-            (mTrimmed == liveTrimmed || mTrimmed.startsWith(liveTrimmed))) {
+        final sameTurnId = liveTurnId.isNotEmpty && m.turnId == liveTurnId;
+        final exactMatch = liveTrimmed.isNotEmpty && mTrimmed == liveTrimmed;
+        if (sameTurnId || exactMatch) {
           return merged;
         }
       }
@@ -710,10 +713,15 @@ class HeadlessChatStreamController extends ChangeNotifier {
       return out;
     }
 
-    // Do not re-append a settled bubble if a newer user message already follows it on disk.
+    // Do not re-append a settled bubble if a newer turn's user message already follows it on disk,
+    // allowing a 2s grace window for same-turn JSONL write skew.
     if (!live.inFlight &&
         lastMergedUserIdx >= 0 &&
-        merged[lastMergedUserIdx].timestamp.isAfter(live.timestamp)) {
+        (liveTurnId.isEmpty ||
+            merged[lastMergedUserIdx].turnId != liveTurnId) &&
+        merged[lastMergedUserIdx].timestamp.isAfter(
+              live.timestamp.add(const Duration(seconds: 2)),
+            )) {
       return merged;
     }
 

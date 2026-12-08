@@ -3805,10 +3805,11 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     const restoredInFlight = container.querySelector('.chat-msg.assistant-msg.in-flight');
     if (restoredInFlight) {
       tabObj.activeTurnMsgEl = restoredInFlight;
-      if (!tabObj.activeTurnBuffer) {
-        tabObj.activeTurnBuffer = inFlightTurn.assistant_text || restoredInFlight.dataset.rawContent || '';
+      const spoolText = inFlightTurn.assistant_text || restoredInFlight.dataset.rawContent || '';
+      if (!tabObj.activeTurnBuffer || (inFlightTurn.assistant_text && inFlightTurn.assistant_text.length > tabObj.activeTurnBuffer.length)) {
+        tabObj.activeTurnBuffer = spoolText;
       }
-      if (!tabObj.activeTurnThinking && inFlightTurn.thinking) {
+      if (inFlightTurn.thinking && (!tabObj.activeTurnThinking || inFlightTurn.thinking.length > tabObj.activeTurnThinking.length)) {
         tabObj.activeTurnThinking = inFlightTurn.thinking;
       }
       const toolRunningOnRestore = inFlightTurn.activity_kind === 'tool' && Array.isArray(inFlightTurn.tool_calls) && inFlightTurn.tool_calls.length > 0;
@@ -6199,7 +6200,17 @@ function handleChatStreamEvent(tabObj, evt) {
   }
 
   if (!tabObj.activeTurnMsgEl || !tabObj.activeTurnMsgEl.isConnected) {
-    const existingInFlight = tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
+    const inFlightNodes = tabObj.chatMessagesEl.querySelectorAll('.chat-msg.assistant-msg.in-flight');
+    let existingInFlight = null;
+    for (let i = inFlightNodes.length - 1; i >= 0; i--) {
+      const node = inFlightNodes[i];
+      const nodeTurnId = node.dataset && node.dataset.turnId;
+      if (evt.turn_id && nodeTurnId && nodeTurnId !== evt.turn_id) {
+        continue;
+      }
+      existingInFlight = node;
+      break;
+    }
     tabObj.activeTurnMsgEl = existingInFlight || null;
     if (existingInFlight && !tabObj.activeTurnBuffer && existingInFlight.dataset && existingInFlight.dataset.rawContent) {
       tabObj.activeTurnBuffer = existingInFlight.dataset.rawContent;

@@ -1106,4 +1106,82 @@ void main() {
     expect(qaMsgs[2].content, 'Postgres');
     expect(qaMsgs[3].content, 'After');
   });
+
+  test(
+      'refreshTranscriptSilently preserves short settled reply across turns (n1) and 150ms user timestamp skew (n2)',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final now = DateTime.now().toUtc();
+
+    // (n1) Turn 1 has 'Done! All tests pass.' on disk; Turn 2 streams and settles 'Done'
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 1',
+          timestamp: now.subtract(const Duration(seconds: 20)),
+        ),
+        TranscriptMessage(
+          role: 'assistant',
+          content: 'Done! All tests pass.',
+          timestamp: now.subtract(const Duration(seconds: 15)),
+        ),
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 2',
+          // (n2) Same-turn user entry written to JSONL 150ms after turn_start/live timestamp
+          timestamp: now.add(const Duration(milliseconds: 150)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 1,
+      'turn_id': 'turn-done-2',
+      'type': 'turn_start',
+      'timestamp': now.toIso8601String(),
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 2,
+      'turn_id': 'turn-done-2',
+      'type': 'text_delta',
+      'text': 'Done',
+      'timestamp': now.toIso8601String(),
+    }));
+    // Settle the turn (inFlight becomes false) before disk flushes assistant reply
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 3,
+      'turn_id': 'turn-done-2',
+      'type': 'turn_complete',
+      'timestamp': now.toIso8601String(),
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    await controller.refreshTranscriptSilently();
+    final msgs = controller.transcriptData?.messages ?? [];
+    expect(msgs.length, 4);
+    expect(msgs[1].content, 'Done! All tests pass.');
+    expect(msgs[3].isAssistant, isTrue);
+    expect(msgs[3].content, 'Done');
+  });
 }

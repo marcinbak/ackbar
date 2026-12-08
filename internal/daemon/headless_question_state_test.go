@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"ackbar/internal/agent"
 	"ackbar/internal/agents/antigravity"
 	"ackbar/internal/agents/claude"
 )
@@ -1368,7 +1369,7 @@ func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubb
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "thought_delta", Thinking: "Pre-question thinking", Timestamp: now.Add(5 * time.Millisecond)})
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "AskUserQuestion", ToolInput: map[string]any{"question": "Which DB?"}, Timestamp: now.Add(15 * time.Millisecond)})
-		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", Timestamp: now.Add(30 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "AskUserQuestion", Text: "Postgres", Timestamp: now.Add(30 * time.Millisecond)})
 		_ = qw.Close()
 
 		qaMeta := &TurnSpoolMeta{
@@ -1405,8 +1406,9 @@ func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubb
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "AskUserQuestion", ToolInput: map[string]any{"question": "Which DB?"}, Timestamp: now.Add(15 * time.Millisecond)})
-		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", Timestamp: now.Add(30 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "AskUserQuestion", Text: "Postgres", Timestamp: now.Add(30 * time.Millisecond)})
 		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "Bash", ToolInput: map[string]any{"command": "createdb app"}, Timestamp: now.Add(40 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "Bash", Text: "", Timestamp: now.Add(45 * time.Millisecond)})
 		_ = qw.Close()
 
 		qaMeta := &TurnSpoolMeta{
@@ -1435,6 +1437,47 @@ func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubb
 		}
 		if len(merged.Messages[3].ToolCalls) != 1 || !strings.Contains(merged.Messages[3].ToolCalls[0], "Bash") {
 			t.Fatalf("expected only post-answer Bash tool call, got %+v", merged.Messages[3].ToolCalls)
+		}
+	})
+
+	t.Run("pre-question checklist does not create phantom post-answer bubble", func(t *testing.T) {
+		qaTurnID := "turn_mid_qa_pre_checklist"
+		qaSpool := filepath.Join(runDir, qaTurnID+".ndjson")
+		qaMetaPath := filepath.Join(runDir, qaTurnID+".meta.json")
+		qw, err := OpenTurnSpoolWriter(qaSpool, qaTurnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
+		_, _ = qw.Append(ChatStreamEvent{
+			SessionID: sessID, TurnID: qaTurnID, Type: "checklist_update",
+			Checklist: []agent.ChecklistItem{{ID: "1", Title: "Pick DB", Status: "in_progress"}},
+			Timestamp: now.Add(5 * time.Millisecond),
+		})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "AskUserQuestion", Text: "Postgres", Timestamp: now.Add(30 * time.Millisecond)})
+		_ = qw.Close()
+
+		qaMeta := &TurnSpoolMeta{
+			TurnID: qaTurnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Set up storage",
+			SpoolPath: qaSpool, MetaPath: qaMetaPath, StartedAt: now, Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(qaMetaPath, qaMeta)
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = qaMeta
+		srv.headless.mu.Unlock()
+
+		base := &Transcript{
+			SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd,
+			Messages: []TranscriptMessage{
+				{Role: "user", Content: "Set up storage", Timestamp: now},
+				{Role: "assistant", Content: "Before question", Timestamp: now.Add(10 * time.Millisecond)},
+				{Role: "user", Content: "Which DB? -> Postgres", Timestamp: now.Add(30 * time.Millisecond)},
+			},
+		}
+		merged, _ := srv.mergeInFlightSpoolIntoTranscript(base, sess, sessID, nativeID, "claude-code", cwd)
+		if len(merged.Messages) != 3 {
+			t.Fatalf("expected pre-question checklist not to create phantom post-answer bubble, got %d: %+v", len(merged.Messages), merged.Messages)
 		}
 	})
 }

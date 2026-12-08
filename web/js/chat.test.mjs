@@ -5336,7 +5336,8 @@ test('applyInFlightTurnMeta does not advance lastStreamSeq ahead of open live SS
     activeTurnId: 'turn-seq-1',
     lastStreamSeq: 12,
     activeTurnMsgEl: null,
-    activeTurnBuffer: '',
+    activeTurnBuffer: 'Chunk 1',
+    activeTurnThinking: 'Thought 1',
     chatEventSource: { readyState: 1 },
     session: { id: 'claude-code:local:seq-1', agent: 'claude-code', state: 1, engine_type: 'headless' }
   };
@@ -5350,7 +5351,8 @@ test('applyInFlightTurnMeta does not advance lastStreamSeq ahead of open live SS
       turn_id: 'turn-seq-1',
       last_seq: 16,
       active: true,
-      assistant_text: 'Chunk 1 Chunk 2 Chunk 3'
+      assistant_text: 'Chunk 1 Chunk 2 Chunk 3',
+      thinking: 'Thought 1 Thought 2'
     },
     null,
     NaN,
@@ -5364,21 +5366,51 @@ test('applyInFlightTurnMeta does not advance lastStreamSeq ahead of open live SS
     null,
     false
   );
+  assert.equal(restoreTab.activeTurnBuffer, 'Chunk 1 Chunk 2 Chunk 3', 'lagging partial buffer must hydrate from longer inFlightTurn before advancing seq');
+  assert.equal(restoreTab.activeTurnThinking, 'Thought 1 Thought 2', 'lagging partial thinking must hydrate from longer inFlightTurn before advancing seq');
   assert.equal(restoreTab.lastStreamSeq, 16, 'hydrating restoredInFlight must advance lastStreamSeq to inFlightTurn.last_seq');
 });
 
-test('handleChatStreamEvent hydrates activeTurnBuffer when re-attaching to .in-flight node and resetActiveTurnState clears .in-flight', () => {
+test('handleChatStreamEvent hydrates activeTurnBuffer when re-attaching to matching .in-flight node, ignores mismatched turnId, and resetActiveTurnState clears .in-flight', () => {
   const container = new MockElement('div');
+  const staleOtherTurn = new MockElement('div');
+  staleOtherTurn.className = 'chat-msg assistant-msg in-flight';
+  staleOtherTurn.dataset.turnId = 'turn-other-99';
+  staleOtherTurn.dataset.rawContent = 'Other turn text';
+  staleOtherTurn.innerHTML = '<div class="chat-msg-body">Other turn text</div>';
+  container.appendChild(staleOtherTurn);
+
+  // Mismatched turn_id must NOT attach to staleOtherTurn
+  const mismatchTab = {
+    id: 'tab-mismatch',
+    chatMessagesEl: container,
+    activeTurnId: 'turn-reattach-1',
+    activeTurnMsgEl: null,
+    activeTurnBuffer: '',
+    lastStreamSeq: 0,
+    session: { id: 'claude-code:local:reattach-1', agent: 'claude-code', state: 1, engine_type: 'headless' }
+  };
+  handleChatStreamEvent(mismatchTab, {
+    turn_id: 'turn-reattach-1',
+    seq: 1,
+    type: 'text_delta',
+    text: 'Fresh turn text'
+  });
+  assert.notEqual(mismatchTab.activeTurnMsgEl, staleOtherTurn, 'must not attach to .in-flight node with a different turnId');
+  assert.equal(mismatchTab.activeTurnBuffer, 'Fresh turn text');
+
+  // Matching turn_id re-attach preserves dataset.rawContent
+  const container2 = new MockElement('div');
   const existingInFlight = new MockElement('div');
   existingInFlight.className = 'chat-msg assistant-msg in-flight';
   existingInFlight.dataset.turnId = 'turn-reattach-1';
   existingInFlight.dataset.rawContent = 'Part 1';
   existingInFlight.innerHTML = '<div class="chat-msg-body">Part 1<span class="chat-streaming-cursor"></span></div>';
-  container.appendChild(existingInFlight);
+  container2.appendChild(existingInFlight);
 
   const tabObj = {
     id: 'tab-reattach',
-    chatMessagesEl: container,
+    chatMessagesEl: container2,
     activeTurnId: 'turn-reattach-1',
     activeTurnMsgEl: null,
     activeTurnBuffer: '',

@@ -48,34 +48,36 @@ type TurnSpoolMeta struct {
 }
 
 type InFlightTurnSnapshot struct {
-	TurnID               string
-	SessionID            string
-	NativeID             string
-	UserPrompt           string
-	UserTimestamp        time.Time
-	AssistantText        string
-	ThinkingText         string
-	ToolCalls            []string
-	PostControlThinking  string
-	PostControlToolCalls []string
-	Checklist            []agent.ChecklistItem
-	HasChecklist         bool
-	ChecklistCleared     bool
-	ResultText           string
-	LastTurnText         string
-	LastErrorText        string
-	Blocked              *Blocked
-	StreamHadError       bool
-	WasCancelled         bool
-	IsSynthetic          bool
-	IsTerminal           bool
-	SawControlResolved   bool
-	LastSeq              int64
-	IsActive             bool
-	FinishedAt           time.Time
-	UpdatedAt            time.Time
-	ActivityStartedAt    time.Time
-	ActivityKind         string
+	TurnID                      string
+	SessionID                   string
+	NativeID                    string
+	UserPrompt                  string
+	UserTimestamp               time.Time
+	AssistantText               string
+	ThinkingText                string
+	ToolCalls                   []string
+	PostControlThinking         string
+	PostControlToolCalls        []string
+	PostControlHasChecklist     bool
+	PostControlChecklistCleared bool
+	Checklist                   []agent.ChecklistItem
+	HasChecklist                bool
+	ChecklistCleared            bool
+	ResultText                  string
+	LastTurnText                string
+	LastErrorText               string
+	Blocked                     *Blocked
+	StreamHadError              bool
+	WasCancelled                bool
+	IsSynthetic                 bool
+	IsTerminal                  bool
+	SawControlResolved          bool
+	LastSeq                     int64
+	IsActive                    bool
+	FinishedAt                  time.Time
+	UpdatedAt                   time.Time
+	ActivityStartedAt           time.Time
+	ActivityKind                string
 }
 
 func DefaultHeadlessRunDir(dbPath string) string {
@@ -374,7 +376,7 @@ func SynthesizeInFlightTurn(meta *TurnSpoolMeta, streamAgent string) (*InFlightT
 	return SynthesizeInFlightTurnWithRegistry(nil, meta, streamAgent)
 }
 
-func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.ChecklistTracker, evt ChatStreamEvent) {
+func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.ChecklistTracker, evt ChatStreamEvent) bool {
 	if evt.ChecklistCleared {
 		snap.Checklist = nil
 		snap.HasChecklist = true
@@ -383,6 +385,7 @@ func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.Checklis
 			_, _, high := tracker.Snapshot()
 			tracker.Seed(nil, true, high)
 		}
+		return true
 	} else if len(evt.Checklist) > 0 {
 		snap.Checklist = agent.CloneChecklist(evt.Checklist)
 		snap.HasChecklist = true
@@ -391,13 +394,32 @@ func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.Checklis
 			_, _, high := tracker.Snapshot()
 			tracker.Seed(evt.Checklist, false, high)
 		}
+		return true
 	} else if tracker != nil && evt.ToolInput != nil {
 		if items, cleared, matched := tracker.Apply(evt.ToolName, evt.ToolInput); matched {
 			snap.Checklist = items
 			snap.HasChecklist = true
 			snap.ChecklistCleared = cleared
+			return true
 		}
 	}
+	return false
+}
+
+// isUserBubbleControlResolved returns true only for control resolutions that produce a
+// mid-turn user entry on disk (AskUserQuestion answers or non-empty rejection feedback),
+// excluding plain permission approvals that write no user bubble.
+func isUserBubbleControlResolved(evt ChatStreamEvent, lastBlocked *Blocked) bool {
+	if strings.EqualFold(strings.TrimSpace(evt.ToolName), "AskUserQuestion") {
+		return true
+	}
+	if strings.TrimSpace(evt.Text) != "" {
+		return true
+	}
+	if lastBlocked != nil && lastBlocked.Kind == BlockQuestion {
+		return true
+	}
+	return false
 }
 
 func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta, streamAgent string) (*InFlightTurnSnapshot, error) {
@@ -432,6 +454,7 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 		}
 	}
 	needsParaBreak := false
+	sawUserBubbleControlResolved := false
 	maxSeq, err := forEachTurnSpoolEvent(meta.SpoolPath, 0, func(evt ChatStreamEvent) {
 		if !evt.Timestamp.IsZero() {
 			snap.UpdatedAt = evt.Timestamp
@@ -472,7 +495,7 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				}
 			}
 			snap.ThinkingText += evt.Thinking
-			if snap.SawControlResolved {
+			if sawUserBubbleControlResolved {
 				snap.PostControlThinking += evt.Thinking
 			}
 		case "tool_start":
@@ -482,12 +505,18 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			}
 			toolSummary := FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
 			snap.ToolCalls = append(snap.ToolCalls, toolSummary)
-			if snap.SawControlResolved {
+			if sawUserBubbleControlResolved {
 				snap.PostControlToolCalls = append(snap.PostControlToolCalls, toolSummary)
 			}
-			applySpoolChecklistEvent(snap, tracker, evt)
+			if applySpoolChecklistEvent(snap, tracker, evt) && sawUserBubbleControlResolved {
+				snap.PostControlHasChecklist = true
+				snap.PostControlChecklistCleared = snap.ChecklistCleared
+			}
 		case "checklist_update":
-			applySpoolChecklistEvent(snap, tracker, evt)
+			if applySpoolChecklistEvent(snap, tracker, evt) && sawUserBubbleControlResolved {
+				snap.PostControlHasChecklist = true
+				snap.PostControlChecklistCleared = snap.ChecklistCleared
+			}
 		case "tool_result":
 			snap.ActivityKind = "processing"
 			if !evt.Timestamp.IsZero() {
@@ -496,7 +525,7 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			if evt.ToolInput != nil && len(snap.ToolCalls) > 0 && snap.ToolCalls[len(snap.ToolCalls)-1] == "call_mcp_tool" {
 				resolved := FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
 				snap.ToolCalls[len(snap.ToolCalls)-1] = resolved
-				if snap.SawControlResolved && len(snap.PostControlToolCalls) > 0 && snap.PostControlToolCalls[len(snap.PostControlToolCalls)-1] == "call_mcp_tool" {
+				if sawUserBubbleControlResolved && len(snap.PostControlToolCalls) > 0 && snap.PostControlToolCalls[len(snap.PostControlToolCalls)-1] == "call_mcp_tool" {
 					snap.PostControlToolCalls[len(snap.PostControlToolCalls)-1] = resolved
 				}
 			}
@@ -509,12 +538,18 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			snap.IsTerminal = false
 			snap.SawControlResolved = false
 		case "control_resolved":
+			prevBlocked := snap.Blocked
 			snap.Blocked = nil
 			snap.IsActive = true
 			snap.IsTerminal = false
 			snap.SawControlResolved = true
-			snap.PostControlThinking = ""
-			snap.PostControlToolCalls = nil
+			if isUserBubbleControlResolved(evt, prevBlocked) {
+				sawUserBubbleControlResolved = true
+				snap.PostControlThinking = ""
+				snap.PostControlToolCalls = nil
+				snap.PostControlHasChecklist = false
+				snap.PostControlChecklistCleared = false
+			}
 			needsParaBreak = true
 		case "error":
 			snap.StreamHadError, snap.IsActive, snap.IsTerminal = true, false, true

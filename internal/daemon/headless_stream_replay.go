@@ -499,21 +499,25 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 			if (len(msgs[postAsstIdx].ToolCalls) == 0 && len(postToolCalls) > 0) || (liveBlocked && len(postToolCalls) > len(msgs[postAsstIdx].ToolCalls)) {
 				msgs[postAsstIdx].ToolCalls = postToolCalls
 			}
-			if snap.ChecklistCleared {
+			if snap.PostControlChecklistCleared {
 				msgs[postAsstIdx].Checklist = nil
 				msgs[postAsstIdx].ChecklistCleared = true
-			} else if snap.HasChecklist {
+			} else if snap.PostControlHasChecklist {
 				msgs[postAsstIdx].Checklist = agentpkg.CloneChecklist(snap.Checklist)
 				msgs[postAsstIdx].ChecklistCleared = false
 			}
-		} else if strings.TrimSpace(postContent) != "" || strings.TrimSpace(postThinking) != "" || len(postToolCalls) > 0 || snap.HasChecklist || errText != "" {
+		} else if strings.TrimSpace(postContent) != "" || strings.TrimSpace(postThinking) != "" || len(postToolCalls) > 0 || snap.PostControlHasChecklist || errText != "" {
+			var postChecklist []agentpkg.ChecklistItem
+			if snap.PostControlHasChecklist && !snap.PostControlChecklistCleared {
+				postChecklist = agentpkg.CloneChecklist(snap.Checklist)
+			}
 			msgs = append(msgs, TranscriptMessage{
 				Role:             "assistant",
 				Content:          postContent,
 				Thinking:         postThinking,
 				ToolCalls:        postToolCalls,
-				Checklist:        agentpkg.CloneChecklist(snap.Checklist),
-				ChecklistCleared: snap.ChecklistCleared,
+				Checklist:        postChecklist,
+				ChecklistCleared: snap.PostControlChecklistCleared,
 				Timestamp:        snap.UpdatedAt,
 				TurnID:           snap.TurnID,
 				InFlight:         snap.IsActive,
