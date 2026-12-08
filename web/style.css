@@ -607,7 +607,7 @@ body, html {
 
 /* Sidebar */
 .sidebar-panel {
-  width: 320px;
+  width: var(--sidebar-width, 320px);
   min-width: 220px;
   max-width: 600px;
   background: var(--bg-sidebar);

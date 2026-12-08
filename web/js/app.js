@@ -99,6 +99,11 @@ import {
   runWithoutHistoryRecording,
   recordSessionVisit
 } from './session-history.js';
+import {
+  clampSidebarWidth,
+  saveStoredSidebarWidth,
+  restoreSidebarWidth
+} from './panel-width.js';
 
 
 const CREATE_WORKSPACE_OPTION = '__create_workspace__';
@@ -159,6 +164,7 @@ function navigateToHistoryEntry(entry) {
 
 async function init() {
   setupEventListeners();
+  restoreSidebarWidth(el.sidebarPanel);
   initSessionHistory({ onNavigate: navigateToHistoryEntry });
   initWorkBoard();
   initNotes();
@@ -972,8 +978,12 @@ function setupResizer() {
   document.addEventListener('mousemove', (e) => {
     if (!isResizingSidebar && !isResizingInspector) return;
     if (isResizingSidebar && el.sidebarPanel) {
-      const newWidth = Math.max(200, Math.min(600, e.clientX));
-      el.sidebarPanel.style.width = `${newWidth}px`;
+      const newWidth = clampSidebarWidth(e.clientX);
+      if (newWidth !== null) {
+        el.sidebarPanel.style.width = `${newWidth}px`;
+        document.documentElement?.style?.setProperty('--sidebar-width', `${newWidth}px`);
+        saveStoredSidebarWidth(newWidth);
+      }
     } else if (isResizingInspector && el.inspectorPanel) {
       const maxWidth = Math.min(900, window.innerWidth * 0.65);
       const newWidth = Math.max(300, Math.min(maxWidth, window.innerWidth - e.clientX));
@@ -996,6 +1006,12 @@ function setupResizer() {
 
   document.addEventListener('mouseup', () => {
     if (isResizingSidebar || isResizingInspector) {
+      if (isResizingSidebar && el.sidebarPanel) {
+        const finalWidth = clampSidebarWidth(parseFloat(el.sidebarPanel.style.width));
+        if (finalWidth !== null) {
+          saveStoredSidebarWidth(finalWidth);
+        }
+      }
       isResizingSidebar = false;
       isResizingInspector = false;
       if (el.sidebarResizer) el.sidebarResizer.classList.remove('resizing');
