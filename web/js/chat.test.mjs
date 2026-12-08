@@ -5308,6 +5308,97 @@ test('applyInFlightTurnMeta does not advance lastStreamSeq ahead of open live SS
     assistant_text: 'Chunk 1 Chunk 2 Chunk 3'
   });
   assert.equal(tabObj.lastStreamSeq, 12);
+
+  // Even when activeTurnBuffer already matches spool text, an open live SSE stream must not
+  // advance lastStreamSeq so in-transit tool_start/thought_delta events are not dropped.
+  tabObj.chatEventSource = { readyState: 1 };
+  tabObj.lastStreamSeq = 12;
+  tabObj.activeTurnBuffer = 'Chunk 1 Chunk 2 Chunk 3';
+  chat.applyInFlightTurnMeta(tabObj, {
+    turn_id: 'turn-seq-1',
+    last_seq: 15,
+    active: true,
+    assistant_text: 'Chunk 1 Chunk 2 Chunk 3'
+  });
+  assert.equal(tabObj.lastStreamSeq, 12, 'must not advance lastStreamSeq on open SSE even when text matches');
+
+  // When finalizeTranscriptLoad hydrates restoredInFlight from inFlightTurn, lastStreamSeq advances
+  const restoreContainer = new MockElement('div');
+  const restoredEl = new MockElement('div');
+  restoredEl.className = 'chat-msg assistant-msg in-flight';
+  restoredEl.dataset.turnId = 'turn-seq-1';
+  restoredEl.dataset.rawContent = 'Chunk 1 Chunk 2 Chunk 3';
+  restoredEl.innerHTML = '<div class="chat-msg-body">Chunk 1 Chunk 2 Chunk 3</div>';
+  restoreContainer.appendChild(restoredEl);
+  const restoreTab = {
+    id: 'tab-seq-restore',
+    chatMessagesEl: restoreContainer,
+    activeTurnId: 'turn-seq-1',
+    lastStreamSeq: 12,
+    activeTurnMsgEl: null,
+    activeTurnBuffer: '',
+    chatEventSource: { readyState: 1 },
+    session: { id: 'claude-code:local:seq-1', agent: 'claude-code', state: 1, engine_type: 'headless' }
+  };
+  chat.finalizeTranscriptLoad(
+    restoreTab,
+    restoreContainer,
+    1,
+    [],
+    null,
+    {
+      turn_id: 'turn-seq-1',
+      last_seq: 16,
+      active: true,
+      assistant_text: 'Chunk 1 Chunk 2 Chunk 3'
+    },
+    null,
+    NaN,
+    null,
+    null,
+    null,
+    true,
+    true,
+    true,
+    0,
+    null,
+    false
+  );
+  assert.equal(restoreTab.lastStreamSeq, 16, 'hydrating restoredInFlight must advance lastStreamSeq to inFlightTurn.last_seq');
+});
+
+test('handleChatStreamEvent hydrates activeTurnBuffer when re-attaching to .in-flight node and resetActiveTurnState clears .in-flight', () => {
+  const container = new MockElement('div');
+  const existingInFlight = new MockElement('div');
+  existingInFlight.className = 'chat-msg assistant-msg in-flight';
+  existingInFlight.dataset.turnId = 'turn-reattach-1';
+  existingInFlight.dataset.rawContent = 'Part 1';
+  existingInFlight.innerHTML = '<div class="chat-msg-body">Part 1<span class="chat-streaming-cursor"></span></div>';
+  container.appendChild(existingInFlight);
+
+  const tabObj = {
+    id: 'tab-reattach',
+    chatMessagesEl: container,
+    activeTurnId: 'turn-reattach-1',
+    activeTurnMsgEl: null,
+    activeTurnBuffer: '',
+    lastStreamSeq: 1,
+    session: { id: 'claude-code:local:reattach-1', agent: 'claude-code', state: 1, engine_type: 'headless' }
+  };
+
+  handleChatStreamEvent(tabObj, {
+    turn_id: 'turn-reattach-1',
+    seq: 2,
+    type: 'text_delta',
+    text: ' Part 2'
+  });
+
+  assert.equal(tabObj.activeTurnMsgEl, existingInFlight);
+  assert.equal(tabObj.activeTurnBuffer, 'Part 1 Part 2', 're-attaching in handleChatStreamEvent must preserve Part 1');
+
+  chat.resetActiveTurnState(tabObj);
+  assert.equal(existingInFlight.classList.contains('in-flight'), false, 'resetActiveTurnState must remove .in-flight class');
+  assert.equal(existingInFlight.querySelector('.chat-streaming-cursor'), null);
 });
 
 

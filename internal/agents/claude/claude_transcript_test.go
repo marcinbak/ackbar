@@ -208,6 +208,7 @@ func TestParseJSONL_SkipsSidechainEntries(t *testing.T) {
 		`{"type":"assistant","isSidechain":true,"timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Sidechain text via bool"}]}}`,
 		`{"type":"user","isSidechain":true,"timestamp":"` + now + `","message":{"role":"user","content":"Sidechain user prompt"}}`,
 		`{"type":"assistant","parent_tool_use_id":"toolu_sub_1","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Subagent text via parent_tool_use_id"}]}}`,
+		`{"type":"assistant","agentId":"agent-77","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Subagent text via agentId"}]}}`,
 		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Main reply"}]}}`,
 	}, "\n") + "\n"
 

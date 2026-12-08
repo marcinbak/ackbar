@@ -54,6 +54,9 @@ func isSidechainTranscriptEntry(raw map[string]interface{}) bool {
 	if pid, _ := raw["parent_tool_use_id"].(string); strings.TrimSpace(pid) != "" {
 		return true
 	}
+	if aid, _ := raw["agentId"].(string); strings.TrimSpace(aid) != "" {
+		return true
+	}
 	return false
 }
 

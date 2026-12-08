@@ -48,32 +48,34 @@ type TurnSpoolMeta struct {
 }
 
 type InFlightTurnSnapshot struct {
-	TurnID             string
-	SessionID          string
-	NativeID           string
-	UserPrompt         string
-	UserTimestamp      time.Time
-	AssistantText      string
-	ThinkingText       string
-	ToolCalls          []string
-	Checklist          []agent.ChecklistItem
-	HasChecklist       bool
-	ChecklistCleared   bool
-	ResultText         string
-	LastTurnText       string
-	LastErrorText      string
-	Blocked            *Blocked
-	StreamHadError     bool
-	WasCancelled       bool
-	IsSynthetic        bool
-	IsTerminal         bool
-	SawControlResolved bool
-	LastSeq            int64
-	IsActive           bool
-	FinishedAt         time.Time
-	UpdatedAt          time.Time
-	ActivityStartedAt  time.Time
-	ActivityKind       string
+	TurnID               string
+	SessionID            string
+	NativeID             string
+	UserPrompt           string
+	UserTimestamp        time.Time
+	AssistantText        string
+	ThinkingText         string
+	ToolCalls            []string
+	PostControlThinking  string
+	PostControlToolCalls []string
+	Checklist            []agent.ChecklistItem
+	HasChecklist         bool
+	ChecklistCleared     bool
+	ResultText           string
+	LastTurnText         string
+	LastErrorText        string
+	Blocked              *Blocked
+	StreamHadError       bool
+	WasCancelled         bool
+	IsSynthetic          bool
+	IsTerminal           bool
+	SawControlResolved   bool
+	LastSeq              int64
+	IsActive             bool
+	FinishedAt           time.Time
+	UpdatedAt            time.Time
+	ActivityStartedAt    time.Time
+	ActivityKind         string
 }
 
 func DefaultHeadlessRunDir(dbPath string) string {
@@ -470,12 +472,19 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				}
 			}
 			snap.ThinkingText += evt.Thinking
+			if snap.SawControlResolved {
+				snap.PostControlThinking += evt.Thinking
+			}
 		case "tool_start":
 			snap.ActivityKind = "tool"
 			if !evt.Timestamp.IsZero() {
 				snap.ActivityStartedAt = evt.Timestamp
 			}
-			snap.ToolCalls = append(snap.ToolCalls, FormatSpoolToolSummary(evt.ToolName, evt.ToolInput))
+			toolSummary := FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
+			snap.ToolCalls = append(snap.ToolCalls, toolSummary)
+			if snap.SawControlResolved {
+				snap.PostControlToolCalls = append(snap.PostControlToolCalls, toolSummary)
+			}
 			applySpoolChecklistEvent(snap, tracker, evt)
 		case "checklist_update":
 			applySpoolChecklistEvent(snap, tracker, evt)
@@ -485,7 +494,11 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 				snap.ActivityStartedAt = evt.Timestamp
 			}
 			if evt.ToolInput != nil && len(snap.ToolCalls) > 0 && snap.ToolCalls[len(snap.ToolCalls)-1] == "call_mcp_tool" {
-				snap.ToolCalls[len(snap.ToolCalls)-1] = FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
+				resolved := FormatSpoolToolSummary(evt.ToolName, evt.ToolInput)
+				snap.ToolCalls[len(snap.ToolCalls)-1] = resolved
+				if snap.SawControlResolved && len(snap.PostControlToolCalls) > 0 && snap.PostControlToolCalls[len(snap.PostControlToolCalls)-1] == "call_mcp_tool" {
+					snap.PostControlToolCalls[len(snap.PostControlToolCalls)-1] = resolved
+				}
 			}
 		case "interactive_block":
 			snap.Blocked = evt.Blocked
@@ -500,6 +513,8 @@ func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta
 			snap.IsActive = true
 			snap.IsTerminal = false
 			snap.SawControlResolved = true
+			snap.PostControlThinking = ""
+			snap.PostControlToolCalls = nil
 			needsParaBreak = true
 		case "error":
 			snap.StreamHadError, snap.IsActive, snap.IsTerminal = true, false, true

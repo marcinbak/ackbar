@@ -172,6 +172,14 @@ func buildInFlightTurnPayload(snap *InFlightTurnSnapshot, assistantContent strin
 	return payload
 }
 
+func isMarkdownImageRefParagraph(p string) bool {
+	p = strings.TrimSpace(p)
+	if !strings.HasPrefix(p, "![") || !strings.HasSuffix(p, ")") {
+		return false
+	}
+	return strings.Contains(p, "](")
+}
+
 func stripPreAnswerAssistantPrefix(spoolText string, msgs []TranscriptMessage, matchedUserIdx, lastMidTurnUserIdx int) string {
 	rem := strings.TrimSpace(spoolText)
 	if rem == "" || matchedUserIdx < 0 || lastMidTurnUserIdx <= matchedUserIdx {
@@ -190,22 +198,21 @@ func stripPreAnswerAssistantPrefix(spoolText string, msgs []TranscriptMessage, m
 			continue
 		}
 		parts := strings.Split(seg, "\n\n")
-		cur := rem
-		matchedAll := true
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
 			if p == "" {
 				continue
 			}
-			if strings.HasPrefix(cur, p) {
-				cur = strings.TrimSpace(cur[len(p):])
-			} else {
-				matchedAll = false
-				break
+			if strings.HasPrefix(rem, p) {
+				rem = strings.TrimSpace(rem[len(p):])
+				continue
 			}
-		}
-		if matchedAll {
-			rem = cur
+			// Disk parser appends markdown image refs from tool_result blocks that do not
+			// exist in the live text_delta spool; skip them without aborting prefix stripping.
+			if isMarkdownImageRefParagraph(p) {
+				continue
+			}
+			break
 		}
 	}
 	return rem
@@ -457,6 +464,8 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 			}
 		}
 		effectiveAssistantContent = postContent
+		postThinking := snap.PostControlThinking
+		postToolCalls := snap.PostControlToolCalls
 		postAsstIdx := -1
 		for i := n - 1; i > lastMidTurnUserIdx; i-- {
 			if msgs[i].Role == "assistant" {
@@ -484,11 +493,11 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 					msgs[postAsstIdx].Content = trimmed + "\n\n" + errText
 				}
 			}
-			if len(snap.ThinkingText) > len(msgs[postAsstIdx].Thinking) {
-				msgs[postAsstIdx].Thinking = snap.ThinkingText
+			if len(postThinking) > len(msgs[postAsstIdx].Thinking) {
+				msgs[postAsstIdx].Thinking = postThinking
 			}
-			if (len(msgs[postAsstIdx].ToolCalls) == 0 && len(snap.ToolCalls) > 0) || (liveBlocked && len(snap.ToolCalls) > len(msgs[postAsstIdx].ToolCalls)) {
-				msgs[postAsstIdx].ToolCalls = snap.ToolCalls
+			if (len(msgs[postAsstIdx].ToolCalls) == 0 && len(postToolCalls) > 0) || (liveBlocked && len(postToolCalls) > len(msgs[postAsstIdx].ToolCalls)) {
+				msgs[postAsstIdx].ToolCalls = postToolCalls
 			}
 			if snap.ChecklistCleared {
 				msgs[postAsstIdx].Checklist = nil
@@ -497,12 +506,12 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 				msgs[postAsstIdx].Checklist = agentpkg.CloneChecklist(snap.Checklist)
 				msgs[postAsstIdx].ChecklistCleared = false
 			}
-		} else if strings.TrimSpace(postContent) != "" || strings.TrimSpace(snap.ThinkingText) != "" || snap.HasChecklist || errText != "" {
+		} else if strings.TrimSpace(postContent) != "" || strings.TrimSpace(postThinking) != "" || len(postToolCalls) > 0 || snap.HasChecklist || errText != "" {
 			msgs = append(msgs, TranscriptMessage{
 				Role:             "assistant",
 				Content:          postContent,
-				Thinking:         snap.ThinkingText,
-				ToolCalls:        snap.ToolCalls,
+				Thinking:         postThinking,
+				ToolCalls:        postToolCalls,
 				Checklist:        agentpkg.CloneChecklist(snap.Checklist),
 				ChecklistCleared: snap.ChecklistCleared,
 				Timestamp:        snap.UpdatedAt,

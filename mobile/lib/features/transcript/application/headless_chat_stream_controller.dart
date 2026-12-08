@@ -621,6 +621,7 @@ class HeadlessChatStreamController extends ChangeNotifier {
     TranscriptMessage? live;
     for (var i = prevMsgs.length - 1; i >= 0; i--) {
       final m = prevMsgs[i];
+      if (m.isUser) break;
       if (m.isAssistant &&
           (m.inFlight ||
               (_currentTurnId.isNotEmpty && m.turnId == _currentTurnId))) {
@@ -635,9 +636,26 @@ class HeadlessChatStreamController extends ChangeNotifier {
     final liveTurnId = live.turnId ?? '';
     final liveTrimmed = live.content.trim();
 
+    // If a settled pre-question bubble is already persisted before a later user message
+    // (e.g. mid-turn Q&A answer), never merge it into or re-append it after the post-answer segment.
+    final lastMergedUserIdx = merged.lastIndexWhere((m) => m.isUser);
+    if (!live.inFlight && lastMergedUserIdx > 0) {
+      for (var i = lastMergedUserIdx - 1; i >= 0; i--) {
+        final m = merged[i];
+        if (!m.isAssistant) continue;
+        final mTrimmed = m.content.trim();
+        if (liveTrimmed.isNotEmpty &&
+            mTrimmed.isNotEmpty &&
+            (mTrimmed == liveTrimmed || mTrimmed.startsWith(liveTrimmed))) {
+          return merged;
+        }
+      }
+    }
+
     int matchIdx = -1;
     for (var i = merged.length - 1; i >= 0; i--) {
       final m = merged[i];
+      if (m.isUser) break;
       if (!m.isAssistant) continue;
       if (liveTurnId.isNotEmpty && m.turnId == liveTurnId) {
         matchIdx = i;
@@ -650,7 +668,8 @@ class HeadlessChatStreamController extends ChangeNotifier {
       final mTrimmed = m.content.trim();
       if (liveTrimmed.isNotEmpty &&
           mTrimmed.isNotEmpty &&
-          (liveTrimmed.contains(mTrimmed) || mTrimmed.contains(liveTrimmed))) {
+          (liveTrimmed.startsWith(mTrimmed) ||
+              mTrimmed.startsWith(liveTrimmed))) {
         matchIdx = i;
         break;
       }
@@ -689,6 +708,13 @@ class HeadlessChatStreamController extends ChangeNotifier {
       final out = List<TranscriptMessage>.from(merged);
       out[matchIdx] = updated;
       return out;
+    }
+
+    // Do not re-append a settled bubble if a newer user message already follows it on disk.
+    if (!live.inFlight &&
+        lastMergedUserIdx >= 0 &&
+        merged[lastMergedUserIdx].timestamp.isAfter(live.timestamp)) {
+      return merged;
     }
 
     // Do not re-append a stale local bubble if disk has already advanced to a newer turn.

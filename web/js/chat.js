@@ -3220,15 +3220,8 @@ function applyInFlightTurnMeta(tabObj, inFlightTurn) {
   );
   const sameActiveTurn = Boolean(tabObj.activeTurnId && tabObj.activeTurnId === inFlightTurn.turn_id);
   if (hasOpenLiveStream && sameActiveTurn) {
-    // Do not advance lastStreamSeq ahead of an open live SSE stream for the same turn
-    // unless the active buffer already incorporates the spool text; otherwise in-transit
-    // SSE deltas with seq <= inFlightTurn.last_seq are dropped in handleChatStreamEvent.
-    const spoolText = typeof inFlightTurn.assistant_text === 'string' ? inFlightTurn.assistant_text : '';
-    const curBuffer = typeof tabObj.activeTurnBuffer === 'string' ? tabObj.activeTurnBuffer : '';
-    const bufferCoversSpool = spoolText.length > 0 && curBuffer.length >= spoolText.length && curBuffer.includes(spoolText);
-    if (bufferCoversSpool && turnSeq > (tabObj.lastStreamSeq || 0)) {
-      tabObj.lastStreamSeq = turnSeq;
-    }
+    // Do not advance lastStreamSeq ahead of an open live SSE stream for the same turn;
+    // in-transit text, thought, or tool_start events with higher seq must not be dropped.
     return;
   }
   if (inFlightTurn.active || inFlightTurn.blocked) {
@@ -3849,6 +3842,9 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
           phaseKey: `tool:restored:${lastTool.name || 'run'}`,
           startedAt: inFlightTurn.activity_started_at || undefined
         });
+      }
+      if (typeof inFlightTurn.last_seq === 'number' && inFlightTurn.last_seq > (tabObj.lastStreamSeq || 0)) {
+        tabObj.lastStreamSeq = inFlightTurn.last_seq;
       }
     }
     setChatSending(tabObj, true);
@@ -5634,6 +5630,9 @@ function ensureActiveAssistantMessage(tabObj) {
     if (tabObj.activeTurnId && !tabObj.activeTurnMsgEl.dataset.turnId) {
       tabObj.activeTurnMsgEl.dataset.turnId = tabObj.activeTurnId;
     }
+    if (!tabObj.activeTurnBuffer && tabObj.activeTurnMsgEl.dataset && tabObj.activeTurnMsgEl.dataset.rawContent) {
+      tabObj.activeTurnBuffer = tabObj.activeTurnMsgEl.dataset.rawContent;
+    }
     return tabObj.activeTurnMsgEl;
   }
   if (tabObj.activeTurnId) {
@@ -6137,9 +6136,12 @@ function applyLiveChecklistEvent(tabObj, activeMsg, evt) {
 
 function finalizeActiveInFlightBubbleForBlock(tabObj) {
   if (!tabObj) return;
-  flushActiveTurnStreamRender(tabObj);
   const activeMsg = tabObj.activeTurnMsgEl ||
     (tabObj.chatMessagesEl ? tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight') : null);
+  if (activeMsg && !tabObj.activeTurnBuffer && activeMsg.dataset && activeMsg.dataset.rawContent) {
+    tabObj.activeTurnBuffer = activeMsg.dataset.rawContent;
+  }
+  flushActiveTurnStreamRender(tabObj);
   if (activeMsg) {
     const groupCard = activeMsg.querySelector('.chat-tool-group');
     if (groupCard) {
@@ -6199,6 +6201,9 @@ function handleChatStreamEvent(tabObj, evt) {
   if (!tabObj.activeTurnMsgEl || !tabObj.activeTurnMsgEl.isConnected) {
     const existingInFlight = tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
     tabObj.activeTurnMsgEl = existingInFlight || null;
+    if (existingInFlight && !tabObj.activeTurnBuffer && existingInFlight.dataset && existingInFlight.dataset.rawContent) {
+      tabObj.activeTurnBuffer = existingInFlight.dataset.rawContent;
+    }
   }
 
   switch (evt.type) {
@@ -6908,6 +6913,17 @@ function handleChatStreamEvent(tabObj, evt) {
 
 function resetActiveTurnState(tabObj) {
   if (!tabObj) return;
+  const finalizeEl = (el) => {
+    if (!el) return;
+    if (el.classList) el.classList.remove('in-flight');
+    if (typeof el.querySelectorAll === 'function') {
+      el.querySelectorAll('.chat-streaming-cursor').forEach(c => c.remove());
+    }
+  };
+  finalizeEl(tabObj.activeTurnMsgEl);
+  if (tabObj.chatMessagesEl && typeof tabObj.chatMessagesEl.querySelectorAll === 'function') {
+    tabObj.chatMessagesEl.querySelectorAll('.chat-msg.assistant-msg.in-flight').forEach(finalizeEl);
+  }
   tabObj.activeTurnMsgEl = null;
   tabObj.activeTurnBuffer = '';
   tabObj.activeTurnTools = [];

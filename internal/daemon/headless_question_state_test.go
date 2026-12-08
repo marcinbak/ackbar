@@ -1355,4 +1355,86 @@ func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubb
 			t.Fatalf("expected payload assistant_text to be post-answer remainder, got %+v", payload)
 		}
 	})
+
+	t.Run("pre-answer thinking and tools do not create phantom post-answer bubble", func(t *testing.T) {
+		qaTurnID := "turn_mid_qa_pre_only"
+		qaSpool := filepath.Join(runDir, qaTurnID+".ndjson")
+		qaMetaPath := filepath.Join(runDir, qaTurnID+".meta.json")
+		qw, err := OpenTurnSpoolWriter(qaSpool, qaTurnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "thought_delta", Thinking: "Pre-question thinking", Timestamp: now.Add(5 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "AskUserQuestion", ToolInput: map[string]any{"question": "Which DB?"}, Timestamp: now.Add(15 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", Timestamp: now.Add(30 * time.Millisecond)})
+		_ = qw.Close()
+
+		qaMeta := &TurnSpoolMeta{
+			TurnID: qaTurnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Set up storage",
+			SpoolPath: qaSpool, MetaPath: qaMetaPath, StartedAt: now, Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(qaMetaPath, qaMeta)
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = qaMeta
+		srv.headless.mu.Unlock()
+
+		base := &Transcript{
+			SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd,
+			Messages: []TranscriptMessage{
+				{Role: "user", Content: "Set up storage", Timestamp: now},
+				{Role: "assistant", Content: "Before question", Timestamp: now.Add(10 * time.Millisecond)},
+				{Role: "user", Content: "Which DB? -> Postgres", Timestamp: now.Add(30 * time.Millisecond)},
+			},
+		}
+		merged, _ := srv.mergeInFlightSpoolIntoTranscript(base, sess, sessID, nativeID, "claude-code", cwd)
+		if len(merged.Messages) != 3 {
+			t.Fatalf("expected no phantom post-answer bubble from pre-answer thinking/tools, got %d: %+v", len(merged.Messages), merged.Messages)
+		}
+	})
+
+	t.Run("post-answer-only tool call is preserved and pre-question image ref does not break prefix strip", func(t *testing.T) {
+		qaTurnID := "turn_mid_qa_post_tool"
+		qaSpool := filepath.Join(runDir, qaTurnID+".ndjson")
+		qaMetaPath := filepath.Join(runDir, qaTurnID+".meta.json")
+		qw, err := OpenTurnSpoolWriter(qaSpool, qaTurnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "AskUserQuestion", ToolInput: map[string]any{"question": "Which DB?"}, Timestamp: now.Add(15 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", Timestamp: now.Add(30 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "Bash", ToolInput: map[string]any{"command": "createdb app"}, Timestamp: now.Add(40 * time.Millisecond)})
+		_ = qw.Close()
+
+		qaMeta := &TurnSpoolMeta{
+			TurnID: qaTurnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Set up storage",
+			SpoolPath: qaSpool, MetaPath: qaMetaPath, StartedAt: now, Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(qaMetaPath, qaMeta)
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = qaMeta
+		srv.headless.mu.Unlock()
+
+		base := &Transcript{
+			SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd,
+			Messages: []TranscriptMessage{
+				{Role: "user", Content: "Set up storage", Timestamp: now},
+				{Role: "assistant", Content: "Before question\n\n![shot.png](/tmp/shot.png)", Timestamp: now.Add(10 * time.Millisecond)},
+				{Role: "user", Content: "Which DB? -> Postgres", Timestamp: now.Add(30 * time.Millisecond)},
+			},
+		}
+		merged, _ := srv.mergeInFlightSpoolIntoTranscript(base, sess, sessID, nativeID, "claude-code", cwd)
+		if len(merged.Messages) != 4 {
+			t.Fatalf("expected post-answer tool bubble appended, got %d: %+v", len(merged.Messages), merged.Messages)
+		}
+		if merged.Messages[3].Content != "" {
+			t.Fatalf("expected empty post-answer content (pre-question text stripped despite image ref), got %q", merged.Messages[3].Content)
+		}
+		if len(merged.Messages[3].ToolCalls) != 1 || !strings.Contains(merged.Messages[3].ToolCalls[0], "Bash") {
+			t.Fatalf("expected only post-answer Bash tool call, got %+v", merged.Messages[3].ToolCalls)
+		}
+	})
 }

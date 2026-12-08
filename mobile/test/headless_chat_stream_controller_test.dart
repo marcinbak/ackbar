@@ -952,4 +952,158 @@ void main() {
     expect(msgsAfterRefresh.last.turnId, 'turn-unflushed');
     expect(msgsAfterRefresh.last.inFlight, isTrue);
   });
+
+  test(
+      'refreshTranscriptSilently does not match short delta against prior turn or overwrite mid-turn Q&A post-answer bubble',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final now = DateTime.now().toUtc();
+
+    // (a) Prior turn on disk has assistant('I checked it.'), turn 2 streams short delta 'I'
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 1',
+          timestamp: now.subtract(const Duration(seconds: 20)),
+        ),
+        TranscriptMessage(
+          role: 'assistant',
+          content: 'I checked it.',
+          timestamp: now.subtract(const Duration(seconds: 15)),
+        ),
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 2',
+          timestamp: now.subtract(const Duration(seconds: 2)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 1,
+      'turn_id': 'turn-2',
+      'type': 'turn_start',
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 2,
+      'turn_id': 'turn-2',
+      'type': 'text_delta',
+      'text': 'I',
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    await controller.refreshTranscriptSilently();
+    final turn2Msgs = controller.transcriptData?.messages ?? [];
+    expect(turn2Msgs.length, 4);
+    expect(turn2Msgs[1].content, 'I checked it.');
+    expect(turn2Msgs[1].inFlight, isFalse);
+    expect(turn2Msgs[3].content, 'I');
+    expect(turn2Msgs[3].inFlight, isTrue);
+
+    // (b) Mid-turn Q&A: interactiveBlock settles 'Before', then disk returns
+    // [user, assistant('Before'), user('Postgres'), assistant('After')]
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Set up storage',
+          timestamp: now.subtract(const Duration(seconds: 10)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+    await controller.refreshTranscriptSilently();
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 1,
+      'turn_id': 'turn-qa',
+      'type': 'turn_start',
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 2,
+      'turn_id': 'turn-qa',
+      'type': 'text_delta',
+      'text': 'Before question detailed',
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 3,
+      'turn_id': 'turn-qa',
+      'type': 'interactive_block',
+      'blocked': {
+        'kind': 'question',
+        'reason': 'Waiting',
+        'question': 'Which DB?',
+        'options': ['SQLite', 'Postgres'],
+        'since': now.toIso8601String(),
+      },
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Set up storage',
+          timestamp: now.subtract(const Duration(seconds: 10)),
+        ),
+        TranscriptMessage(
+          role: 'assistant',
+          content: 'Before question detailed',
+          timestamp: now.subtract(const Duration(seconds: 8)),
+        ),
+        TranscriptMessage(
+          role: 'user',
+          content: 'Postgres',
+          timestamp: now.subtract(const Duration(seconds: 5)),
+        ),
+        TranscriptMessage(
+          role: 'assistant',
+          content: 'After',
+          turnId: 'turn-qa',
+          timestamp: now.subtract(const Duration(seconds: 3)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+    await controller.refreshTranscriptSilently();
+
+    final qaMsgs = controller.transcriptData?.messages ?? [];
+    expect(qaMsgs.length, 4);
+    expect(qaMsgs[1].content, 'Before question detailed');
+    expect(qaMsgs[2].content, 'Postgres');
+    expect(qaMsgs[3].content, 'After');
+  });
 }
