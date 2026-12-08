@@ -37,6 +37,7 @@ func TestGetFS(t *testing.T) {
 		"js/mermaid.js",
 		"js/modals.js",
 		"js/palette.js",
+		"js/panel-width.js",
 		"js/sse.js",
 		"js/state.js",
 		"js/statusbar.js",
@@ -883,4 +884,54 @@ func TestHeadlessChatNativeUX_Web(t *testing.T) {
 			t.Errorf("expected style.css to contain %q", expected)
 		}
 	}
+}
+
+func TestSidebarWidthPersistence_Web(t *testing.T) {
+	embeddedFS := web.GetFS()
+
+	checkFileContains := func(path string, expectedList []string) {
+		t.Helper()
+		f, err := embeddedFS.Open(path)
+		if err != nil {
+			t.Fatalf("failed to open %s: %v", path, err)
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", path, err)
+		}
+		content := string(b)
+		for _, expected := range expectedList {
+			if !strings.Contains(content, expected) {
+				t.Errorf("expected %s to contain %q", path, expected)
+			}
+		}
+	}
+
+	checkFileContains("index.html", []string{
+		"ackbar_sidebar_width",
+		"--sidebar-width",
+	})
+
+	checkFileContains("style.css", []string{
+		"width: var(--sidebar-width, 320px);",
+		"min-width: 220px;",
+		"max-width: 600px;",
+	})
+
+	checkFileContains("js/panel-width.js", []string{
+		"SIDEBAR_WIDTH_STORAGE_KEY = 'ackbar_sidebar_width'",
+		"export function clampSidebarWidth(",
+		"export function loadStoredSidebarWidth(",
+		"export function saveStoredSidebarWidth(",
+		"export function restoreSidebarWidth(",
+	})
+
+	checkFileContains("js/app.js", []string{
+		"from './panel-width.js'",
+		"restoreSidebarWidth(el.sidebarPanel)",
+		"clampSidebarWidth(",
+		"saveStoredSidebarWidth(",
+		"--sidebar-width",
+	})
 }

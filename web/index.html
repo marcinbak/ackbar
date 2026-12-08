@@ -22,6 +22,18 @@
       var root = document.documentElement;
       root.dataset.theme = id;
       root.style.colorScheme = id === 'paper-light' ? 'light' : 'dark';
+      try {
+        var rawWidth = localStorage.getItem('ackbar_sidebar_width');
+        if (rawWidth !== null && String(rawWidth).trim() !== '') {
+          var parsedWidth = Number(rawWidth);
+          if (isFinite(parsedWidth) && parsedWidth > 0) {
+            var clampedWidth = Math.round(Math.max(220, Math.min(600, parsedWidth)));
+            if (root.style && typeof root.style.setProperty === 'function') {
+              root.style.setProperty('--sidebar-width', clampedWidth + 'px');
+            }
+          }
+        }
+      } catch (e) {}
       var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute('content', metaColors[id]);
     })();
