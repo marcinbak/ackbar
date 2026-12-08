@@ -16,21 +16,23 @@ export function clampSidebarWidth(width) {
   return Math.round(Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, num)));
 }
 
-export function loadStoredSidebarWidth(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+export function loadStoredSidebarWidth(storage) {
   try {
-    if (!storage || typeof storage.getItem !== 'function') return null;
-    return clampSidebarWidth(storage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.getItem !== 'function') return null;
+    return clampSidebarWidth(store.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
   } catch {
     return null;
   }
 }
 
-export function saveStoredSidebarWidth(width, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+export function saveStoredSidebarWidth(width, storage) {
   const clamped = clampSidebarWidth(width);
   if (clamped === null) return null;
   try {
-    if (storage && typeof storage.setItem === 'function') {
-      storage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped));
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (store && typeof store.setItem === 'function') {
+      store.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped));
     }
   } catch {
     // Restricted storage contexts (private browsing / sandboxed frames) may throw on writes.
@@ -38,18 +40,17 @@ export function saveStoredSidebarWidth(width, storage = typeof localStorage !== 
   return clamped;
 }
 
-export function restoreSidebarWidth(
-  panelEl,
-  storage = typeof localStorage !== 'undefined' ? localStorage : null,
-  rootEl = typeof document !== 'undefined' ? document.documentElement : null
-) {
+export function restoreSidebarWidth(panelEl, storage, rootEl) {
   const width = loadStoredSidebarWidth(storage);
   if (width === null) return null;
   if (panelEl && panelEl.style) {
     panelEl.style.width = `${width}px`;
   }
-  if (rootEl && rootEl.style && typeof rootEl.style.setProperty === 'function') {
-    rootEl.style.setProperty('--sidebar-width', `${width}px`);
+  const resolvedRoot = rootEl === undefined
+    ? (typeof document !== 'undefined' ? document.documentElement : null)
+    : rootEl;
+  if (resolvedRoot && resolvedRoot.style && typeof resolvedRoot.style.setProperty === 'function') {
+    resolvedRoot.style.setProperty('--sidebar-width', `${width}px`);
   }
   return width;
 }

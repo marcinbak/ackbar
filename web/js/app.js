@@ -100,6 +100,7 @@ import {
   recordSessionVisit
 } from './session-history.js';
 import {
+  SIDEBAR_MIN_WIDTH,
   clampSidebarWidth,
   saveStoredSidebarWidth,
   restoreSidebarWidth
@@ -978,7 +979,7 @@ function setupResizer() {
   document.addEventListener('mousemove', (e) => {
     if (!isResizingSidebar && !isResizingInspector) return;
     if (isResizingSidebar && el.sidebarPanel) {
-      const newWidth = clampSidebarWidth(e.clientX);
+      const newWidth = clampSidebarWidth(Math.max(SIDEBAR_MIN_WIDTH, e.clientX));
       if (newWidth !== null) {
         el.sidebarPanel.style.width = `${newWidth}px`;
         document.documentElement?.style?.setProperty('--sidebar-width', `${newWidth}px`);

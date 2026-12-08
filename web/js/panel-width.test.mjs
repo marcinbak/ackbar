@@ -155,3 +155,26 @@ test('index.html inline head script restores --sidebar-width before style.css lo
   });
   assert.equal(invalidRoot.props.has('--sidebar-width'), false);
 });
+
+test('panel-width helpers catch SecurityError when globalThis.localStorage getter throws', () => {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError');
+    }
+  });
+  try {
+    const panelEl = { style: {} };
+    assert.equal(loadStoredSidebarWidth(), null);
+    assert.equal(saveStoredSidebarWidth(350), 350);
+    assert.equal(restoreSidebarWidth(panelEl), null);
+    assert.equal(panelEl.style.width, undefined);
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
+    } else {
+      delete globalThis.localStorage;
+    }
+  }
+});
