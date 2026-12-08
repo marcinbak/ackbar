@@ -1480,4 +1480,43 @@ func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubb
 			t.Fatalf("expected pre-question checklist not to create phantom post-answer bubble, got %d: %+v", len(merged.Messages), merged.Messages)
 		}
 	})
+
+	t.Run("permission approval with Allow text does not wipe post-answer thinking and tools", func(t *testing.T) {
+		qaTurnID := "turn_mid_qa_perm_allow"
+		qaSpool := filepath.Join(runDir, qaTurnID+".ndjson")
+		qaMetaPath := filepath.Join(runDir, qaTurnID+".meta.json")
+		qw, err := OpenTurnSpoolWriter(qaSpool, qaTurnID)
+		if err != nil {
+			t.Fatalf("OpenTurnSpoolWriter: %v", err)
+		}
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "AskUserQuestion", ToolInput: map[string]any{"question": "Which DB?"}, Timestamp: now.Add(15 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "AskUserQuestion", Text: "Postgres", Timestamp: now.Add(30 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "thought_delta", Thinking: "Post-answer reasoning", Timestamp: now.Add(35 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "tool_start", ToolName: "Bash", ToolInput: map[string]any{"command": "createdb app"}, Timestamp: now.Add(40 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "interactive_block", ToolName: "Bash", Blocked: &Blocked{Kind: BlockPermission, ToolName: "Bash", Reason: "Run createdb app", Since: now.Add(42 * time.Millisecond)}, Timestamp: now.Add(42 * time.Millisecond)})
+		_, _ = qw.Append(ChatStreamEvent{SessionID: sessID, TurnID: qaTurnID, Type: "control_resolved", ToolName: "Bash", Text: "Allow", Timestamp: now.Add(50 * time.Millisecond)})
+		_ = qw.Close()
+
+		qaMeta := &TurnSpoolMeta{
+			TurnID: qaTurnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Set up storage",
+			SpoolPath: qaSpool, MetaPath: qaMetaPath, StartedAt: now, Status: "running",
+		}
+		_ = WriteTurnSpoolMeta(qaMetaPath, qaMeta)
+		srv.headless.mu.Lock()
+		srv.headless.sessionSpools[sessID] = qaMeta
+		srv.headless.mu.Unlock()
+
+		snap, err := SynthesizeInFlightTurn(qaMeta, "claude-code")
+		if err != nil || snap == nil {
+			t.Fatalf("SynthesizeInFlightTurn: snap=%+v err=%v", snap, err)
+		}
+		if snap.PostControlThinking != "Post-answer reasoning" {
+			t.Fatalf("expected PostControlThinking preserved across Bash Allow approval, got %q", snap.PostControlThinking)
+		}
+		if len(snap.PostControlToolCalls) != 1 || !strings.Contains(snap.PostControlToolCalls[0], "Bash") {
+			t.Fatalf("expected PostControlToolCalls preserved across Bash Allow approval, got %+v", snap.PostControlToolCalls)
+		}
+	})
 }

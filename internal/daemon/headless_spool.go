@@ -406,20 +406,36 @@ func applySpoolChecklistEvent(snap *InFlightTurnSnapshot, tracker agent.Checklis
 	return false
 }
 
-// isUserBubbleControlResolved returns true only for control resolutions that produce a
-// mid-turn user entry on disk (AskUserQuestion answers or non-empty rejection feedback),
-// excluding plain permission approvals that write no user bubble.
-func isUserBubbleControlResolved(evt ChatStreamEvent, lastBlocked *Blocked) bool {
-	if strings.EqualFold(strings.TrimSpace(evt.ToolName), "AskUserQuestion") {
+func isPlainApprovalAnswer(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "", "allow", "allow once", "allow always", "always allow",
+		"approve", "approve plan", "approve and execute", "yes", "y", "ok":
 		return true
 	}
-	if strings.TrimSpace(evt.Text) != "" {
+	return false
+}
+
+// isUserBubbleControlResolved returns true only for control resolutions that produce a
+// mid-turn user entry on disk (AskUserQuestion answers or explicit non-approval rejection
+// feedback), excluding plain permission/plan approvals that write no user bubble.
+func isUserBubbleControlResolved(evt ChatStreamEvent, lastBlocked *Blocked) bool {
+	if strings.EqualFold(strings.TrimSpace(evt.ToolName), "AskUserQuestion") {
 		return true
 	}
 	if lastBlocked != nil && lastBlocked.Kind == BlockQuestion {
 		return true
 	}
-	return false
+	answer := strings.TrimSpace(evt.Text)
+	if isPlainApprovalAnswer(answer) {
+		return false
+	}
+	if lastBlocked != nil && (lastBlocked.Kind == BlockPermission || lastBlocked.Kind == BlockApproval) {
+		lower := strings.ToLower(answer)
+		if strings.HasPrefix(lower, "allow ") || strings.HasPrefix(lower, "approve ") {
+			return false
+		}
+	}
+	return true
 }
 
 func SynthesizeInFlightTurnWithRegistry(reg *agent.Registry, meta *TurnSpoolMeta, streamAgent string) (*InFlightTurnSnapshot, error) {

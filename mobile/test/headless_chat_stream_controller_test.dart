@@ -1184,4 +1184,80 @@ void main() {
     expect(msgs[3].isAssistant, isTrue);
     expect(msgs[3].content, 'Done');
   });
+
+  test(
+      'refreshTranscriptSilently preserves settled Turn 2 reply identical to Turn 1 reply before Turn 2 flushes to disk',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final now = DateTime.now().toUtc();
+
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 1',
+          timestamp: now.subtract(const Duration(seconds: 20)),
+        ),
+        TranscriptMessage(
+          role: 'assistant',
+          content: 'Done.',
+          timestamp: now.subtract(const Duration(seconds: 15)),
+        ),
+        TranscriptMessage(
+          role: 'user',
+          content: 'Turn 2',
+          timestamp: now.subtract(const Duration(milliseconds: 500)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 1,
+      'turn_id': 'turn-identical-2',
+      'type': 'turn_start',
+      'timestamp': now.toIso8601String(),
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 2,
+      'turn_id': 'turn-identical-2',
+      'type': 'text_delta',
+      'text': 'Done.',
+      'timestamp': now.toIso8601String(),
+    }));
+    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
+      'session_id': 'claude-code:local:sess-1',
+      'seq': 3,
+      'turn_id': 'turn-identical-2',
+      'type': 'turn_complete',
+      'timestamp': now.toIso8601String(),
+    }));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    await controller.refreshTranscriptSilently();
+    final msgs = controller.transcriptData?.messages ?? [];
+    expect(msgs.length, 4);
+    expect(msgs[1].content, 'Done.');
+    expect(msgs[3].isAssistant, isTrue);
+    expect(msgs[3].content, 'Done.');
+    expect(msgs[3].turnId, 'turn-identical-2');
+  });
 }

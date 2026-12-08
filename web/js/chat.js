@@ -6200,12 +6200,13 @@ function handleChatStreamEvent(tabObj, evt) {
   }
 
   if (!tabObj.activeTurnMsgEl || !tabObj.activeTurnMsgEl.isConnected) {
+    const expectedTurnId = evt.turn_id || tabObj.activeTurnId || '';
     const inFlightNodes = tabObj.chatMessagesEl.querySelectorAll('.chat-msg.assistant-msg.in-flight');
     let existingInFlight = null;
     for (let i = inFlightNodes.length - 1; i >= 0; i--) {
       const node = inFlightNodes[i];
       const nodeTurnId = node.dataset && node.dataset.turnId;
-      if (evt.turn_id && nodeTurnId && nodeTurnId !== evt.turn_id) {
+      if (expectedTurnId && nodeTurnId && nodeTurnId !== expectedTurnId) {
         continue;
       }
       existingInFlight = node;

@@ -5399,6 +5399,26 @@ test('handleChatStreamEvent hydrates activeTurnBuffer when re-attaching to match
   assert.notEqual(mismatchTab.activeTurnMsgEl, staleOtherTurn, 'must not attach to .in-flight node with a different turnId');
   assert.equal(mismatchTab.activeTurnBuffer, 'Fresh turn text');
 
+  // Turnless session-level event (e.g. status) must NOT re-attach stale turn-1 .in-flight node
+  // when tabObj.activeTurnId already points to turn-2.
+  const turnlessContainer = new MockElement('div');
+  const staleTurn1 = new MockElement('div');
+  staleTurn1.className = 'chat-msg assistant-msg in-flight';
+  staleTurn1.dataset.turnId = 'turn-1';
+  staleTurn1.dataset.rawContent = 'Turn 1 text';
+  turnlessContainer.appendChild(staleTurn1);
+  const turnlessTab = {
+    id: 'tab-turnless-guard',
+    chatMessagesEl: turnlessContainer,
+    activeTurnId: 'turn-2',
+    activeTurnMsgEl: null,
+    activeTurnBuffer: '',
+    session: { id: 'claude-code:local:turnless-1', agent: 'claude-code', state: 1, engine_type: 'headless' }
+  };
+  handleChatStreamEvent(turnlessTab, { type: 'status' });
+  assert.equal(turnlessTab.activeTurnMsgEl, null, 'turnless SSE event must not attach to stale turn-1 .in-flight node');
+  assert.equal(turnlessTab.activeTurnBuffer, '');
+
   // Matching turn_id re-attach preserves dataset.rawContent
   const container2 = new MockElement('div');
   const existingInFlight = new MockElement('div');

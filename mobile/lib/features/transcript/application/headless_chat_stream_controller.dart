@@ -638,18 +638,30 @@ class HeadlessChatStreamController extends ChangeNotifier {
 
     // If a settled pre-question bubble is already persisted immediately before a later user
     // message (e.g. mid-turn Q&A answer), never merge it into or re-append it after the
-    // post-answer segment. Require matching turnId or exact content within that adjacent segment
-    // so an earlier turn's longer text cannot swallow a short settled reply on the current turn.
+    // post-answer segment. Guard exactMatch so an identical earlier-turn reply (e.g. "Done.")
+    // cannot swallow a newly settled reply on the current turn before it flushes to disk.
     final lastMergedUserIdx = merged.lastIndexWhere((m) => m.isUser);
     if (!live.inFlight && lastMergedUserIdx > 0) {
+      final hasPostUserAssistant =
+          merged.skip(lastMergedUserIdx + 1).any((m) => m.isAssistant);
+      final userIsClearlyAfterLive = merged[lastMergedUserIdx]
+          .timestamp
+          .isAfter(live.timestamp.add(const Duration(seconds: 2)));
       for (var i = lastMergedUserIdx - 1; i >= 0; i--) {
         final m = merged[i];
         if (m.isUser) break;
         if (!m.isAssistant) continue;
+        final mTurnId = m.turnId ?? '';
+        final sameTurnId = liveTurnId.isNotEmpty && mTurnId == liveTurnId;
+        final conflictingTurnIds = liveTurnId.isNotEmpty &&
+            mTurnId.isNotEmpty &&
+            mTurnId != liveTurnId;
         final mTrimmed = m.content.trim();
-        final sameTurnId = liveTurnId.isNotEmpty && m.turnId == liveTurnId;
-        final exactMatch = liveTrimmed.isNotEmpty && mTrimmed == liveTrimmed;
-        if (sameTurnId || exactMatch) {
+        final exactMatch = !conflictingTurnIds &&
+            liveTrimmed.isNotEmpty &&
+            mTrimmed == liveTrimmed;
+        if (sameTurnId ||
+            (exactMatch && (hasPostUserAssistant || userIsClearlyAfterLive))) {
           return merged;
         }
       }
