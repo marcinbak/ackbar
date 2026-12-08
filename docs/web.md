@@ -78,6 +78,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **⏳ Later Section & Collapsible Parking:** Each project group and Unassigned folder contains a collapsible `⏳ Later` section for parked sessions. Sessions in Later are immune to auto-completion (`auto_done`) and auto-archival, and remain in Later during prompt interaction until explicitly moved to Active or Done.
 * **1-Click Conversation Resumption:** Ended turns can be resumed directly into a new tmux tab via right-click **`▶ Resume in Tmux`** or the details view button.
 * Context token usage meter (adapting dynamically to 200k, 1M, and 128k token limits).
+* **Drag-Resizable Width ([`panel-width.js`](../web/js/panel-width.js)):** Resizes `#sidebarPanel` (`220`–`600` px) via `#sidebarResizer` and persists `ackbar_sidebar_width` in `localStorage` without paint flash.
 
 ### ⚡ 3. Command Palette (`Cmd+K` / `Ctrl+K`)
 * Instant fuzzy search across all sessions, projects, and remote hosts.
