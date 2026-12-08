@@ -1206,3 +1206,153 @@ func TestApplyHookStateTransition_StaleBlockedControlWithoutPayload(t *testing.T
 		t.Fatalf("expected 0 ntfy notifications for stale blockedControlTurns without payload, got %d", gotCount)
 	}
 }
+
+func TestParseHeadlessStream_IgnoresSidechainEvents(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"task_started","task_id":"sub-1","is_backgrounded":true}`,
+		`{"type":"content_block_delta","parent_tool_use_id":"toolu_sub_1","index":0,"delta":{"type":"text_delta","text":"Subagent leaked delta"}}`,
+		`{"type":"content_block_start","isSidechain":true,"index":1,"content_block":{"type":"tool_use","id":"toolu_sc","name":"Read","input":{"file_path":"a.go"}}}`,
+		`{"type":"tool_result","agentId":"agent-42","tool_use_id":"toolu_sc","content":"sidechain output"}`,
+		`{"type":"assistant","parent_tool_use_id":"toolu_sub_1","message":{"content":[{"type":"text","text":"Subagent assistant snapshot"}]}}`,
+		`{"type":"user","isSidechain":true,"message":{"content":"Sidechain user prompt"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Main session reply"}]}}`,
+		`{"type":"result","result":"Main session reply","is_error":false}`,
+	}, "\n") + "\n"
+
+	var emitted []ChatStreamEvent
+	var systemEvents int
+	var turnContentCalls int
+	lastText, resText, hadErr := parseHeadlessStream("claude-code:local:sidechain-1", strings.NewReader(stream), streamParseHooks{
+		emitTurnComplete: true,
+		emit: func(evt ChatStreamEvent) {
+			emitted = append(emitted, evt)
+		},
+		onSystemEvent: func(raw map[string]interface{}) {
+			systemEvents++
+		},
+		onTurnContent: func() {
+			turnContentCalls++
+		},
+	})
+	if hadErr {
+		t.Fatalf("expected hadErr=false")
+	}
+	if systemEvents != 1 {
+		t.Fatalf("expected 1 system event preserved, got %d", systemEvents)
+	}
+	if turnContentCalls != 2 {
+		t.Fatalf("expected onTurnContent only for main assistant + result (2), got %d", turnContentCalls)
+	}
+	if !strings.Contains(lastText, "Main session reply") || resText != "Main session reply" {
+		t.Fatalf("expected main session reply preserved, got last=%q res=%q", lastText, resText)
+	}
+	if strings.Contains(lastText, "Subagent") || strings.Contains(lastText, "Sidechain") {
+		t.Fatalf("expected sidechain text excluded from lastText, got %q", lastText)
+	}
+	var textDeltas []string
+	for _, evt := range emitted {
+		if evt.Type == "tool_start" || evt.Type == "tool_result" {
+			t.Fatalf("unexpected sidechain tool event emitted: %+v", evt)
+		}
+		if evt.Type == "text_delta" {
+			textDeltas = append(textDeltas, evt.Text)
+		}
+	}
+	if len(textDeltas) != 1 || textDeltas[0] != "Main session reply" {
+		t.Fatalf("expected main assistant text_delta emitted (not suppressed by sidechain delta), got %+v", textDeltas)
+	}
+}
+
+func TestMergeInFlightSpoolIntoTranscript_MidTurnQuestionPreservesPreAndPostBubbles(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	db, err := InitDB(filepath.Join(t.TempDir(), "midturn.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv, err := NewServerWithPlugins(db, antigravity.New(), claude.New())
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+
+	now := time.Now().UTC()
+	nativeID := "33333333-4444-4555-8666-777777777777"
+	sessID := "claude-code:local:" + nativeID
+	cwd := filepath.Join(tmpHome, "repo")
+	_ = os.MkdirAll(cwd, 0o755)
+	sess := newTestHeadlessSession(sessID, nativeID, cwd, StateWorking)
+
+	runDir := t.TempDir()
+	turnID := "turn_mid_qa"
+	spoolPath := filepath.Join(runDir, turnID+".ndjson")
+	metaPath := filepath.Join(runDir, turnID+".meta.json")
+	w, err := OpenTurnSpoolWriter(spoolPath, turnID)
+	if err != nil {
+		t.Fatalf("OpenTurnSpoolWriter: %v", err)
+	}
+	_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "turn_start", Text: "Set up storage", Timestamp: now})
+	_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "text_delta", Text: "Before question", Timestamp: now.Add(10 * time.Millisecond)})
+	_, _ = w.Append(ChatStreamEvent{SessionID: sessID, TurnID: turnID, Type: "text_delta", Text: "\n\nAfter question full", Timestamp: now.Add(50 * time.Millisecond)})
+	_ = w.Close()
+
+	meta := &TurnSpoolMeta{
+		TurnID: turnID, SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd, Prompt: "Set up storage",
+		SpoolPath: spoolPath, MetaPath: metaPath, StartedAt: now, Status: "running",
+	}
+	_ = WriteTurnSpoolMeta(metaPath, meta)
+
+	srv.headless.mu.Lock()
+	srv.headless.sessionSpools[sessID] = meta
+	srv.headless.activeTurns[sessID] = true
+	srv.headless.mu.Unlock()
+
+	t.Run("appends post-answer assistant bubble without overwriting pre-question bubble", func(t *testing.T) {
+		base := &Transcript{
+			SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd,
+			Messages: []TranscriptMessage{
+				{Role: "user", Content: "Set up storage", Timestamp: now},
+				{Role: "assistant", Content: "Before question", Timestamp: now.Add(10 * time.Millisecond)},
+				{Role: "user", Content: "Which DB? -> Postgres", Timestamp: now.Add(30 * time.Millisecond)},
+			},
+		}
+		merged, payload := srv.mergeInFlightSpoolIntoTranscript(base, sess, sessID, nativeID, "claude-code", cwd)
+		if len(merged.Messages) != 4 {
+			t.Fatalf("expected 4 messages, got %d: %+v", len(merged.Messages), merged.Messages)
+		}
+		if merged.Messages[1].Content != "Before question" {
+			t.Fatalf("pre-question bubble was overwritten: %q", merged.Messages[1].Content)
+		}
+		if merged.Messages[3].Role != "assistant" || merged.Messages[3].Content != "After question full" || !merged.Messages[3].InFlight {
+			t.Fatalf("unexpected post-question bubble: %+v", merged.Messages[3])
+		}
+		if payload == nil || payload["assistant_text"] != "After question full" {
+			t.Fatalf("expected payload assistant_text to be post-answer remainder, got %+v", payload)
+		}
+	})
+
+	t.Run("updates partial post-answer bubble without duplicating pre-question text", func(t *testing.T) {
+		base := &Transcript{
+			SessionID: sessID, NativeID: nativeID, Agent: "claude-code", Cwd: cwd,
+			Messages: []TranscriptMessage{
+				{Role: "user", Content: "Set up storage", Timestamp: now},
+				{Role: "assistant", Content: "Before question", Timestamp: now.Add(10 * time.Millisecond)},
+				{Role: "user", Content: "Which DB? -> Postgres", Timestamp: now.Add(30 * time.Millisecond)},
+				{Role: "assistant", Content: "After", Timestamp: now.Add(40 * time.Millisecond)},
+			},
+		}
+		merged, payload := srv.mergeInFlightSpoolIntoTranscript(base, sess, sessID, nativeID, "claude-code", cwd)
+		if len(merged.Messages) != 4 {
+			t.Fatalf("expected 4 messages, got %d: %+v", len(merged.Messages), merged.Messages)
+		}
+		if merged.Messages[1].Content != "Before question" {
+			t.Fatalf("pre-question bubble was overwritten: %q", merged.Messages[1].Content)
+		}
+		if merged.Messages[3].Content != "After question full" {
+			t.Fatalf("expected post-question bubble updated without duplicating pre-question text, got %q", merged.Messages[3].Content)
+		}
+		if payload == nil || payload["assistant_text"] != "After question full" {
+			t.Fatalf("expected payload assistant_text to be post-answer remainder, got %+v", payload)
+		}
+	})
+}

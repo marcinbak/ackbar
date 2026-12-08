@@ -370,7 +370,7 @@ func (h *HeadlessRunner) Subscribe(sessionID string) (chan ChatStreamEvent, func
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	ch := make(chan ChatStreamEvent, 100)
+	ch := make(chan ChatStreamEvent, 1024)
 	h.subs[sessionID] = append(h.subs[sessionID], ch)
 
 	cleanup := func() {
@@ -1641,6 +1641,15 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		}
 
 		evtType, _ := raw["type"].(string)
+		switch evtType {
+		case "content_block_delta", "content_block_start", "content_block_stop",
+			"message_start", "message_stop", "assistant", "user", "tool_result":
+			// Subagent/sidechain stream lines share stdout; ignore them so they never
+			// mutate main-session delta flags, text buffers, or pending interactive tools.
+			if isSidechainStreamEvent(raw) {
+				continue
+			}
+		}
 		if evtType != "" && evtType != "system" && evtType != "keep_alive" && evtType != "control_response" && evtType != "control_cancel_request" && evtType != "init" && hooks.onTurnContent != nil {
 			hooks.onTurnContent()
 		}
@@ -2152,6 +2161,22 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		return finalLastTurnText, finalResultText, finalStreamHadError
 	}
 	return lastTextBuilder.String(), resultText, streamHadError
+}
+
+func isSidechainStreamEvent(raw map[string]interface{}) bool {
+	if raw == nil {
+		return false
+	}
+	if pid, _ := raw["parent_tool_use_id"].(string); strings.TrimSpace(pid) != "" {
+		return true
+	}
+	if sc, ok := raw["isSidechain"].(bool); ok && sc {
+		return true
+	}
+	if aid, _ := raw["agentId"].(string); strings.TrimSpace(aid) != "" {
+		return true
+	}
+	return false
 }
 
 func ensureDoubleNewlineSeparation(prev, next string) string {

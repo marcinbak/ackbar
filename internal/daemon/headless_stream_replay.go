@@ -172,6 +172,45 @@ func buildInFlightTurnPayload(snap *InFlightTurnSnapshot, assistantContent strin
 	return payload
 }
 
+func stripPreAnswerAssistantPrefix(spoolText string, msgs []TranscriptMessage, matchedUserIdx, lastMidTurnUserIdx int) string {
+	rem := strings.TrimSpace(spoolText)
+	if rem == "" || matchedUserIdx < 0 || lastMidTurnUserIdx <= matchedUserIdx {
+		return spoolText
+	}
+	for i := matchedUserIdx + 1; i < lastMidTurnUserIdx; i++ {
+		if msgs[i].Role != "assistant" {
+			continue
+		}
+		seg := strings.TrimSpace(msgs[i].Content)
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(rem, seg) {
+			rem = strings.TrimSpace(rem[len(seg):])
+			continue
+		}
+		parts := strings.Split(seg, "\n\n")
+		cur := rem
+		matchedAll := true
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if strings.HasPrefix(cur, p) {
+				cur = strings.TrimSpace(cur[len(p):])
+			} else {
+				matchedAll = false
+				break
+			}
+		}
+		if matchedAll {
+			rem = cur
+		}
+	}
+	return rem
+}
+
 func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *Session, sessionID, nativeID, agent, cwd string) (*Transcript, map[string]interface{}) {
 	if s.headless == nil {
 		return transcript, nil
@@ -324,11 +363,14 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 	}
 
 	asstIdx := -1
+	lastMidTurnUserIdx := -1
 	if matchedUserIdx >= 0 {
 		for i := n - 1; i > matchedUserIdx; i-- {
-			if msgs[i].Role == "assistant" {
+			if msgs[i].Role == "assistant" && asstIdx < 0 {
 				asstIdx = i
-				break
+			}
+			if msgs[i].Role == "user" && lastMidTurnUserIdx < 0 {
+				lastMidTurnUserIdx = i
 			}
 		}
 	}
@@ -377,6 +419,7 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 		}
 	}
 
+	effectiveAssistantContent := assistantContent
 	if matchedUserIdx < 0 {
 		msgs = append(msgs, TranscriptMessage{
 			Role:      "user",
@@ -389,6 +432,75 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 			msgs = append(msgs, TranscriptMessage{
 				Role:             "assistant",
 				Content:          assistantContent,
+				Thinking:         snap.ThinkingText,
+				ToolCalls:        snap.ToolCalls,
+				Checklist:        agentpkg.CloneChecklist(snap.Checklist),
+				ChecklistCleared: snap.ChecklistCleared,
+				Timestamp:        snap.UpdatedAt,
+				TurnID:           snap.TurnID,
+				InFlight:         snap.IsActive,
+			})
+		}
+	} else if lastMidTurnUserIdx > matchedUserIdx {
+		if snap.TurnID != "" {
+			msgs[matchedUserIdx].TurnID = snap.TurnID
+		}
+		// Mid-turn Q&A/feedback user bubble is already on disk: keep pre-answer
+		// assistant bubbles intact and only reconcile the post-answer remainder.
+		postText := stripPreAnswerAssistantPrefix(snap.AssistantText, msgs, matchedUserIdx, lastMidTurnUserIdx)
+		postContent := postText
+		if errText != "" {
+			if strings.TrimSpace(postContent) == "" {
+				postContent = errText
+			} else if !strings.Contains(postContent, errText) {
+				postContent = strings.TrimRight(postContent, "\n") + "\n\n" + errText
+			}
+		}
+		effectiveAssistantContent = postContent
+		postAsstIdx := -1
+		for i := n - 1; i > lastMidTurnUserIdx; i-- {
+			if msgs[i].Role == "assistant" {
+				postAsstIdx = i
+				break
+			}
+		}
+		if postAsstIdx > lastMidTurnUserIdx {
+			if snap.TurnID != "" {
+				msgs[postAsstIdx].TurnID = snap.TurnID
+			}
+			if snap.IsActive {
+				msgs[postAsstIdx].InFlight = true
+			} else if liveBlocked {
+				msgs[postAsstIdx].InFlight = false
+			}
+			if len(postText) > len(msgs[postAsstIdx].Content) {
+				msgs[postAsstIdx].Content = postText
+			}
+			if errText != "" && !strings.Contains(msgs[postAsstIdx].Content, errText) {
+				trimmed := strings.TrimRight(msgs[postAsstIdx].Content, "\n")
+				if trimmed == "" {
+					msgs[postAsstIdx].Content = errText
+				} else {
+					msgs[postAsstIdx].Content = trimmed + "\n\n" + errText
+				}
+			}
+			if len(snap.ThinkingText) > len(msgs[postAsstIdx].Thinking) {
+				msgs[postAsstIdx].Thinking = snap.ThinkingText
+			}
+			if (len(msgs[postAsstIdx].ToolCalls) == 0 && len(snap.ToolCalls) > 0) || (liveBlocked && len(snap.ToolCalls) > len(msgs[postAsstIdx].ToolCalls)) {
+				msgs[postAsstIdx].ToolCalls = snap.ToolCalls
+			}
+			if snap.ChecklistCleared {
+				msgs[postAsstIdx].Checklist = nil
+				msgs[postAsstIdx].ChecklistCleared = true
+			} else if snap.HasChecklist {
+				msgs[postAsstIdx].Checklist = agentpkg.CloneChecklist(snap.Checklist)
+				msgs[postAsstIdx].ChecklistCleared = false
+			}
+		} else if strings.TrimSpace(postContent) != "" || strings.TrimSpace(snap.ThinkingText) != "" || snap.HasChecklist || errText != "" {
+			msgs = append(msgs, TranscriptMessage{
+				Role:             "assistant",
+				Content:          postContent,
 				Thinking:         snap.ThinkingText,
 				ToolCalls:        snap.ToolCalls,
 				Checklist:        agentpkg.CloneChecklist(snap.Checklist),
@@ -450,5 +562,5 @@ func (s *Server) mergeInFlightSpoolIntoTranscript(transcript *Transcript, sess *
 		}
 	}
 	transcript.Messages = msgs
-	return transcript, buildInFlightTurnPayload(snap, assistantContent, true)
+	return transcript, buildInFlightTurnPayload(snap, effectiveAssistantContent, true)
 }

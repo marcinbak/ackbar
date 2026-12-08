@@ -199,3 +199,26 @@ func TestParseJSONL_RecoversQuestionAnswersFeedbackAndToolResultImages(t *testin
 		t.Fatalf("expected protocol-relative/remote/traversal image paths rejected, got %+v", msgs[5])
 	}
 }
+
+func TestParseJSONL_SkipsSidechainEntries(t *testing.T) {
+	p := New()
+	now := time.Now().UTC().Format(time.RFC3339)
+	jsonl := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Main prompt"}}`,
+		`{"type":"assistant","isSidechain":true,"timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Sidechain text via bool"}]}}`,
+		`{"type":"user","isSidechain":true,"timestamp":"` + now + `","message":{"role":"user","content":"Sidechain user prompt"}}`,
+		`{"type":"assistant","parent_tool_use_id":"toolu_sub_1","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Subagent text via parent_tool_use_id"}]}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"text","text":"Main reply"}]}}`,
+	}, "\n") + "\n"
+
+	msgs, err := ParseJSONL(strings.NewReader(jsonl), p.FilterUserEntry, nil)
+	if err != nil {
+		t.Fatalf("ParseJSONL: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 main-chain messages, got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Content != "Main prompt" || msgs[1].Content != "Main reply" {
+		t.Fatalf("unexpected messages: %+v", msgs)
+	}
+}

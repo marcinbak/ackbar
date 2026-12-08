@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,8 +14,9 @@ import 'package:ackbar_mobile/features/transcript/application/headless_chat_stre
 
 class _FakeApiClient extends ApiClient {
   TranscriptData? structuredResponse;
-  PromptDispatchResult promptResult =
-      PromptDispatchResult.success(status: 'running');
+  PromptDispatchResult promptResult = PromptDispatchResult.success(
+    status: 'running',
+  );
   int promptCalls = 0;
   String? lastClientTurnId;
 
@@ -102,123 +104,138 @@ Session _testSession({String engine = 'headless'}) {
 }
 
 void main() {
-  test('HeadlessChatStreamController accumulates deltas into streaming message',
-      () async {
-    final fakeApi = _FakeApiClient();
-    final fakeStream = _FakeChatStreamClient();
+  test(
+    'HeadlessChatStreamController accumulates deltas into streaming message',
+    () async {
+      final fakeApi = _FakeApiClient();
+      final fakeStream = _FakeChatStreamClient();
 
-    final controller = HeadlessChatStreamController(
-      session: _testSession(),
-      host: _testHost(),
-      apiClient: fakeApi,
-      chatStreamClient: fakeStream,
-    );
-    addTearDown(() => controller.dispose());
+      final controller = HeadlessChatStreamController(
+        session: _testSession(),
+        host: _testHost(),
+        apiClient: fakeApi,
+        chatStreamClient: fakeStream,
+      );
+      addTearDown(() => controller.dispose());
 
-    controller.init();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.init();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(controller.transcriptData?.messages ?? [], isEmpty);
+      expect(controller.transcriptData?.messages ?? [], isEmpty);
 
-    // Emit turn_start
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-1',
-      'type': 'turn_start',
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Emit turn_start
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 1,
+          'turn_id': 'turn-1',
+          'type': 'turn_start',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    expect(controller.awaitingTurnCompletion, isTrue);
+      expect(controller.awaitingTurnCompletion, isTrue);
 
-    // Emit text_delta
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-1',
-      'type': 'text_delta',
-      'text': 'Streaming text...',
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Emit text_delta
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 2,
+          'turn_id': 'turn-1',
+          'type': 'text_delta',
+          'text': 'Streaming text...',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    final msgs = controller.transcriptData?.messages ?? [];
-    expect(msgs, hasLength(1));
-    expect(msgs.first.content, 'Streaming text...');
-    expect(msgs.first.inFlight, isTrue);
+      final msgs = controller.transcriptData?.messages ?? [];
+      expect(msgs, hasLength(1));
+      expect(msgs.first.content, 'Streaming text...');
+      expect(msgs.first.inFlight, isTrue);
 
-    // Emit tool_start
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-1',
-      'type': 'tool_start',
-      'tool_name': 'grep',
-      'tool_input': {'pattern': 'test'},
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Emit tool_start
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 3,
+          'turn_id': 'turn-1',
+          'type': 'tool_start',
+          'tool_name': 'grep',
+          'tool_input': {'pattern': 'test'},
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    expect(controller.transcriptData?.messages.first.toolCalls,
-        contains('grep(test)'));
+      expect(
+        controller.transcriptData?.messages.first.toolCalls,
+        contains('grep(test)'),
+      );
 
-    // Emit done
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 4,
-      'turn_id': 'turn-1',
-      'type': 'done',
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Emit done
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 4,
+          'turn_id': 'turn-1',
+          'type': 'done',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    expect(controller.awaitingTurnCompletion, isFalse);
-    expect(controller.transcriptData?.messages.first.inFlight, isFalse);
-  });
+      expect(controller.awaitingTurnCompletion, isFalse);
+      expect(controller.transcriptData?.messages.first.inFlight, isFalse);
+    },
+  );
 
   test(
-      'HeadlessChatStreamController submits prompt with generated client_turn_id',
-      () async {
-    final fakeApi = _FakeApiClient();
-    final fakeStream = _FakeChatStreamClient();
+    'HeadlessChatStreamController submits prompt with generated client_turn_id',
+    () async {
+      final fakeApi = _FakeApiClient();
+      final fakeStream = _FakeChatStreamClient();
 
-    final controller = HeadlessChatStreamController(
-      session: _testSession(),
-      host: _testHost(),
-      apiClient: fakeApi,
-      chatStreamClient: fakeStream,
-    );
-    addTearDown(() => controller.dispose());
+      final controller = HeadlessChatStreamController(
+        session: _testSession(),
+        host: _testHost(),
+        apiClient: fakeApi,
+        chatStreamClient: fakeStream,
+      );
+      addTearDown(() => controller.dispose());
 
-    controller.init();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.init();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    final res = await controller.submitPrompt('Fix the parser bug');
-    expect(res.ok, isTrue);
-    expect(fakeApi.promptCalls, 1);
-    expect(fakeApi.lastClientTurnId, startsWith('ct_'));
+      final res = await controller.submitPrompt('Fix the parser bug');
+      expect(res.ok, isTrue);
+      expect(fakeApi.promptCalls, 1);
+      expect(fakeApi.lastClientTurnId, startsWith('ct_'));
 
-    expect(controller.pendingUserMessage?.content, 'Fix the parser bug');
-  });
+      expect(controller.pendingUserMessage?.content, 'Fix the parser bug');
+    },
+  );
 
-  test('HeadlessChatStreamController retries once on transport failure',
-      () async {
-    final fakeApi = _FakeApiClient();
-    fakeApi.promptResult = PromptDispatchResult.failure('Connection reset');
-    final fakeStream = _FakeChatStreamClient();
+  test(
+    'HeadlessChatStreamController retries once on transport failure',
+    () async {
+      final fakeApi = _FakeApiClient();
+      fakeApi.promptResult = PromptDispatchResult.failure('Connection reset');
+      final fakeStream = _FakeChatStreamClient();
 
-    final controller = HeadlessChatStreamController(
-      session: _testSession(),
-      host: _testHost(),
-      apiClient: fakeApi,
-      chatStreamClient: fakeStream,
-    );
-    addTearDown(() => controller.dispose());
+      final controller = HeadlessChatStreamController(
+        session: _testSession(),
+        host: _testHost(),
+        apiClient: fakeApi,
+        chatStreamClient: fakeStream,
+      );
+      addTearDown(() => controller.dispose());
 
-    controller.init();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.init();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    final res = await controller.submitPrompt('Hello');
-    expect(res.ok, isFalse);
-    expect(fakeApi.promptCalls, 2); // 1 initial + 1 retry
-  });
+      final res = await controller.submitPrompt('Hello');
+      expect(res.ok, isFalse);
+      expect(fakeApi.promptCalls, 2); // 1 initial + 1 retry
+    },
+  );
 
   test(
       'HeadlessChatStreamController preserves earlier historical message turnId when submitting repeated prompt',
@@ -261,12 +278,14 @@ void main() {
 
     await controller.submitPrompt('continue');
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-new-2',
-      'type': 'turn_start',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-new-2',
+        'type': 'turn_start',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
     final msgs = controller.transcriptData!.messages;
@@ -278,47 +297,50 @@ void main() {
     expect(userMsgs[1].turnId, 'turn-new-2');
   });
 
-  test('HeadlessChatStreamController isolates state across session rotations',
-      () async {
-    final fakeApi = _FakeApiClient();
-    final fakeStream = _FakeChatStreamClient();
+  test(
+    'HeadlessChatStreamController isolates state across session rotations',
+    () async {
+      final fakeApi = _FakeApiClient();
+      final fakeStream = _FakeChatStreamClient();
 
-    final controller = HeadlessChatStreamController(
-      session: _testSession(),
-      host: _testHost(),
-      apiClient: fakeApi,
-      chatStreamClient: fakeStream,
-    );
-    addTearDown(() => controller.dispose());
+      final controller = HeadlessChatStreamController(
+        session: _testSession(),
+        host: _testHost(),
+        apiClient: fakeApi,
+        chatStreamClient: fakeStream,
+      );
+      addTearDown(() => controller.dispose());
 
-    controller.init();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.init();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    final sess2 = Session(
-      id: 'claude-code:local:sess-2',
-      agent: 'claude-code',
-      host: 'local',
-      nativeId: 'sess-2',
-      cwd: '/workspace',
-      state: SessionState.idle,
-      startedAt: DateTime.utc(2026, 11, 1),
-      lastEventAt: DateTime.utc(2026, 11, 1),
-      managed: true,
-      engineType: 'headless',
-    );
+      final sess2 = Session(
+        id: 'claude-code:local:sess-2',
+        agent: 'claude-code',
+        host: 'local',
+        nativeId: 'sess-2',
+        cwd: '/workspace',
+        state: SessionState.idle,
+        startedAt: DateTime.utc(2026, 11, 1),
+        lastEventAt: DateTime.utc(2026, 11, 1),
+        managed: true,
+        engineType: 'headless',
+      );
 
-    controller.rotateToSession(sess2, _testHost());
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(controller.session.id, 'claude-code:local:sess-2');
-    expect(controller.transcriptData?.messages ?? [], isEmpty);
-    expect(controller.awaitingTurnCompletion, isFalse);
-  });
+      controller.rotateToSession(sess2, _testHost());
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.session.id, 'claude-code:local:sess-2');
+      expect(controller.transcriptData?.messages ?? [], isEmpty);
+      expect(controller.awaitingTurnCompletion, isFalse);
+    },
+  );
 
   test(
       'disposing controller does not close shared ApiClient client and default ApiClient creates owned ChatStreamClient',
       () async {
-    final mockHttpClient =
-        MockClient((req) async => http.Response('{"ok":true}', 200));
+    final mockHttpClient = MockClient(
+      (req) async => http.Response('{"ok":true}', 200),
+    );
     final sharedApiClient = ApiClient(client: mockHttpClient);
     expect(sharedApiClient.hasInjectedClient, isTrue);
 
@@ -331,8 +353,9 @@ void main() {
     controller.init();
     controller.dispose();
 
-    final res = await sharedApiClient.client
-        .get(Uri.parse('http://127.0.0.1:7777/health'));
+    final res = await sharedApiClient.client.get(
+      Uri.parse('http://127.0.0.1:7777/health'),
+    );
     expect(res.statusCode, 200);
 
     final defaultApiClient = ApiClient();
@@ -362,47 +385,59 @@ void main() {
     controller.init();
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-tool-test',
-      'type': 'turn_start',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-tool-test',
-      'type': 'text_delta',
-      'text': 'Point 3 controls **what shopping, pricing, and t',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-tool-test',
-      'type': 'tool_start',
-      'tool_name': 'inspect',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 4,
-      'turn_id': 'turn-tool-test',
-      'type': 'tool_result',
-      'tool_name': 'inspect',
-      'tool_output': 'ok',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 5,
-      'turn_id': 'turn-tool-test',
-      'type': 'text_delta',
-      'text': 'echnical build data**',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-tool-test',
+        'type': 'turn_start',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-tool-test',
+        'type': 'text_delta',
+        'text': 'Point 3 controls **what shopping, pricing, and t',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 3,
+        'turn_id': 'turn-tool-test',
+        'type': 'tool_start',
+        'tool_name': 'inspect',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 4,
+        'turn_id': 'turn-tool-test',
+        'type': 'tool_result',
+        'tool_name': 'inspect',
+        'tool_output': 'ok',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 5,
+        'turn_id': 'turn-tool-test',
+        'type': 'text_delta',
+        'text': 'echnical build data**',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     final msgs = controller.transcriptData!.messages;
     final assistantMsg = msgs.firstWhere((m) => m.isAssistant);
-    expect(assistantMsg.content,
-        'Point 3 controls **what shopping, pricing, and technical build data**');
+    expect(
+      assistantMsg.content,
+      'Point 3 controls **what shopping, pricing, and technical build data**',
+    );
   });
 
   test(
@@ -417,8 +452,8 @@ void main() {
           {
             'question': 'Which\n  database engine should we\tuse?',
             'options': ['SQLite', 'Postgres'],
-          }
-        ]
+          },
+        ],
       },
     });
     expect(
@@ -440,7 +475,7 @@ void main() {
             'header': 'Choice',
             'options': ['A', 'B'],
             'multi_select': true,
-          }
+          },
         ],
       },
     });
@@ -496,70 +531,80 @@ void main() {
     expect(controller.awaitingTurnCompletion, isFalse);
   });
 
-  test('handles interactive_block and control_resolved stream events cleanly',
-      () async {
-    final fakeApi = _FakeApiClient();
-    final fakeStream = _FakeChatStreamClient();
+  test(
+    'handles interactive_block and control_resolved stream events cleanly',
+    () async {
+      final fakeApi = _FakeApiClient();
+      final fakeStream = _FakeChatStreamClient();
 
-    final controller = HeadlessChatStreamController(
-      session: _testSession(),
-      host: _testHost(),
-      apiClient: fakeApi,
-      chatStreamClient: fakeStream,
-    );
-    addTearDown(() => controller.dispose());
+      final controller = HeadlessChatStreamController(
+        session: _testSession(),
+        host: _testHost(),
+        apiClient: fakeApi,
+        chatStreamClient: fakeStream,
+      );
+      addTearDown(() => controller.dispose());
 
-    controller.init();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.init();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-blk-stream',
-      'type': 'turn_start',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-blk-stream',
-      'type': 'text_delta',
-      'text': 'Let me ask first.',
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-    expect(controller.awaitingTurnCompletion, isTrue);
-    expect(controller.transcriptData!.messages.first.inFlight, isTrue);
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 1,
+          'turn_id': 'turn-blk-stream',
+          'type': 'turn_start',
+        }),
+      );
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 2,
+          'turn_id': 'turn-blk-stream',
+          'type': 'text_delta',
+          'text': 'Let me ask first.',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.awaitingTurnCompletion, isTrue);
+      expect(controller.transcriptData!.messages.first.inFlight, isTrue);
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-blk-stream',
-      'type': 'interactive_block',
-      'blocked': {
-        'kind': 'question',
-        'reason': 'Waiting',
-        'question': 'Choose env?',
-        'options': ['Dev', 'Prod'],
-      },
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 3,
+          'turn_id': 'turn-blk-stream',
+          'type': 'interactive_block',
+          'blocked': {
+            'kind': 'question',
+            'reason': 'Waiting',
+            'question': 'Choose env?',
+            'options': ['Dev', 'Prod'],
+          },
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    expect(controller.awaitingTurnCompletion, isFalse);
-    expect(controller.session.state, SessionState.blocked);
-    expect(controller.session.blocked?.question, 'Choose env?');
-    expect(controller.transcriptData!.messages.first.inFlight, isFalse);
+      expect(controller.awaitingTurnCompletion, isFalse);
+      expect(controller.session.state, SessionState.blocked);
+      expect(controller.session.blocked?.question, 'Choose env?');
+      expect(controller.transcriptData!.messages.first.inFlight, isFalse);
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 4,
-      'turn_id': 'turn-blk-stream',
-      'type': 'control_resolved',
-    }));
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+      fakeStream.streamCtrl.add(
+        ChatStreamEvent.fromJson({
+          'session_id': 'claude-code:local:sess-1',
+          'seq': 4,
+          'turn_id': 'turn-blk-stream',
+          'type': 'control_resolved',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
 
-    expect(controller.awaitingTurnCompletion, isTrue);
-    expect(controller.session.state, SessionState.working);
-    expect(controller.session.blocked, isNull);
-  });
+      expect(controller.awaitingTurnCompletion, isTrue);
+      expect(controller.session.state, SessionState.working);
+      expect(controller.session.blocked, isNull);
+    },
+  );
 
   test(
       'turnStart, terminal stream events, and transcript reconcile clear stale blocked state while preserving streamResolvedBlock across stale external blocks',
@@ -617,12 +662,14 @@ void main() {
     expect(controller.session.blocked, isNull);
     expect(controller.transcriptData?.inFlightTurn?.blocked, isNull);
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 4,
-      'turn_id': 'turn-1',
-      'type': 'turn_start',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 4,
+        'turn_id': 'turn-1',
+        'type': 'turn_start',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(controller.streamResolvedBlock, isTrue);
 
@@ -665,39 +712,45 @@ void main() {
     expect(controller.session.blocked?.requestId, 'req_2');
 
     // Direct turnStart without prior control_resolved clears hydrated block and inFlightTurn.blocked.
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 7,
-      'turn_id': 'turn-2',
-      'type': 'turn_start',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 7,
+        'turn_id': 'turn-2',
+        'type': 'turn_start',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(controller.session.state, SessionState.working);
     expect(controller.session.blocked, isNull);
     expect(controller.transcriptData?.inFlightTurn?.blocked, isNull);
 
     // Out-of-band interactive_block followed by terminal event or unblocked transcript clears block.
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 8,
-      'turn_id': 'turn-2',
-      'type': 'interactive_block',
-      'blocked': {
-        'kind': 'question',
-        'reason': 'Again?',
-        'question': 'Third?',
-      },
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 8,
+        'turn_id': 'turn-2',
+        'type': 'interactive_block',
+        'blocked': {
+          'kind': 'question',
+          'reason': 'Again?',
+          'question': 'Third?',
+        },
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(controller.session.state, SessionState.blocked);
 
     fakeApi.structuredResponse = null;
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 9,
-      'turn_id': 'turn-2',
-      'type': 'turn_complete',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 9,
+        'turn_id': 'turn-2',
+        'type': 'turn_complete',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(controller.session.state, SessionState.idle);
     expect(controller.session.blocked, isNull);
@@ -794,5 +847,109 @@ void main() {
     expect(controller.streamResolvedBlock, isFalse);
     expect(controller.session.state, SessionState.blocked);
     expect(controller.session.blocked?.requestId, 'req_2');
+  });
+
+  test(
+      'refreshTranscriptSilently preserves un-flushed in-flight assistant content on working -> blocked / idle',
+      () async {
+    final fakeApi = _FakeApiClient();
+    final fakeStream = _FakeChatStreamClient();
+    final now = DateTime.now().toUtc();
+
+    // Initial disk transcript has only the user prompt (assistant not flushed yet)
+    fakeApi.structuredResponse = TranscriptData(
+      sessionId: 'claude-code:local:sess-1',
+      nativeId: 'sess-1',
+      agent: 'claude-code',
+      title: 'Session 1',
+      cwd: '/workspace',
+      messages: [
+        TranscriptMessage(
+          role: 'user',
+          content: 'Set up storage',
+          timestamp: now.subtract(const Duration(seconds: 2)),
+        ),
+      ],
+      rawMarkdown: '',
+    );
+
+    final controller = HeadlessChatStreamController(
+      session: _testSession(),
+      host: _testHost(),
+      apiClient: fakeApi,
+      chatStreamClient: fakeStream,
+    );
+    addTearDown(() => controller.dispose());
+
+    controller.init();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Stream live assistant content for turn-unflushed
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-unflushed',
+        'type': 'turn_start',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-unflushed',
+        'type': 'thought_delta',
+        'thinking': 'Checking database options',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 3,
+        'turn_id': 'turn-unflushed',
+        'type': 'text_delta',
+        'text': 'Let me ask you a quick question first.',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 4,
+        'turn_id': 'turn-unflushed',
+        'type': 'tool_start',
+        'tool_name': 'AskUserQuestion',
+        'tool_input': {'question': 'Which DB?'},
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(controller.transcriptData?.messages.length, 2);
+
+    // Transition working -> blocked and trigger silent refresh before JSONL flushes to disk
+    controller.updateSession(
+      _testSession().copyWith(
+        state: SessionState.blocked,
+        blocked: Blocked(
+          kind: BlockKind.question,
+          reason: 'Waiting for user response',
+          question: 'Which DB?',
+          options: const ['SQLite', 'Postgres'],
+          since: now,
+        ),
+      ),
+    );
+    await controller.refreshTranscriptSilently();
+
+    final msgsAfterRefresh = controller.transcriptData?.messages ?? [];
+    expect(msgsAfterRefresh.length, 2);
+    expect(msgsAfterRefresh.last.isAssistant, isTrue);
+    expect(
+      msgsAfterRefresh.last.content,
+      'Let me ask you a quick question first.',
+    );
+    expect(msgsAfterRefresh.last.thinking, 'Checking database options');
+    expect(msgsAfterRefresh.last.toolCalls, isNotEmpty);
+    expect(msgsAfterRefresh.last.turnId, 'turn-unflushed');
+    expect(msgsAfterRefresh.last.inFlight, isTrue);
   });
 }

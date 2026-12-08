@@ -550,3 +550,77 @@ func TestTranscriptCache_ConcurrentExtractTranscript_Race(t *testing.T) {
 	close(stopCh)
 	wg.Wait()
 }
+
+func TestTranscriptCache_IncrementalAppendPreservesToolNamesForAskUserQuestion(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+	tempHome := t.TempDir()
+	server.homeDir = tempHome
+
+	origHome := os.Getenv("HOME")
+	os.Setenv("HOME", tempHome)
+	defer os.Setenv("HOME", origHome)
+
+	nativeID := "claude-sess-qa-incr-1"
+	cwd := "/Users/test/project-qa"
+	sanitizedDir := "-Users-test-project-qa"
+	logDir := filepath.Join(tempHome, ".claude", "projects", sanitizedDir)
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	logPath := filepath.Join(logDir, nativeID+".jsonl")
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	initialLines := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Set up storage"}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"role":"assistant","content":[{"type":"text","text":"Before question"},{"type":"tool_use","id":"toolu_q_inc","name":"AskUserQuestion","input":{"questions":[{"question":"Which DB?"}]}}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(initialLines), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	t1, err := server.ExtractTranscript("claude-code", nativeID, cwd)
+	if err != nil {
+		t.Fatalf("ExtractTranscript initial failed: %v", err)
+	}
+	if len(t1.Messages) != 2 {
+		t.Fatalf("expected 2 initial messages, got %d: %+v", len(t1.Messages), t1.Messages)
+	}
+
+	time.Sleep(20 * time.Millisecond)
+
+	appendLines := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_q_inc","content":"User has answered your questions: \"Which DB?\"=\"Postgres\". You can now continue."}]},"toolUseResult":{"answers":{"Which DB?":"Postgres"}}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"role":"assistant","content":[{"type":"text","text":"After question"}]}}`,
+	}, "\n") + "\n"
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatalf("OpenFile append failed: %v", err)
+	}
+	if _, err := f.WriteString(appendLines); err != nil {
+		t.Fatalf("WriteString failed: %v", err)
+	}
+	_ = f.Close()
+
+	t2, err := server.ExtractTranscript("claude-code", nativeID, cwd)
+	if err != nil {
+		t.Fatalf("ExtractTranscript incremental failed: %v", err)
+	}
+	if len(t2.Messages) != 4 {
+		t.Fatalf("expected 4 messages (prompt, pre-Q, answer, post-Q), got %d: %+v", len(t2.Messages), t2.Messages)
+	}
+	if t2.Messages[1].Role != "assistant" || t2.Messages[1].Content != "Before question" {
+		t.Fatalf("unexpected pre-question bubble: %+v", t2.Messages[1])
+	}
+	if t2.Messages[2].Role != "user" || !strings.Contains(t2.Messages[2].Content, "Postgres") {
+		t.Fatalf("expected recovered AskUserQuestion answer user bubble, got: %+v", t2.Messages[2])
+	}
+	if t2.Messages[3].Role != "assistant" || t2.Messages[3].Content != "After question" {
+		t.Fatalf("expected separate post-question assistant bubble, got: %+v", t2.Messages[3])
+	}
+}

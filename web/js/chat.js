@@ -3023,6 +3023,20 @@ function coalesceTranscriptMessages(messages) {
   return coalesced;
 }
 
+function hasInterveningTurnBoundary(prev, el) {
+  let cur = prev ? prev.nextElementSibling : null;
+  while (cur && cur !== el) {
+    if (
+      cur.classList &&
+      (cur.classList.contains('user-msg') || cur.classList.contains('chat-interactive-card'))
+    ) {
+      return true;
+    }
+    cur = cur.nextElementSibling;
+  }
+  return false;
+}
+
 function deduplicateTurnDomBubbles(container) {
   if (!container) return;
   for (const selector of ['.chat-msg.user-msg', '.chat-msg.assistant-msg']) {
@@ -3033,6 +3047,12 @@ function deduplicateTurnDomBubbles(container) {
       if (!turnId) continue;
       const prev = seen.get(turnId);
       if (!prev) {
+        seen.set(turnId, el);
+        continue;
+      }
+      // Mid-turn Q&A splits a single turn into distinct pre/post assistant segments
+      // separated by a user answer bubble or interactive card; keep both segments.
+      if (selector.includes('assistant-msg') && hasInterveningTurnBoundary(prev, el)) {
         seen.set(turnId, el);
         continue;
       }
@@ -3195,6 +3215,22 @@ function applyInFlightTurnMeta(tabObj, inFlightTurn) {
     tabObj.daemonActivityKind = null;
   }
   const turnSeq = typeof inFlightTurn.last_seq === 'number' ? inFlightTurn.last_seq : 0;
+  const hasOpenLiveStream = Boolean(
+    tabObj.chatEventSource && tabObj.chatEventSource.readyState !== 2
+  );
+  const sameActiveTurn = Boolean(tabObj.activeTurnId && tabObj.activeTurnId === inFlightTurn.turn_id);
+  if (hasOpenLiveStream && sameActiveTurn) {
+    // Do not advance lastStreamSeq ahead of an open live SSE stream for the same turn
+    // unless the active buffer already incorporates the spool text; otherwise in-transit
+    // SSE deltas with seq <= inFlightTurn.last_seq are dropped in handleChatStreamEvent.
+    const spoolText = typeof inFlightTurn.assistant_text === 'string' ? inFlightTurn.assistant_text : '';
+    const curBuffer = typeof tabObj.activeTurnBuffer === 'string' ? tabObj.activeTurnBuffer : '';
+    const bufferCoversSpool = spoolText.length > 0 && curBuffer.length >= spoolText.length && curBuffer.includes(spoolText);
+    if (bufferCoversSpool && turnSeq > (tabObj.lastStreamSeq || 0)) {
+      tabObj.lastStreamSeq = turnSeq;
+    }
+    return;
+  }
   if (inFlightTurn.active || inFlightTurn.blocked) {
     if (tabObj.activeTurnId !== inFlightTurn.turn_id) {
       tabObj.activeTurnId = inFlightTurn.turn_id;
@@ -5605,6 +5641,9 @@ function ensureActiveAssistantMessage(tabObj) {
     for (let i = inFlightAssistants.length - 1; i >= 0; i--) {
       if (inFlightAssistants[i].dataset.turnId === tabObj.activeTurnId) {
         tabObj.activeTurnMsgEl = inFlightAssistants[i];
+        if (!tabObj.activeTurnBuffer && inFlightAssistants[i].dataset.rawContent) {
+          tabObj.activeTurnBuffer = inFlightAssistants[i].dataset.rawContent;
+        }
         return inFlightAssistants[i];
       }
     }
@@ -6096,6 +6135,37 @@ function applyLiveChecklistEvent(tabObj, activeMsg, evt) {
   }
 }
 
+function finalizeActiveInFlightBubbleForBlock(tabObj) {
+  if (!tabObj) return;
+  flushActiveTurnStreamRender(tabObj);
+  const activeMsg = tabObj.activeTurnMsgEl ||
+    (tabObj.chatMessagesEl ? tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight') : null);
+  if (activeMsg) {
+    const groupCard = activeMsg.querySelector('.chat-tool-group');
+    if (groupCard) {
+      groupCard.open = false;
+      let toolList = [];
+      try {
+        toolList = JSON.parse(groupCard.dataset.toolCalls || '[]');
+      } catch (_) {}
+      const label = getToolGroupSummaryLabel(toolList.map(t => t.detail ? `${t.name}: ${t.detail}` : t.name));
+      const summaryTitle = groupCard.querySelector('.tool-group-title');
+      if (summaryTitle) summaryTitle.textContent = label;
+      groupCard.querySelectorAll('.chat-tool-call-item.in-progress').forEach(item => {
+        item.classList.remove('in-progress');
+        const statusEl = item.querySelector('.chat-tool-status');
+        if (statusEl) statusEl.textContent = 'waiting';
+      });
+    }
+    activeMsg.classList.remove('in-flight');
+    activeMsg.querySelectorAll('.chat-streaming-cursor').forEach(c => c.remove());
+    attachCodeBlockCopyButtons(activeMsg);
+    attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer || activeMsg.dataset.rawContent || '', tabObj);
+    linkifyChatFiles(activeMsg, tabObj.session);
+  }
+  resetActiveTurnState(tabObj);
+}
+
 // Handle stream event from SSE
 function handleChatStreamEvent(tabObj, evt) {
   if (!tabObj || !tabObj.chatMessagesEl || !evt) return;
@@ -6134,33 +6204,7 @@ function handleChatStreamEvent(tabObj, evt) {
   switch (evt.type) {
     case 'interactive_block': {
       tabObj._chatStateSeq = (tabObj._chatStateSeq || 0) + 1;
-      flushActiveTurnStreamRender(tabObj);
-      const activeMsg = tabObj.activeTurnMsgEl ||
-        tabObj.chatMessagesEl.querySelector('.chat-msg.assistant-msg.in-flight');
-      if (activeMsg) {
-        const groupCard = activeMsg.querySelector('.chat-tool-group');
-        if (groupCard) {
-          groupCard.open = false;
-          let toolList = [];
-          try {
-            toolList = JSON.parse(groupCard.dataset.toolCalls || '[]');
-          } catch (_) {}
-          const label = getToolGroupSummaryLabel(toolList.map(t => t.detail ? `${t.name}: ${t.detail}` : t.name));
-          const summaryTitle = groupCard.querySelector('.tool-group-title');
-          if (summaryTitle) summaryTitle.textContent = label;
-          groupCard.querySelectorAll('.chat-tool-call-item.in-progress').forEach(item => {
-            item.classList.remove('in-progress');
-            const statusEl = item.querySelector('.chat-tool-status');
-            if (statusEl) statusEl.textContent = 'waiting';
-          });
-        }
-        activeMsg.classList.remove('in-flight');
-        activeMsg.querySelectorAll('.chat-streaming-cursor').forEach(c => c.remove());
-        attachCodeBlockCopyButtons(activeMsg);
-        attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer, tabObj);
-        linkifyChatFiles(activeMsg, tabObj.session);
-      }
-      resetActiveTurnState(tabObj);
+      finalizeActiveInFlightBubbleForBlock(tabObj);
       tabObj.inFlightPrompt = null;
       if (evt.blocked) {
         if (!tabObj.session) tabObj.session = {};
@@ -7012,6 +7056,7 @@ function onSessionUpdated(updatedSess) {
 
     if (!working && activeTurnUI && !tabObj.dispatchingPrompt) {
       if (isSessionBlocked(updatedSess)) {
+        finalizeActiveInFlightBubbleForBlock(tabObj);
         setChatSending(tabObj, false);
       } else if (isInPromptDispatchGrace(tabObj)) {
         // Defer idle reconciliation so a poll before StateWorking/turn_start does not wipe the optimistic prompt.
@@ -7234,6 +7279,9 @@ export {
   toggleSessionProgressPanel,
   syncTranscriptProgressPanel,
   finalizeTranscriptLoad,
+  deduplicateTurnDomBubbles,
+  ensureActiveAssistantMessage,
+  applyInFlightTurnMeta,
   resetActiveTurnState,
   submitSessionResponse,
   executeClientAction,
