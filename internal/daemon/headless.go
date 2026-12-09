@@ -1733,8 +1733,12 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 				continue
 			}
 		}
-		if evtType != "" && evtType != "system" && evtType != "keep_alive" && evtType != "control_response" && evtType != "control_cancel_request" && evtType != "init" && hooks.onTurnContent != nil {
-			hooks.onTurnContent()
+		switch evtType {
+		case "message_start", "content_block_start", "content_block_delta",
+			"assistant", "tool_result", "error", "result":
+			if hooks.onTurnContent != nil {
+				hooks.onTurnContent()
+			}
 		}
 		switch evtType {
 		case "keep_alive":
@@ -1777,6 +1781,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		case "control_request":
 			if ctrl := parseStdioControlRequest(raw, lastTextBuilder.String()); ctrl != nil {
 				pendingTool = nil
+				if hooks.onTurnContent != nil {
+					hooks.onTurnContent()
+				}
 				if hooks.onControlRequest != nil {
 					hooks.onControlRequest(ctrl)
 				}
@@ -1964,43 +1971,34 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			hasEmittedThinkingDeltaInMsg = false
 			clear(emittedTextBlocks)
 			clear(emittedThinkingBlocks)
-			if msg, ok := raw["message"].(map[string]interface{}); ok {
-				if contentStr, ok := msg["content"].(string); ok && contentStr != "" {
-					if extracted := extractLocalCommandOutput(contentStr); extracted != "" {
-						lastTextBuilder.WriteString(extracted)
-						hasEmittedAssistantText = true
-						hasEmittedTextDeltaInMsg = true
-						emitStreamEvt(ChatStreamEvent{
-							SessionID: sessionID,
-							Type:      "text_delta",
-							Text:      extracted,
-						})
+			emitLocalCmd := func(rawContent string) {
+				if rawContent == "" {
+					return
+				}
+				if extracted := extractLocalCommandOutput(rawContent); extracted != "" {
+					if hooks.onTurnContent != nil {
+						hooks.onTurnContent()
 					}
+					lastTextBuilder.WriteString(extracted)
+					hasEmittedAssistantText = true
+					hasEmittedTextDeltaInMsg = true
+					emitStreamEvt(ChatStreamEvent{
+						SessionID: sessionID,
+						Type:      "text_delta",
+						Text:      extracted,
+					})
+				}
+			}
+			if msg, ok := raw["message"].(map[string]interface{}); ok {
+				if contentStr, ok := msg["content"].(string); ok {
+					emitLocalCmd(contentStr)
 				} else if contentArr, ok := msg["content"].([]interface{}); ok {
 					for _, item := range contentArr {
-						if itemStr, ok := item.(string); ok && itemStr != "" {
-							if extracted := extractLocalCommandOutput(itemStr); extracted != "" {
-								lastTextBuilder.WriteString(extracted)
-								hasEmittedAssistantText = true
-								hasEmittedTextDeltaInMsg = true
-								emitStreamEvt(ChatStreamEvent{
-									SessionID: sessionID,
-									Type:      "text_delta",
-									Text:      extracted,
-								})
-							}
+						if itemStr, ok := item.(string); ok {
+							emitLocalCmd(itemStr)
 						} else if itemMap, ok := item.(map[string]interface{}); ok {
-							if txt, ok := itemMap["text"].(string); ok && txt != "" {
-								if extracted := extractLocalCommandOutput(txt); extracted != "" {
-									lastTextBuilder.WriteString(extracted)
-									hasEmittedAssistantText = true
-									hasEmittedTextDeltaInMsg = true
-									emitStreamEvt(ChatStreamEvent{
-										SessionID: sessionID,
-										Type:      "text_delta",
-										Text:      extracted,
-									})
-								}
+							if txt, ok := itemMap["text"].(string); ok {
+								emitLocalCmd(txt)
 							}
 							if itemMap["type"] == "tool_result" {
 								needsSeparation = true
@@ -2024,6 +2022,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 								isErr, _ := itemMap["is_error"].(bool)
 								if pendingTool != nil && !isErr && (pendingTool.toolID == "" || pendingTool.toolID == toolID) {
 									pendingTool = nil
+								}
+								if hooks.onTurnContent != nil {
+									hooks.onTurnContent()
 								}
 								emitStreamEvt(ChatStreamEvent{
 									SessionID:  sessionID,
