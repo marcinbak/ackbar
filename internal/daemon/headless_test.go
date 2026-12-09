@@ -2096,44 +2096,57 @@ func TestHeadlessStreamParser_ClaudeStreamEventUnwrapAndDedup(t *testing.T) {
 			t.Fatalf("unexpected checklist_update events from assistant full input: %+v", updates)
 		}
 
-		for _, tc := range []struct {
-			name     string
-			stream   string
-			wantKind BlockKind
-			wantText string
-		}{
-			{
-				name: "AskUserQuestion",
-				stream: strings.Join([]string{
-					`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","role":"assistant"}}}`,
-					`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{}}}}`,
-					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{"questions":[{"question":"Which DB?","options":[{"label":"Postgres"}]}]}}]}}`,
-					`{"type":"result","result":"waiting","is_error":false}`,
-				}, "\n") + "\n",
-				wantKind: BlockQuestion,
-				wantText: "Which DB?",
-			},
-			{
-				name: "ExitPlanMode",
-				stream: strings.Join([]string{
-					`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","role":"assistant"}}}`,
-					`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{}}}}`,
-					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{"plan":"# Implementation Plan"}}]}}`,
-					`{"type":"result","result":"waiting","is_error":false}`,
-				}, "\n") + "\n",
-				wantKind: BlockApproval,
-				wantText: "# Implementation Plan",
-			},
-		} {
-			var gotBlocks []*Blocked
-			parseHeadlessStream("s-blk-"+tc.name, strings.NewReader(tc.stream), streamParseHooks{
-				stdioControl: true,
-				onInteractiveBlock: func(_ string, _ any, blocked *Blocked) {
-					gotBlocks = append(gotBlocks, blocked)
+		for _, stdioCtrl := range []bool{true, false} {
+			for _, tc := range []struct {
+				name     string
+				stream   string
+				wantKind BlockKind
+				wantText string
+			}{
+				{
+					name: "AskUserQuestion",
+					stream: strings.Join([]string{
+						`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","role":"assistant"}}}`,
+						`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{}}}}`,
+						`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{"questions":[{"question":"Which DB?","options":[{"label":"Postgres"}]}]}}]}}`,
+						`{"type":"result","result":"waiting","is_error":false}`,
+					}, "\n") + "\n",
+					wantKind: BlockQuestion,
+					wantText: "Which DB?",
 				},
-			})
-			if len(gotBlocks) != 1 || gotBlocks[0].Kind != tc.wantKind || gotBlocks[0].Reason != tc.wantText {
-				t.Fatalf("%s interactive block mismatch: %+v", tc.name, gotBlocks)
+				{
+					name: "ExitPlanMode",
+					stream: strings.Join([]string{
+						`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","role":"assistant"}}}`,
+						`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{}}}}`,
+						`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{"plan":"# Implementation Plan"}}]}}`,
+						`{"type":"result","result":"waiting","is_error":false}`,
+					}, "\n") + "\n",
+					wantKind: BlockApproval,
+					wantText: "# Implementation Plan",
+				},
+			} {
+				var gotBlocks []*Blocked
+				var trace []string
+				parseHeadlessStream("s-blk-"+tc.name, strings.NewReader(tc.stream), streamParseHooks{
+					stdioControl: stdioCtrl,
+					emit: func(evt ChatStreamEvent) {
+						trace = append(trace, evt.Type)
+					},
+					onInteractiveBlock: func(_ string, _ any, blocked *Blocked) {
+						trace = append(trace, "interactive_block")
+						gotBlocks = append(gotBlocks, blocked)
+					},
+				})
+				if len(gotBlocks) != 1 || gotBlocks[0].Kind != tc.wantKind || gotBlocks[0].Reason != tc.wantText {
+					t.Fatalf("%s (stdioControl=%v) interactive block mismatch: %+v", tc.name, stdioCtrl, gotBlocks)
+				}
+				if tc.wantKind == BlockQuestion && len(gotBlocks[0].Questions) != 1 {
+					t.Fatalf("%s (stdioControl=%v) expected populated Questions, got %+v", tc.name, stdioCtrl, gotBlocks[0])
+				}
+				if !slices.Equal(trace, []string{"tool_start", "interactive_block"}) {
+					t.Fatalf("%s (stdioControl=%v) event order mismatch (premature block?): %v", tc.name, stdioCtrl, trace)
+				}
 			}
 		}
 	})
@@ -2183,6 +2196,44 @@ func TestHeadlessStreamParser_ClaudeStreamEventUnwrapAndDedup(t *testing.T) {
 		}
 		if !slices.Equal(texts, []string{"Main reply"}) {
 			t.Fatalf("sidechain suppressed main text_delta: %+v", texts)
+		}
+	})
+
+	t.Run("empty text_delta and thinking_delta after needsSeparation preserve fallback assistant content", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","role":"assistant"}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Step 1."}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"pwd"}}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"Step 1."},{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"pwd"}}]}}`,
+			`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"/repo"}]}}`,
+			`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_2","role":"assistant"}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":""}}}`,
+			`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Reasoning 2"},{"type":"text","text":"Step 2."}]}}`,
+			`{"type":"result","result":"Step 2.","is_error":false}`,
+		}, "\n") + "\n"
+
+		var emitted []ChatStreamEvent
+		parseHeadlessStream("s-empty-delta", strings.NewReader(stream), streamParseHooks{
+			emitTurnComplete: true,
+			emit:             func(evt ChatStreamEvent) { emitted = append(emitted, evt) },
+		})
+		var thoughts, texts []string
+		for _, ev := range emitted {
+			if ev.Type == "thought_delta" {
+				thoughts = append(thoughts, ev.Thinking)
+			} else if ev.Type == "text_delta" {
+				texts = append(texts, ev.Text)
+			}
+		}
+		if !slices.Equal(thoughts, []string{"Reasoning 2"}) {
+			t.Fatalf("empty thinking_delta corrupted thought_delta: %+v", thoughts)
+		}
+		if !slices.Equal(texts, []string{"Step 1.", "\n\nStep 2."}) {
+			t.Fatalf("empty text_delta dropped or corrupted Step 2.: %+v", texts)
 		}
 	})
 }

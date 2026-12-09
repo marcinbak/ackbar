@@ -76,8 +76,10 @@ func (p *Plugin) ParseStreamEvent(line []byte) ([]agent.ChatStreamEvent, error) 
 				cleared = cl
 			}
 			events = append(events, agent.ChatStreamEvent{Type: "tool_start", ToolName: tName, ToolInput: tInput, Checklist: checklist, ChecklistCleared: cleared, Timestamp: now})
-			if blocked := agentutil.ParseInteractiveToolBlock(tName, tInput); blocked != nil {
-				events = append(events, agent.ChatStreamEvent{Type: "blocked", Blocked: blocked, ToolName: tName, ToolInput: tInput, Timestamp: now})
+			if agentutil.HasNonEmptyToolInput(tInput) {
+				if blocked := agentutil.ParseInteractiveToolBlock(tName, tInput); blocked != nil {
+					events = append(events, agent.ChatStreamEvent{Type: "blocked", Blocked: blocked, ToolName: tName, ToolInput: tInput, Timestamp: now})
+				}
 			}
 		}
 

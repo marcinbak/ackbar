@@ -313,6 +313,16 @@ func TestParseStreamEvent_StreamEventUnwrapAndSidechain(t *testing.T) {
 		t.Fatalf("wrapped tool_start = (%+v, %v)", evts, err)
 	}
 
+	for _, emptyInteractive := range []string{
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{}}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{}}}}`,
+	} {
+		evts, err = p.ParseStreamEvent([]byte(emptyInteractive))
+		if err != nil || len(evts) != 1 || evts[0].Type != "tool_start" {
+			t.Fatalf("expected only tool_start without premature blocked for %s, got (%+v, %v)", emptyInteractive, evts, err)
+		}
+	}
+
 	for _, sidechainLine := range []string{
 		`{"type":"stream_event","parent_tool_use_id":"toolu_sub_1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"leak"}}}`,
 		`{"type":"stream_event","isSidechain":true,"event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"leak"}}}`,

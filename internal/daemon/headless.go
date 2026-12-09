@@ -1744,9 +1744,10 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 				deltaType, _ := delta["type"].(string)
 				if deltaType == "text_delta" {
 					text, _ := delta["text"].(string)
-					if text != "" {
-						errTracker.clear()
+					if text == "" {
+						break
 					}
+					errTracker.clear()
 					blockIdx := -1
 					if idxF, ok := raw["index"].(float64); ok {
 						blockIdx = int(idxF)
@@ -1768,9 +1769,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					}
 					lastTextBuilder.WriteString(text)
 					hasEmittedAssistantText = true
-					if text != "" {
-						hasEmittedTextDeltaInMsg = true
-					}
+					hasEmittedTextDeltaInMsg = true
 					emitStreamEvt(ChatStreamEvent{
 						SessionID: sessionID,
 						Type:      "text_delta",
@@ -1778,10 +1777,11 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					})
 				} else if deltaType == "thinking_delta" {
 					thinking, _ := delta["thinking"].(string)
-					if thinking != "" {
-						errTracker.clear()
-						hasEmittedThinkingDeltaInMsg = true
+					if thinking == "" {
+						break
 					}
+					errTracker.clear()
+					hasEmittedThinkingDeltaInMsg = true
 					emitStreamEvt(ChatStreamEvent{
 						SessionID: sessionID,
 						Type:      "thought_delta",
@@ -1828,7 +1828,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 						emittedChecklistToolID[toolID] = true
 					}
 					emitStreamEvt(evt)
-					if toolInput != nil {
+					// Defer non-stdio interactive block parsing on empty input until assistant supplies full arguments.
+					if agentutil.HasNonEmptyToolInput(toolInput) || hooks.stdioControl {
 						if blocked := parseInteractiveToolBlock(toolName, toolInput); blocked != nil {
 							if hooks.stdioControl {
 								pendingTool = &pendingInteractiveToolBlock{toolID: toolID, toolName: toolName, toolInput: toolInput, blocked: blocked}

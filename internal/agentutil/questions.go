@@ -184,3 +184,17 @@ func ParseInteractiveToolBlock(toolName string, toolInput interface{}) *agent.Bl
 	}
 	return nil
 }
+
+func HasNonEmptyToolInput(toolInput interface{}) bool {
+	if toolInput == nil {
+		return false
+	}
+	switch v := toolInput.(type) {
+	case map[string]interface{}:
+		return len(v) > 0
+	case string:
+		trimmed := strings.TrimSpace(v)
+		return trimmed != "" && trimmed != "{}"
+	}
+	return true
+}
