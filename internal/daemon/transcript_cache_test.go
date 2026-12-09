@@ -963,4 +963,21 @@ func TestHandleSessionTranscript_NDJSONTailBeforeAndIncludeSubagents(t *testing.
 	if spy.subagentHits.Load() == 0 {
 		t.Fatalf("expected default NDJSON request to invoke ListSubagents")
 	}
+
+	// 6. Legacy params (max_chars/offset) combined with tail/before must not double-slice after PaginateTranscriptMessages
+	reqLegacyTail := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson&tail=3&offset=0&limit=8&max_chars=50000", nil)
+	wLegacyTail := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wLegacyTail, reqLegacyTail)
+	metaLT, idxLT, _ := parseNDJSON(wLegacyTail.Body.String())
+	if int(metaLT["total"].(float64)) != 8 || int(metaLT["window_start"].(float64)) != 0 || int(metaLT["window_end"].(float64)) != 8 || len(idxLT) != 8 {
+		t.Fatalf("expected all 8 paginated messages without tail double-slicing, got meta=%+v len=%d", metaLT, len(idxLT))
+	}
+
+	reqLegacyBefore := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson&before=2&offset=0&limit=6&max_chars=50000", nil)
+	wLegacyBefore := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wLegacyBefore, reqLegacyBefore)
+	metaLB, idxLB, _ := parseNDJSON(wLegacyBefore.Body.String())
+	if int(metaLB["total"].(float64)) != 6 || int(metaLB["window_start"].(float64)) != 0 || int(metaLB["window_end"].(float64)) != 6 || len(idxLB) != 6 {
+		t.Fatalf("expected all 6 paginated messages without before double-slicing, got meta=%+v len=%d", metaLB, len(idxLB))
+	}
 }

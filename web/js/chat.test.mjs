@@ -6046,6 +6046,306 @@ test('loadOlderTranscriptMessages fetches server pages on demand, preserves hist
   }
 });
 
+test('SWR cleanup preserves active turn nodes on total=0, clears swrPrerender on reuse, and evicts on 401/403/404/410', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    // 1. Reused DOM strips swrPrerender marker from SWR-hydrated messages
+    const sidReuse = 'claude-code:local:swr-reuse-marker';
+    transcriptCache.setCachedTranscriptTail(sidReuse, {
+      total: 2,
+      startIndex: 0,
+      messages: [
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi there' }
+      ]
+    });
+    const cReuse = new MockElement('div');
+    cReuse.className = 'chat-messages-container';
+    const tReuse = { id: 'tab-swr-reuse', session: { id: sidReuse, agent: 'claude-code' }, chatMessagesEl: cReuse, ephemeralCards: [] };
+
+    let releaseReuse;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        await new Promise((r) => { releaseReuse = r; });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => [
+            JSON.stringify({ type: 'meta', total: 2, window_start: 0, window_end: 2, has_more: false }),
+            JSON.stringify({ type: 'msg', index: 1, message: { role: 'assistant', content: 'Hi there' } }),
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'user', content: 'Hello' } })
+          ].join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+    const pReuse = loadChatTranscript(tReuse);
+    const swrNodesBefore = cReuse.querySelectorAll('.chat-msg');
+    assert.equal(swrNodesBefore.length, 2);
+    assert.equal(swrNodesBefore[0].dataset.swrPrerender, 'true');
+    assert.equal(swrNodesBefore[1].dataset.swrPrerender, 'true');
+    releaseReuse();
+    await pReuse;
+    for (const node of cReuse.querySelectorAll('.chat-msg')) {
+      assert.equal(node.dataset.swrPrerender, undefined, 'reused DOM nodes must clear swrPrerender marker');
+    }
+
+    // 2. total === 0 removes SWR nodes + banner even when inFlightPrompt and .chat-instream-activity exist
+    const sidZero = 'claude-code:local:swr-zero-live';
+    transcriptCache.setCachedTranscriptTail(sidZero, {
+      total: 30,
+      startIndex: 28,
+      messages: [
+        { role: 'user', content: 'Stale prompt' },
+        { role: 'assistant', content: 'Stale reply' }
+      ]
+    });
+    const cZero = new MockElement('div');
+    cZero.className = 'chat-messages-container';
+    const tZero = { id: 'tab-swr-zero', session: { id: sidZero, agent: 'claude-code', state: 1 }, chatMessagesEl: cZero, ephemeralCards: [] };
+
+    let releaseZero;
+    globalThis.fetch = async () => {
+      await new Promise((r) => { releaseZero = r; });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+        text: async () => JSON.stringify({ type: 'meta', total: 0, window_start: 0, window_end: 0, has_more: false }) + '\n'
+      };
+    };
+    const pZero = loadChatTranscript(tZero);
+    assert.equal(cZero.querySelectorAll('.chat-msg').length, 2);
+    assert.ok(cZero.querySelector('.chat-load-more-container'));
+
+    const livePromptEl = new MockElement('div');
+    livePromptEl.className = 'chat-msg user-msg';
+    livePromptEl.dataset.inFlight = 'true';
+    cZero.appendChild(livePromptEl);
+    tZero.inFlightPrompt = { text: 'Fresh prompt', el: livePromptEl, timestamp: Date.now() };
+
+    const activityEl = new MockElement('div');
+    activityEl.className = 'chat-instream-activity';
+    cZero.appendChild(activityEl);
+    tZero.activeInStreamActivityEl = activityEl;
+
+    releaseZero();
+    await pZero;
+    const remainingMsgs = cZero.querySelectorAll('.chat-msg');
+    assert.equal(remainingMsgs.length, 1, 'stale SWR messages must be removed while keeping inFlightPrompt');
+    assert.equal(remainingMsgs[0], livePromptEl);
+    assert.equal(cZero.querySelector('.chat-load-more-container'), null);
+    assert.equal(activityEl.isConnected, true, '.chat-instream-activity must survive SWR cleanup');
+    assert.equal(transcriptCache.getCachedTranscriptTail(sidZero), null);
+
+    // 3. 404/410 clears target session SWR cache and DOM without touching other sessions; 401/403 clears all caches and SWR DOM
+    const otherSid = 'claude-code:local:swr-other-intact';
+    transcriptCache.setCachedTranscriptTail(otherSid, {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'user', content: 'Keep me' }]
+    });
+
+    const sid404 = 'claude-code:local:swr-404';
+    transcriptCache.setCachedTranscriptTail(sid404, {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'user', content: 'Deleted session' }]
+    });
+    const c404 = new MockElement('div');
+    c404.className = 'chat-messages-container';
+    const t404 = { id: 'tab-404', session: { id: sid404, agent: 'claude-code' }, chatMessagesEl: c404, ephemeralCards: [] };
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    await loadChatTranscript(t404);
+    assert.equal(c404.querySelectorAll('.chat-msg').length, 0, '404 must clear stale SWR DOM');
+    assert.equal(transcriptCache.getCachedTranscriptTail(sid404), null, '404 must evict session cache');
+    assert.ok(transcriptCache.getCachedTranscriptTail(otherSid), '404 must not evict unrelated session cache');
+
+    const sid401 = 'claude-code:local:swr-401';
+    transcriptCache.setCachedTranscriptTail(sid401, {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'user', content: 'Unauthorized session' }]
+    });
+    const c401 = new MockElement('div');
+    c401.className = 'chat-messages-container';
+    const t401 = { id: 'tab-401', session: { id: sid401, agent: 'claude-code' }, chatMessagesEl: c401, ephemeralCards: [] };
+    globalThis.fetch = async () => ({ ok: false, status: 401 });
+    await loadChatTranscript(t401);
+    assert.equal(c401.querySelectorAll('.chat-msg').length, 0, '401 must clear stale SWR DOM');
+    assert.equal(transcriptCache.getCachedTranscriptTail(sid401), null, '401 must evict target session cache');
+    assert.equal(transcriptCache.getCachedTranscriptTail(otherSid), null, '401 must clear all cached transcript tails');
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('fetchOlderTranscriptPage requires window_start on NDJSON and protects isLoadingOlderTranscript across concurrent refreshes', async () => {
+  const prevFetch = globalThis.fetch;
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:older-guards-1';
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    container.scrollHeight = 1000;
+    container.clientHeight = 300;
+    const tabObj = {
+      id: 'tab-older-guards',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container,
+      ephemeralCards: []
+    };
+
+    const makeNDJSON = (total, start, end, includeWindow = true) => {
+      const meta = { type: 'meta', total };
+      if (includeWindow) {
+        meta.window_start = start;
+        meta.window_end = end;
+        meta.has_more = start > 0;
+      }
+      const lines = [JSON.stringify(meta)];
+      for (let i = end - 1; i >= start; i--) {
+        lines.push(JSON.stringify({ type: 'msg', index: i, message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `Msg ${i}` } }));
+      }
+      return lines.join('\n');
+    };
+
+    // Initial tail load [35..59]
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSON(60, 35, 60, true)
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 35);
+
+    // 1. NDJSON missing window_start (un-upgraded daemon streaming full tail) aborts cleanly without overwriting slots < 35
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+      text: async () => makeNDJSON(60, 0, 60, false)
+    });
+    await loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 35, 'missing window_start must not alter start index');
+    assert.equal(tabObj.allTranscriptMessages[0], undefined, 'missing window_start must not write older slots');
+    assert.equal(container.querySelectorAll('.chat-msg').length, 25);
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+    assert.equal(container.querySelector('.btn-chat-load-more').disabled, false);
+
+    // 2. Concurrent background loadChatTranscript (reusedDom) while fetchOlderTranscriptPage is pending preserves single-flight lock
+    let releaseOlder1;
+    let olderFetchCount = 0;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('before=35')) {
+        olderFetchCount++;
+        await new Promise((r) => { releaseOlder1 = r; });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSON(60, 10, 35, true)
+        };
+      }
+      if (u.includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSON(60, 35, 60, true)
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    const pOlder1 = loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, true);
+
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, true, 'background DOM-reuse refresh must not clear in-flight older page lock');
+
+    // Duplicate click while first request is still pending must be ignored
+    loadOlderTranscriptMessages(tabObj);
+    assert.equal(olderFetchCount, 1);
+
+    releaseOlder1();
+    await pOlder1;
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 10);
+    assert.equal(container.querySelectorAll('.chat-msg').length, 50);
+
+    // 3. Full DOM replacement invalidates older request #1 so its stale failure cannot clear newer request #2's lock
+    let releaseStaleOlder1;
+    let releaseFreshOlder2;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('before=10')) {
+        await new Promise((r) => { releaseStaleOlder1 = r; });
+        return { ok: false, status: 500 };
+      }
+      if (u.includes('before=36')) {
+        await new Promise((r) => { releaseFreshOlder2 = r; });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSON(61, 11, 36, true)
+        };
+      }
+      if (u.includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSON(61, 36, 61, true)
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    const pStale1 = loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, true);
+
+    // Background transcript grows to 61 -> full DOM replacement clears old lock and advances token
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 36);
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+
+    // Start newer older-page request #2 (before=36)
+    const pFresh2 = loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, true);
+
+    // Stale older-page request #1 now settles with error -> must NOT clear request #2's lock
+    releaseStaleOlder1();
+    await pStale1;
+    assert.equal(tabObj.isLoadingOlderTranscript, true, 'stale older-page finally must not clear newer olderReqId lock');
+    assert.equal(container.querySelector('.btn-chat-load-more').disabled, true);
+
+    releaseFreshOlder2();
+    await pFresh2;
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 11);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.fetch = prevFetch;
+  }
+});
+
 
 
 

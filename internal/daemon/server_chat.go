@@ -1282,7 +1282,7 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 
 		windowStart := 0
 		windowEnd := totalMsgs
-		if hasBefore {
+		if useNDJSONWindow && hasBefore {
 			windowEnd = beforeVal
 			if windowEnd > totalMsgs {
 				windowEnd = totalMsgs
@@ -1295,7 +1295,7 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 			if windowStart < 0 {
 				windowStart = 0
 			}
-		} else if hasTail {
+		} else if useNDJSONWindow && hasTail {
 			windowEnd = totalMsgs
 			windowStart = totalMsgs - tailVal
 			if windowStart < 0 {

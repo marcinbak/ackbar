@@ -2854,7 +2854,17 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
   const baseUrl = getSessionBaseUrl(sessionId, tabObj.session);
   const container = tabObj.chatMessagesEl;
 
+  const olderReqId = (tabObj._olderTranscriptReqId || 0) + 1;
+  tabObj._olderTranscriptReqId = olderReqId;
   tabObj.isLoadingOlderTranscript = true;
+  const isCurrentOlderReq = () => (
+    tabObj._olderTranscriptReqId === olderReqId &&
+    tabObj.session &&
+    tabObj.session.id === sessionId &&
+    tabObj.chatMessagesEl === container &&
+    tabObj.loadedTranscriptStartIndex === beforeIdx
+  );
+
   const btn = typeof container.querySelector === 'function' ? container.querySelector('.btn-chat-load-more') : null;
   if (btn) {
     btn.disabled = true;
@@ -2868,9 +2878,7 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
   try {
     const res = await fetch(`${baseUrl}/v1/sessions/transcript?id=${encodeURIComponent(sessionId)}&format=ndjson&before=${beforeIdx}&limit=${limit}&include_subagents=false`);
     if (!res.ok) return;
-    if (!tabObj.session || tabObj.session.id !== sessionId) return;
-    if (tabObj.chatMessagesEl !== container || !Array.isArray(tabObj.allTranscriptMessages)) return;
-    if (tabObj.loadedTranscriptStartIndex !== beforeIdx) return;
+    if (!isCurrentOlderReq() || !Array.isArray(tabObj.allTranscriptMessages)) return;
 
     const contentType = (res.headers && typeof res.headers.get === 'function')
       ? (res.headers.get('content-type') || '')
@@ -2880,11 +2888,12 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
     const fetchedByIndex = new Map();
     let metaWindowStart = null;
     let metaTotal = null;
+    let parsedAsNDJSON = false;
 
     const handleParsedLine = (line) => {
       if (!line) return;
       let item;
-  try {
+      try {
         item = JSON.parse(line);
       } catch (_) {
         return;
@@ -2899,13 +2908,14 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
     };
 
     if (isNDJSON && res.body && typeof res.body.getReader === 'function') {
+      parsedAsNDJSON = true;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
       while (true) {
         const { done, value } = await reader.read();
-        if (!tabObj.session || tabObj.session.id !== sessionId || tabObj.loadedTranscriptStartIndex !== beforeIdx) {
-  try { reader.cancel(); } catch (_) {}
+        if (!isCurrentOlderReq()) {
+          try { reader.cancel(); } catch (_) {}
           return;
         }
         if (done) break;
@@ -2921,14 +2931,15 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
         handleParsedLine(buffer.trim());
       }
     } else if (isNDJSON && typeof res.text === 'function') {
+      parsedAsNDJSON = true;
       const text = await res.text();
-      if (!tabObj.session || tabObj.session.id !== sessionId || tabObj.loadedTranscriptStartIndex !== beforeIdx) return;
+      if (!isCurrentOlderReq()) return;
       for (const line of text.split('\n')) {
         handleParsedLine(line.trim());
       }
     } else if (typeof res.json === 'function') {
       const data = await res.json();
-      if (!tabObj.session || tabObj.session.id !== sessionId || tabObj.loadedTranscriptStartIndex !== beforeIdx) return;
+      if (!isCurrentOlderReq()) return;
       if (data && Array.isArray(data.messages)) {
         const coalesced = coalesceTranscriptMessages(data.messages);
         if (typeof data.window_start === 'number') {
@@ -2957,13 +2968,19 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
       }
     }
 
-    if (!tabObj.session || tabObj.session.id !== sessionId || tabObj.chatMessagesEl !== container || tabObj.loadedTranscriptStartIndex !== beforeIdx) {
+    if (!isCurrentOlderReq()) {
       return;
     }
 
+    // Require window_start on NDJSON responses so un-upgraded daemons streaming full tail never overwrite older slots.
+    if (parsedAsNDJSON && typeof metaWindowStart !== 'number') {
+      return;
+    }
+
+    const windowFloor = typeof metaWindowStart === 'number' && metaWindowStart >= 0 ? metaWindowStart : 0;
     let minIdx = beforeIdx;
     for (const [idx, msg] of fetchedByIndex.entries()) {
-      if (idx >= 0 && idx < beforeIdx) {
+      if (idx >= windowFloor && idx < beforeIdx) {
         if (idx >= tabObj.allTranscriptMessages.length) {
           tabObj.allTranscriptMessages.length = Math.max(metaTotal || 0, idx + 1);
         }
@@ -2982,7 +2999,7 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
     if (actualStart < beforeIdx) {
       const prevRendering = tabObj._isRenderingTranscript;
       tabObj._isRenderingTranscript = true;
-  try {
+      try {
         const prevScrollHeight = container.scrollHeight;
         const prevScrollTop = container.scrollTop;
         const bannerEl = container.querySelector('.chat-load-more-container');
@@ -3015,9 +3032,11 @@ async function fetchOlderTranscriptPage(tabObj, beforeIdx, limit = CHAT_PAGE_SIZ
   } catch (e) {
     console.warn('Failed to fetch older transcript page:', e);
   } finally {
-    tabObj.isLoadingOlderTranscript = false;
-    if (!bannerSynced && tabObj.session && tabObj.session.id === sessionId && tabObj.chatMessagesEl === container) {
-      renderLoadMoreBanner(tabObj);
+    if (tabObj._olderTranscriptReqId === olderReqId) {
+      tabObj.isLoadingOlderTranscript = false;
+      if (!bannerSynced && tabObj.session && tabObj.session.id === sessionId && tabObj.chatMessagesEl === container) {
+        renderLoadMoreBanner(tabObj);
+      }
     }
   }
 }
@@ -3409,16 +3428,39 @@ function clearTranscriptLoadingState(container) {
 function clearStaleSWRDomNodes(container) {
   if (!container) return;
   if (typeof container.querySelectorAll === 'function') {
-    const stale = container.querySelectorAll('.chat-msg, .chat-load-more-container');
-    for (const node of stale) {
-      if (node && typeof node.remove === 'function') {
+    const candidates = container.querySelectorAll('.chat-msg, .chat-load-more-container, [data-swr-prerender="true"]');
+    for (const node of candidates) {
+      if (!node) continue;
+      const isBanner = node.classList && node.classList.contains('chat-load-more-container');
+      const isSwrMsg = (node.dataset && node.dataset.swrPrerender === 'true') ||
+        (typeof node.getAttribute === 'function' && node.getAttribute('data-swr-prerender') === 'true');
+      if (!isBanner && !isSwrMsg) continue;
+      if (typeof node.remove === 'function') {
         node.remove();
-      } else if (node && typeof container.removeChild === 'function') {
+      } else if (typeof container.removeChild === 'function') {
         container.removeChild(node);
       }
     }
-  } else {
-    container.innerHTML = '';
+  } else if (Array.isArray(container.children)) {
+    for (let i = container.children.length - 1; i >= 0; i--) {
+      const node = container.children[i];
+      if (!node) continue;
+      const isBanner = node.classList && node.classList.contains('chat-load-more-container');
+      const isSwrMsg = node.dataset && node.dataset.swrPrerender === 'true';
+      if (isBanner || isSwrMsg) {
+        if (typeof node.remove === 'function') node.remove();
+        else if (typeof container.removeChild === 'function') container.removeChild(node);
+      }
+    }
+  }
+}
+
+function clearSWRPreRenderMarkers(domMsgs) {
+  if (!domMsgs) return;
+  for (const el of domMsgs) {
+    if (el && el.dataset && el.dataset.swrPrerender !== undefined) {
+      delete el.dataset.swrPrerender;
+    }
   }
 }
 
@@ -3471,7 +3513,12 @@ async function loadChatTranscript(tabObj) {
           }
           for (let i = 0; i < cachedTail.messages.length; i++) {
             const msg = tabObj.allTranscriptMessages[cachedStart + i];
-            if (msg) appendChatMessage(tabObj, msg);
+            if (msg) {
+              const msgEl = appendChatMessage(tabObj, msg);
+              if (msgEl && msgEl.dataset) {
+                msgEl.dataset.swrPrerender = 'true';
+              }
+            }
           }
           scrollChatToBottom(tabObj, { force: true });
         } finally {
@@ -3489,10 +3536,29 @@ async function loadChatTranscript(tabObj) {
     const allowForceInitialScroll = isInitialLoad && !hadSWRPreRender;
     tabObj._hadSWRPreRender = hadSWRPreRender;
 
-  try {
+    try {
       const res = await fetch(`${baseUrl}/v1/sessions/transcript?id=${encodeURIComponent(sessionId)}&format=ndjson&tail=${CHAT_PAGE_SIZE}&include_subagents=false`);
-      if (!res.ok) return;
       if (tabObj._transcriptReqId !== reqId) return;
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          clearAllCachedTranscriptTails();
+          if (tabObj._hadSWRPreRender) {
+            clearStaleSWRDomNodes(container);
+            tabObj.allTranscriptMessages = [];
+            tabObj.loadedTranscriptStartIndex = 0;
+            tabObj._hadSWRPreRender = false;
+          }
+        } else if (res.status === 404 || res.status === 410) {
+          clearCachedTranscriptTail(sessionId);
+          if (tabObj._hadSWRPreRender) {
+            clearStaleSWRDomNodes(container);
+            tabObj.allTranscriptMessages = [];
+            tabObj.loadedTranscriptStartIndex = 0;
+            tabObj._hadSWRPreRender = false;
+          }
+        }
+        return;
+      }
 
       const contentType = (res.headers && typeof res.headers.get === 'function')
         ? (res.headers.get('content-type') || '')
@@ -3623,7 +3689,6 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
     if (item.type === 'meta') {
       meta = item;
       total = typeof item.total === 'number' ? item.total : 0;
-      tabObj.isLoadingOlderTranscript = false;
 
       inFlightTurn = (item.in_flight_turn && typeof item.in_flight_turn === 'object' && item.in_flight_turn.turn_id)
         ? item.in_flight_turn
@@ -3666,9 +3731,11 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
         : null;
 
       if (total === 0) {
-        if (tabObj._hadSWRPreRender && !inFlightPrompt && !liveTurnMsgEl && !liveActivityEl && !recentTurn) {
+        if (tabObj._hadSWRPreRender) {
           clearStaleSWRDomNodes(container);
         }
+        tabObj.isLoadingOlderTranscript = false;
+        tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
         tabObj.allTranscriptMessages = [];
         tabObj.loadedTranscriptStartIndex = 0;
         finalizeTranscriptLoad(tabObj, container, 0, [], inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, true, false, shouldStickToBottom, prevScrollTop, meta, isInitialLoad);
@@ -3705,6 +3772,8 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
       if (!canReuseDom && total > 0) {
         if (!renderedFirstBatch && msgIdx === firstBatchStart) {
           clearTranscriptLoadingState(container);
+          tabObj.isLoadingOlderTranscript = false;
+          tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
           container.innerHTML = '';
           for (let i = firstBatchStart; i < windowEnd; i++) {
             if (tabObj.allTranscriptMessages[i]) {
@@ -3815,6 +3884,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
         const lastVisibleMsg = visibleMessages[lastIdx];
         if (domMessageMatchesTranscript(lastDomEl, lastVisibleMsg)) {
           reusedDom = true;
+          clearSWRPreRenderMarkers(domMsgs);
           tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
           const startMsgIdx = Math.max(0, windowEnd - domMsgs.length);
           for (let j = 0; j < domMsgs.length; j++) {
@@ -3839,6 +3909,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
               reusedDom = true;
               tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
               const remainingDomMsgs = container.querySelectorAll('.chat-msg');
+              clearSWRPreRenderMarkers(remainingDomMsgs);
               const startMsgIdx = Math.max(0, windowEnd - remainingDomMsgs.length);
               for (let j = 0; j < remainingDomMsgs.length; j++) {
                 remainingDomMsgs[j].dataset.msgIndex = String(startMsgIdx + j);
@@ -3869,6 +3940,8 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
 
   if (!reusedDom && !renderedFirstBatch) {
     clearTranscriptLoadingState(container);
+    tabObj.isLoadingOlderTranscript = false;
+    tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     container.innerHTML = '';
     tabObj.loadedTranscriptStartIndex = startIndex;
     if (startIndex > 0 || total > CHAT_PAGE_SIZE) {
@@ -3896,7 +3969,6 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
 
   const coalesced = coalesceTranscriptMessages(data.messages);
   tabObj.allTranscriptMessages = coalesced;
-  tabObj.isLoadingOlderTranscript = false;
 
   const inFlightTurn = (data.in_flight_turn && typeof data.in_flight_turn === 'object' && data.in_flight_turn.turn_id)
     ? data.in_flight_turn
@@ -3940,9 +4012,11 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
 
   const total = coalesced.length;
   if (total === 0) {
-    if (tabObj._hadSWRPreRender && !inFlightPrompt && !liveTurnMsgEl && !liveActivityEl && !recentTurn) {
+    if (tabObj._hadSWRPreRender) {
       clearStaleSWRDomNodes(container);
     }
+    tabObj.isLoadingOlderTranscript = false;
+    tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     finalizeTranscriptLoad(tabObj, container, 0, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, true, false, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
     return;
   }
@@ -3970,6 +4044,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
         const lastVisibleMsg = visibleMessages[lastIdx];
         if (domMessageMatchesTranscript(lastDomEl, lastVisibleMsg)) {
           reusedDom = true;
+          clearSWRPreRenderMarkers(domMsgs);
           tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
           const startMsgIdx = Math.max(0, total - domMsgs.length);
           for (let j = 0; j < domMsgs.length; j++) {
@@ -3994,6 +4069,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
               reusedDom = true;
               tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
               const remainingDomMsgs = container.querySelectorAll('.chat-msg');
+              clearSWRPreRenderMarkers(remainingDomMsgs);
               const startMsgIdx = Math.max(0, total - remainingDomMsgs.length);
               for (let j = 0; j < remainingDomMsgs.length; j++) {
                 remainingDomMsgs[j].dataset.msgIndex = String(startMsgIdx + j);
@@ -4015,6 +4091,8 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   }
 
   if (!reusedDom) {
+    tabObj.isLoadingOlderTranscript = false;
+    tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     container.innerHTML = '';
     tabObj.loadedTranscriptStartIndex = startIndex;
     if (total > CHAT_PAGE_SIZE) {
