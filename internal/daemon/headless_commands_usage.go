@@ -10,6 +10,7 @@ import (
 
 func (s *Server) computeTranscriptContextAndCost(home string, sess *Session) map[string]interface{} {
 	resolvedModel := s.resolveSessionModel(sess)
+	resolvedEffort := s.resolveSessionEffortWithModel(sess, resolvedModel)
 	effectiveModel := sess.Model
 	if effectiveModel == "" {
 		effectiveModel = resolvedModel
@@ -127,6 +128,7 @@ func (s *Server) computeTranscriptContextAndCost(home string, sess *Session) map
 		"model":                sess.Model,
 		"resolved_model":       resolvedModel,
 		"effort":               sess.Effort,
+		"resolved_effort":      resolvedEffort,
 		"permission_mode":      sess.PermissionMode,
 		"turn_count":           turnCount,
 		"context_used_tokens":  usedTokens,

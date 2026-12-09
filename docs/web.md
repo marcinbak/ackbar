@@ -147,6 +147,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **Two-Row Composer Card, Pill Bar & `/config` Popover (`.chat-composer-box`, `.chat-composer-toolbar`, `.chat-config-popover`):**
   * Stacks `.chat-composer-textarea` above `.chat-composer-toolbar` (`.btn-composer-attach`, `.chat-composer-bar` pills, `.chat-composer-actions`); excludes `.chat-pill` from click-to-focus.
   * Model pill displays formatted explicit override (`session.model`) or dynamically resolved default model name (`session.resolved_model`).
+  * Effort pill, `/config` selector, `/effort`, and `/context`/`/cost` cards display `session.effort || session.resolved_effort` (`Default (<Effort>)` when unset).
   * Displays interactive pills for **Model**, **Reasoning Effort** (`low|medium|high|max`), **Execution Mode** (`Auto` vs `Plan`), and **Context Usage**. Reasoning effort is supported on Claude Code and Grok, but omitted on Antigravity.
   * Opening `⚙️ /config` popover allows editing model, effort, and execution mode via `PATCH /v1/sessions/{id}/config`. Additional directories (`extra_dirs`) are read-only on active Grok sessions because `grok -r` rejects `--add-dir`.
   * Model selector Option 0 shows `Default (<Formatted Model>)`; selecting it resets explicit model override to empty (`""`).

@@ -24,6 +24,8 @@ class HeadlessConfigPillBar extends StatelessWidget {
     final isPlan = session.permissionMode.toLowerCase() == 'plan';
     final effectiveModel =
         session.model.isNotEmpty ? session.model : session.resolvedModel;
+    final effectiveEffort =
+        session.effort.isNotEmpty ? session.effort : session.resolvedEffort;
     final modelLabel = effectiveModel.isNotEmpty
         ? Session.formatModelLabel(effectiveModel, session.agent)
         : 'Default Model';
@@ -44,10 +46,13 @@ class HeadlessConfigPillBar extends StatelessWidget {
             children: [
               _pill(Icons.tune_rounded, modelLabel, AppColors.textSecondary,
                   const ValueKey('headless_pill_model')),
-              if (!isAgy && session.effort.isNotEmpty) ...[
+              if (!isAgy && effectiveEffort.isNotEmpty) ...[
                 const SizedBox(width: 6),
                 _pill(
-                    Icons.bolt_rounded, session.effort, AppColors.statusAmber),
+                    Icons.bolt_rounded,
+                    effectiveEffort,
+                    AppColors.statusAmber,
+                    const ValueKey('headless_pill_effort')),
               ],
               const SizedBox(width: 6),
               _pill(
@@ -120,6 +125,7 @@ class _HeadlessConfigSheetState extends ConsumerState<HeadlessConfigSheet> {
   late Session _session;
   List<ModelSuggestion> _models = const [];
   String _lastDefaultModel = '';
+  String _lastDefaultEffort = '';
   bool _isBusy = false;
   String? _errorMessage;
   final _dirController = TextEditingController();
@@ -145,6 +151,9 @@ class _HeadlessConfigSheetState extends ConsumerState<HeadlessConfigSheet> {
     _models = Session.defaultModelsForAgent(_session.agent);
     if (_session.model.isEmpty && _session.resolvedModel.isNotEmpty) {
       _lastDefaultModel = _session.resolvedModel;
+    }
+    if (_session.effort.isEmpty && _session.resolvedEffort.isNotEmpty) {
+      _lastDefaultEffort = _session.resolvedEffort;
     }
     _loadModels();
   }
@@ -203,6 +212,9 @@ class _HeadlessConfigSheetState extends ConsumerState<HeadlessConfigSheet> {
         _session = updated;
         if (_session.model.isEmpty && _session.resolvedModel.isNotEmpty) {
           _lastDefaultModel = _session.resolvedModel;
+        }
+        if (_session.effort.isEmpty && _session.resolvedEffort.isNotEmpty) {
+          _lastDefaultEffort = _session.resolvedEffort;
         }
         _isBusy = false;
       });
@@ -323,10 +335,18 @@ class _HeadlessConfigSheetState extends ConsumerState<HeadlessConfigSheet> {
                   spacing: 6,
                   runSpacing: 6,
                   children: _effortTiers.map((tier) {
-                    final isSel =
-                        _session.effort.toLowerCase() == tier.toLowerCase();
+                    final defaultEffort = _session.effort.isEmpty
+                        ? _session.resolvedEffort
+                        : _lastDefaultEffort;
+                    final isSel = tier == 'default'
+                        ? _session.effort.isEmpty ||
+                            _session.effort.toLowerCase() == 'default'
+                        : _session.effort.toLowerCase() == tier.toLowerCase();
+                    final label = tier == 'default' && defaultEffort.isNotEmpty
+                        ? 'default ($defaultEffort)'
+                        : tier;
                     return ChoiceChip(
-                      label: Text(tier),
+                      label: Text(label),
                       selected: isSel,
                       labelStyle: AppTypography.codeXs.copyWith(
                           color: isSel

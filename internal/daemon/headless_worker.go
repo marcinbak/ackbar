@@ -190,6 +190,7 @@ func runWorkerLoop(workerMetaPath, specPath, idleTTLStr string, reg *agent.Regis
 	var curChild *workerChildGen
 	var pendingInitConvID string
 	var pendingDetectedModel string
+	var pendingDetectedEffort string
 	completedTurns := make(map[string]string)
 	var subWG sync.WaitGroup
 	var idleTimer *time.Timer
@@ -572,6 +573,21 @@ func runWorkerLoop(workerMetaPath, specPath, idleTTLStr string, reg *agent.Regis
 					}
 					stateMu.Unlock()
 				},
+				onEffortDetected: func(e string) {
+					norm := agent.NormalizeEffort(e)
+					if norm == "" {
+						return
+					}
+					stateMu.Lock()
+					if curChild == gen && !gen.replaced {
+						if activeTurn != nil && activeTurn.spool != nil && state != "shutting_down" && state != "exited" {
+							_, _ = activeTurn.spool.Append(ChatStreamEvent{SessionID: workerMeta.SessionID, TurnID: activeTurn.turnID, Type: "effort_detected", Effort: norm})
+						} else {
+							pendingDetectedEffort = norm
+						}
+					}
+					stateMu.Unlock()
+				},
 				onInteractiveBlock: func(toolName string, toolInput any, blocked *Blocked) {
 					stateMu.Lock()
 					if curChild != gen || gen.replaced || (activeTurn != nil && activeTurn.cancelled) {
@@ -690,12 +706,19 @@ func runWorkerLoop(workerMetaPath, specPath, idleTTLStr string, reg *agent.Regis
 		}
 		if pendingInitConvID != "" {
 			workerMeta.NativeID, tMeta.NativeID = pendingInitConvID, pendingInitConvID
-			_, _ = spool.Append(ChatStreamEvent{SessionID: tMeta.SessionID, TurnID: tMeta.TurnID, Type: "session_init", NativeID: pendingInitConvID, Model: pendingDetectedModel})
+			_, _ = spool.Append(ChatStreamEvent{SessionID: tMeta.SessionID, TurnID: tMeta.TurnID, Type: "session_init", NativeID: pendingInitConvID, Model: pendingDetectedModel, Effort: pendingDetectedEffort})
 			pendingInitConvID = ""
 			pendingDetectedModel = ""
-		} else if pendingDetectedModel != "" {
-			_, _ = spool.Append(ChatStreamEvent{SessionID: tMeta.SessionID, TurnID: tMeta.TurnID, Type: "model_detected", Model: pendingDetectedModel})
-			pendingDetectedModel = ""
+			pendingDetectedEffort = ""
+		} else {
+			if pendingDetectedModel != "" {
+				_, _ = spool.Append(ChatStreamEvent{SessionID: tMeta.SessionID, TurnID: tMeta.TurnID, Type: "model_detected", Model: pendingDetectedModel})
+				pendingDetectedModel = ""
+			}
+			if pendingDetectedEffort != "" {
+				_, _ = spool.Append(ChatStreamEvent{SessionID: tMeta.SessionID, TurnID: tMeta.TurnID, Type: "effort_detected", Effort: pendingDetectedEffort})
+				pendingDetectedEffort = ""
+			}
 		}
 		bgCtrl.cancelAutoPokeLocked()
 		if idleTimer != nil {
@@ -899,6 +922,7 @@ func runWorkerLoop(workerMetaPath, specPath, idleTTLStr string, reg *agent.Regis
 		curChild = newGen
 		pendingInitConvID = ""
 		pendingDetectedModel = ""
+		pendingDetectedEffort = ""
 		workerMeta.Bin, workerMeta.Args = nextBin, nextArgs
 		if req.ConfigFingerprint != "" {
 			workerMeta.ConfigFingerprint = req.ConfigFingerprint

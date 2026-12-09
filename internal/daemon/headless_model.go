@@ -119,6 +119,7 @@ func (s *Server) populateResolvedModel(sess *Session) {
 		return
 	}
 	sess.ResolvedModel = s.resolveSessionModel(sess)
+	s.populateResolvedEffort(sess)
 }
 
 func (s *Server) resolveSessionModel(sess *Session) string {

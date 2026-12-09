@@ -593,5 +593,98 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets('Inspect card formats resolved_effort when effort is empty', (
+      tester,
+    ) async {
+      final card = HeadlessEphemeralCardEntry(
+        id: 'inspect-eff',
+        kind: 'inspect',
+        createdAt: DateTime.now(),
+        inspect: HeadlessInspectData(
+          kind: 'context',
+          raw: {
+            'agent': 'claude-code',
+            'model': '',
+            'resolved_model': 'claude-opus-4-6',
+            'effort': '',
+            'resolved_effort': 'high',
+            'turn_count': 1,
+            'context_limit_tokens': 200000,
+            'context_used_tokens': 5000,
+            'context_pct': 2.5,
+          },
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HeadlessCommandCardView(entry: card, onDismiss: () {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('Effort: Default (high)'), findsOneWidget);
+    });
+
+    test(
+        '/effort command reports resolvedEffort when effort is empty and on reset',
+        () async {
+      final client = FakeCommandHttpClient((req) {
+        return http.Response(
+          jsonEncode({
+            'id': 's-eff-cmd',
+            'agent': 'claude-code',
+            'host': 'local',
+            'native_id': 'n1',
+            'cwd': '/work',
+            'state': 3,
+            'started_at': DateTime.now().toIso8601String(),
+            'last_event_at': DateTime.now().toIso8601String(),
+            'engine_type': 'headless',
+            'effort': '',
+            'resolved_effort': 'medium',
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final host = HostRecord(
+        name: 'local',
+        url: 'http://127.0.0.1:7777',
+        online: true,
+        createdAt: DateTime.utc(2026, 11, 1),
+      );
+      final sess = Session(
+        id: 's-eff-cmd',
+        agent: 'claude-code',
+        host: 'local',
+        nativeId: 'n1',
+        cwd: '/work',
+        state: SessionState.idle,
+        startedAt: DateTime.now(),
+        lastEventAt: DateTime.now(),
+        engineType: 'headless',
+        effort: '',
+        resolvedEffort: 'xhigh',
+      );
+      final dispatcher = HeadlessCommandDispatcher(
+        apiClient: ApiClient(client: client),
+        host: host,
+      );
+
+      final res1 = await dispatcher.dispatch(sess, '/effort');
+      expect(res1.intercepted, isTrue);
+      expect(res1.card?.statusBody,
+          equals('Current effort tier: default (xhigh)'));
+
+      final res2 = await dispatcher.dispatch(sess, '/effort default');
+      expect(res2.intercepted, isTrue);
+      expect(
+          res2.card?.statusBody, equals('Effort tier set to default (medium)'));
+    });
   });
 }

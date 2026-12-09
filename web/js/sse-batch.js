@@ -37,6 +37,7 @@ const SESSION_ZERO_DEFAULTS = {
   model: '',
   resolved_model: '',
   effort: '',
+  resolved_effort: '',
   permission_mode: '',
   old_id: '',
   migrated_to: ''

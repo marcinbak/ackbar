@@ -1197,6 +1197,13 @@ async function fetchSessionAgentModels(tabObj) {
   }
 }
 
+function formatEffortLabel(effort) {
+  const clean = String(effort || '').trim().toLowerCase();
+  if (!clean || clean === 'default') return 'Default';
+  if (clean === 'xhigh') return 'X-High';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
 function updateStatusPills(tabObj) {
   if (!tabObj || !tabObj.session) return;
   const session = tabObj.session;
@@ -1204,6 +1211,9 @@ function updateStatusPills(tabObj) {
 
   if (!session.model && session.resolved_model) {
     tabObj.lastDefaultModel = session.resolved_model;
+  }
+  if (!session.effort && session.resolved_effort) {
+    tabObj.lastDefaultEffort = session.resolved_effort;
   }
 
   if (tabObj.chatPillModel) {
@@ -1213,8 +1223,8 @@ function updateStatusPills(tabObj) {
   if (tabObj.chatPillEffort) {
     tabObj.chatPillEffort.style.display = isAntigravity ? 'none' : '';
     if (!isAntigravity) {
-      const effort = session.effort || '';
-      tabObj.chatPillEffort.textContent = effort ? `Effort: ${effort.charAt(0).toUpperCase() + effort.slice(1)}` : 'Effort: Default';
+      const effort = session.effort || session.resolved_effort || '';
+      tabObj.chatPillEffort.textContent = `Effort: ${formatEffortLabel(effort)}`;
     }
   }
 
@@ -1305,11 +1315,16 @@ function renderConfigPopoverContent(tabObj) {
     return `<option value="${escapeHtml(m.id)}" ${selected}>${escapeHtml(m.label)}</option>`;
   }).join('\n');
 
+  const defaultEffort = !effort ? (sess.resolved_effort || '') : (tabObj.lastDefaultEffort || '');
+  const defaultEffortLabel = defaultEffort
+    ? `Default (${formatEffortLabel(defaultEffort)})`
+    : 'Default';
+
   const effortRowHtml = !isAntigravity ? `
     <div class="config-row">
       <label class="config-label">Reasoning Effort</label>
       <select class="config-select config-select-effort">
-        <option value="" ${!effort ? 'selected' : ''}>Default</option>
+        <option value="" ${!effort ? 'selected' : ''}>${escapeHtml(defaultEffortLabel)}</option>
         <option value="none" ${effort === 'none' ? 'selected' : ''}>None</option>
         <option value="minimal" ${effort === 'minimal' ? 'selected' : ''}>Minimal</option>
         <option value="low" ${effort === 'low' ? 'selected' : ''}>Low</option>
@@ -1552,7 +1567,8 @@ async function updateSessionConfig(tabObj, configUpdate) {
           ...s,
           model: s.model || '',
           effort: s.effort || '',
-          resolved_model: s.resolved_model || ''
+          resolved_model: s.resolved_model || '',
+          resolved_effort: s.resolved_effort || ''
         };
         updateStatusPills(tabObj);
         renderConfigPopoverContent(tabObj);
@@ -7044,6 +7060,7 @@ function onSessionUpdated(updatedSess) {
       model: updatedSess.model || '',
       effort: updatedSess.effort || '',
       resolved_model: updatedSess.resolved_model || '',
+      resolved_effort: updatedSess.resolved_effort || '',
       running_subagents: nextRunningSubagents
     };
     const nextBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
@@ -7318,6 +7335,7 @@ export {
   GROK_DEFAULT_MODELS,
   getAgentModelOptions,
   formatModelLabel,
+  formatEffortLabel,
   fetchSessionAgentModels,
   setupChatAutocomplete,
   selectAutocompleteItem

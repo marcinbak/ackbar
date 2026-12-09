@@ -367,6 +367,7 @@ class Session {
   final String model;
   final String resolvedModel;
   final String effort;
+  final String resolvedEffort;
   final String permissionMode;
   final List<String> extraDirs;
 
@@ -416,6 +417,7 @@ class Session {
     this.model = '',
     this.resolvedModel = '',
     this.effort = '',
+    this.resolvedEffort = '',
     this.permissionMode = '',
     this.extraDirs = const [],
   });
@@ -624,6 +626,7 @@ class Session {
       model: json['model']?.toString() ?? '',
       resolvedModel: json['resolved_model']?.toString() ?? '',
       effort: json['effort']?.toString() ?? '',
+      resolvedEffort: json['resolved_effort']?.toString() ?? '',
       permissionMode: json['permission_mode']?.toString() ?? '',
       extraDirs: parseStringList(json['extra_dirs']),
     );
@@ -677,6 +680,7 @@ class Session {
       if (model.isNotEmpty) 'model': model,
       if (resolvedModel.isNotEmpty) 'resolved_model': resolvedModel,
       if (effort.isNotEmpty) 'effort': effort,
+      if (resolvedEffort.isNotEmpty) 'resolved_effort': resolvedEffort,
       if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
       if (extraDirs.isNotEmpty) 'extra_dirs': extraDirs,
     };
@@ -729,6 +733,7 @@ class Session {
     String? model,
     String? resolvedModel,
     String? effort,
+    String? resolvedEffort,
     String? permissionMode,
     List<String>? extraDirs,
   }) {
@@ -778,6 +783,7 @@ class Session {
       model: model ?? this.model,
       resolvedModel: resolvedModel ?? this.resolvedModel,
       effort: effort ?? this.effort,
+      resolvedEffort: resolvedEffort ?? this.resolvedEffort,
       permissionMode: permissionMode ?? this.permissionMode,
       extraDirs: extraDirs ?? this.extraDirs,
     );

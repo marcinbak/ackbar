@@ -398,5 +398,50 @@ void main() {
           jsonDecode(gwClient.lastPatchBody!) as Map<String, dynamic>;
       expect(decoded['model'], equals('gemini-4-carbon-medium'));
     });
+
+    testWidgets(
+        'renders resolvedEffort pill and selects default (<resolved>) chip when effort is empty',
+        (tester) async {
+      final session = Session.fromJson({
+        'id': 's-eff-1',
+        'agent': 'claude-code',
+        'host': 'local',
+        'native_id': 'n-eff',
+        'cwd': '/work',
+        'state': 3,
+        'started_at': DateTime.now().toIso8601String(),
+        'last_event_at': DateTime.now().toIso8601String(),
+        'engine_type': 'headless',
+        'effort': '',
+        'resolved_effort': 'xhigh',
+      });
+      expect(session.resolvedEffort, equals('xhigh'));
+      expect(session.toJson()['resolved_effort'], equals('xhigh'));
+
+      await tester.pumpWidget(
+        buildApp(
+          Column(
+            children: [
+              HeadlessConfigPillBar(session: session),
+              Expanded(child: HeadlessConfigSheet(session: session)),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+          find.byKey(const ValueKey('headless_pill_effort')), findsOneWidget);
+      expect(find.text('xhigh'), findsNWidgets(2)); // pill + tier chip
+      expect(find.text('default (xhigh)'), findsOneWidget);
+
+      final defaultChip = tester.widget<ChoiceChip>(
+        find.ancestor(
+          of: find.text('default (xhigh)'),
+          matching: find.byType(ChoiceChip),
+        ),
+      );
+      expect(defaultChip.selected, isTrue);
+    });
   });
 }

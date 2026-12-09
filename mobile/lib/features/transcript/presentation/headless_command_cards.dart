@@ -365,6 +365,15 @@ class HeadlessCommandCardView extends StatelessWidget {
               'Model: Default (${Session.formatModelLabel(resolvedModel, agent)})');
         }
       }
+      final effort = d.raw['effort']?.toString() ?? '';
+      if (effort.isNotEmpty) {
+        b.writeln('Effort: $effort');
+      } else {
+        final resolvedEffort = d.raw['resolved_effort']?.toString() ?? '';
+        if (resolvedEffort.isNotEmpty) {
+          b.writeln('Effort: Default ($resolvedEffort)');
+        }
+      }
       b.writeln('Turns: ${d.raw['turn_count'] ?? 0}');
       final used = d.raw['context_used_tokens'] ?? 0;
       final limit = d.raw['context_limit_tokens'] ?? 0;
