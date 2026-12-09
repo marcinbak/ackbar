@@ -129,6 +129,7 @@ func NewServerWithPlugins(db *DB, plugins ...agent.Plugin) (*Server, error) {
 	}
 	s.headless = NewHeadlessRunner(db, s.broadcast)
 	s.headless.SetPluginRegistry(s.registry)
+	s.headless.SetChecklistSeeder(s.seedChecklistFromCache)
 	s.headless.SetOnTurnComplete(s.onHeadlessTurnComplete)
 	s.headless.SetOnBgTaskCountChange(s.onBgTaskCountChanged)
 	s.headless.SetOnWorkerExit(s.onHeadlessWorkerExited)

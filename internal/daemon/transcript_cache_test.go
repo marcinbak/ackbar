@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"ackbar/internal/agent"
 	"ackbar/internal/agents/antigravity"
+	"ackbar/internal/agents/claude"
 )
 
 func TestTranscriptCache_HitWithoutDiskRead(t *testing.T) {
@@ -622,5 +625,156 @@ func TestTranscriptCache_IncrementalAppendPreservesToolNamesForAskUserQuestion(t
 	}
 	if t2.Messages[3].Role != "assistant" || t2.Messages[3].Content != "After question" {
 		t.Fatalf("expected separate post-question assistant bubble, got: %+v", t2.Messages[3])
+	}
+}
+
+type countingClaudePlugin struct {
+	*claude.Plugin
+	extractCalls atomic.Int32
+	statCalls    atomic.Int32
+}
+
+func (p *countingClaudePlugin) StatTranscript(homeDir, cwd, nativeID string) (string, int64, int64, error) {
+	p.statCalls.Add(1)
+	return p.Plugin.StatTranscript(homeDir, cwd, nativeID)
+}
+
+func (p *countingClaudePlugin) ExtractTranscript(homeDir, cwd, nativeID string) (*agent.Transcript, error) {
+	p.extractCalls.Add(1)
+	return p.Plugin.ExtractTranscript(homeDir, cwd, nativeID)
+}
+
+func TestTranscriptCache_ChecklistSeeder(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "checklist-seed.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	spy := &countingClaudePlugin{Plugin: claude.New()}
+	srv, err := NewServerWithPlugins(db, spy)
+	if err != nil {
+		t.Fatalf("NewServerWithPlugins: %v", err)
+	}
+	tempHome := t.TempDir()
+	srv.homeDir = tempHome
+	t.Setenv("HOME", tempHome)
+
+	cwd := filepath.Join(tempHome, "repo")
+	projDir := filepath.Join(tempHome, ".claude", "projects", encodeClaudeProjectDir(cwd))
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Brand-new session ENOENT fast-path: Stat fails -> 0 ExtractTranscript calls.
+	newNativeID := "11111111-1111-4111-8111-111111111111"
+	newSess := &Session{ID: "claude-code:local:" + newNativeID, Agent: "claude-code", NativeID: newNativeID, Cwd: cwd}
+	items, cleared, high := srv.headless.seedChecklistFromTranscript(newSess)
+	if len(items) != 0 || cleared || high != 0 {
+		t.Fatalf("new session seed = (%+v, %v, %d), want empty", items, cleared, high)
+	}
+	if spy.statCalls.Load() == 0 || spy.extractCalls.Load() != 0 {
+		t.Fatalf("expected ENOENT fast-path stat>0 extract=0, got stat=%d extract=%d", spy.statCalls.Load(), spy.extractCalls.Load())
+	}
+
+	// 2. Cold miss + cache population.
+	nativeID := "22222222-2222-4222-8222-222222222222"
+	logPath := filepath.Join(projDir, nativeID+".jsonl")
+	now := time.Now().UTC().Format(time.RFC3339)
+	turn1 := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Start work with a detailed checklist"}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"tool_use","id":"tc_1","name":"TaskCreate","input":{"subject":"Alpha"}},{"type":"tool_use","id":"tc_2","name":"TaskCreate","input":{"subject":"Beta"}},{"type":"tool_use","id":"tu_del","name":"TaskUpdate","input":{"taskId":"2","status":"deleted"}}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(turn1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := &Session{ID: "claude-code:local:" + nativeID, Agent: "claude-code", NativeID: nativeID, Cwd: cwd}
+	items, cleared, high = srv.headless.seedChecklistFromTranscript(sess)
+	if len(items) != 1 || items[0].ID != "1" || items[0].Title != "Alpha" || cleared || high != 2 {
+		t.Fatalf("cold seed = (%+v, %v, %d)", items, cleared, high)
+	}
+	if got := spy.extractCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 cold ExtractTranscript call, got %d", got)
+	}
+
+	// 3. Warm exact hit (zero re-parse) + returned slice clone safety.
+	items2, cleared2, high2 := srv.headless.seedChecklistFromTranscript(sess)
+	if len(items2) != 1 || items2[0].Title != "Alpha" || cleared2 || high2 != 2 || spy.extractCalls.Load() != 1 {
+		t.Fatalf("warm seed = (%+v, %v, %d) extract=%d", items2, cleared2, high2, spy.extractCalls.Load())
+	}
+	items2[0].Title = "MutatedTitle"
+	itemsCheck, _, _, hit := srv.getCachedTranscriptChecklist("claude-code", nativeID, cwd)
+	if !hit || len(itemsCheck) != 1 || itemsCheck[0].Title != "Alpha" {
+		t.Fatalf("cache checklist must be cloned: hit=%v items=%+v", hit, itemsCheck)
+	}
+
+	// 4. Incremental append hit (zero full ExtractTranscript).
+	time.Sleep(20 * time.Millisecond)
+	turn2 := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Continue"}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"tool_use","id":"tu_done","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},{"type":"tool_use","id":"tc_3","name":"TaskCreate","input":{"subject":"Gamma"}}]}}`,
+	}, "\n") + "\n"
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(turn2); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	items3, cleared3, high3 := srv.headless.seedChecklistFromTranscript(sess)
+	if spy.extractCalls.Load() != 1 {
+		t.Fatalf("incremental append must not trigger full ExtractTranscript, got %d", spy.extractCalls.Load())
+	}
+	if len(items3) != 2 || items3[0].Status != agent.ChecklistDone || items3[1].ID != "3" || items3[1].Title != "Gamma" || cleared3 || high3 != 3 {
+		t.Fatalf("incremental seed = (%+v, %v, %d)", items3, cleared3, high3)
+	}
+
+	// 5a. Rewind/truncation back to turn1 invalidates cache and re-parses cleanly.
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(logPath, []byte(turn1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	items4, cleared4, high4 := srv.headless.seedChecklistFromTranscript(sess)
+	if spy.extractCalls.Load() != 2 {
+		t.Fatalf("truncation rewind must re-parse once, got extract=%d", spy.extractCalls.Load())
+	}
+	if len(items4) != 1 || items4[0].ID != "1" || cleared4 || high4 != 2 {
+		t.Fatalf("rewind seed = (%+v, %v, %d)", items4, cleared4, high4)
+	}
+
+	// 5b. Truncation to empty file evicts cache without returning stale checklist.
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	items5, cleared5, high5 := srv.headless.seedChecklistFromTranscript(sess)
+	if len(items5) != 0 || cleared5 || high5 != 0 {
+		t.Fatalf("empty truncated file should return empty seed, got (%+v, %v, %d)", items5, cleared5, high5)
+	}
+
+	// 6. Custom AccountID fallback delegates to accCfgDir loop.
+	accDir := filepath.Join(tempHome, "custom-claude-acct")
+	accProjDir := filepath.Join(accDir, "projects", encodeClaudeProjectDir(cwd))
+	if err := os.MkdirAll(accProjDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	accNativeID := "33333333-3333-4333-8333-333333333333"
+	accJSONL := strings.Join([]string{
+		`{"type":"user","timestamp":"` + now + `","message":{"role":"user","content":"Account task"}}`,
+		`{"type":"assistant","timestamp":"` + now + `","message":{"content":[{"type":"tool_use","id":"tc_acc","name":"TaskCreate","input":{"subject":"AccountTask"}}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(accProjDir, accNativeID+".jsonl"), []byte(accJSONL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveAccount(&AgentAccount{ID: "claude-code:work", Agent: "claude-code", Name: "work", ConfigDir: accDir}); err != nil {
+		t.Fatal(err)
+	}
+	accSess := &Session{ID: "claude-code:local:" + accNativeID, Agent: "claude-code", NativeID: accNativeID, Cwd: cwd, AccountID: "claude-code:work"}
+	accItems, accCleared, accHigh := srv.headless.seedChecklistFromTranscript(accSess)
+	if len(accItems) != 1 || accItems[0].Title != "AccountTask" || accCleared || accHigh != 1 {
+		t.Fatalf("custom AccountID fallback seed = (%+v, %v, %d)", accItems, accCleared, accHigh)
 	}
 }

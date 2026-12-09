@@ -34,7 +34,7 @@ func (p *Plugin) BuildTurnSpec(in agent.HeadlessTurnInput) (agent.HeadlessTurnSp
 
 	var args []string
 	if in.Prompt == "" {
-		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"}
+		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"}
 		switch strings.ToLower(strings.TrimSpace(in.Session.PermissionMode)) {
 		case "plan":
 			args = append(args, "--permission-mode", "plan", "--allow-dangerously-skip-permissions")
@@ -49,7 +49,7 @@ func (p *Plugin) BuildTurnSpec(in agent.HeadlessTurnInput) (agent.HeadlessTurnSp
 		}
 		args = appendCommonTurnArgs(args, in, isExisting)
 	} else {
-		args = []string{"-p", in.Prompt, "--output-format", "stream-json", "--verbose"}
+		args = []string{"-p", in.Prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 		switch strings.ToLower(strings.TrimSpace(in.Session.PermissionMode)) {
 		case "plan":
 			args = append(args, "--permission-mode", "plan")

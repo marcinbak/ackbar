@@ -31,6 +31,15 @@ func (h *HeadlessRunner) pluginRegistry() *agent.Registry {
 	return reg
 }
 
+func (h *HeadlessRunner) SetChecklistSeeder(fn func(sess *Session) ([]agent.ChecklistItem, bool, int, bool)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.checklistSeeder = fn
+	h.mu.Unlock()
+}
+
 func (h *HeadlessRunner) runOneShotPluginTurn(sess *Session, prompt string, hd agent.HeadlessDriver) error {
 	if sess == nil || hd == nil {
 		return ErrAgentUnsupported
@@ -144,6 +153,14 @@ func (h *HeadlessRunner) seedChecklistFromTranscript(sess *Session) ([]agent.Che
 	if h == nil || sess == nil || sess.NativeID == "" {
 		return nil, false, 0
 	}
+	h.mu.RLock()
+	seeder := h.checklistSeeder
+	h.mu.RUnlock()
+	if seeder != nil {
+		if items, cleared, high, ok := seeder(sess); ok {
+			return items, cleared, high
+		}
+	}
 	reg := h.pluginRegistry()
 	if reg == nil {
 		return nil, false, 0
@@ -168,22 +185,7 @@ func (h *HeadlessRunner) seedChecklistFromTranscript(sess *Session) ([]agent.Che
 	if t == nil || len(t.Messages) == 0 {
 		return nil, false, 0
 	}
-	var items []agent.ChecklistItem
-	cleared := false
-	highWater := 0
-	for _, m := range t.Messages {
-		if m.ChecklistHighWater > highWater {
-			highWater = m.ChecklistHighWater
-		}
-		if m.ChecklistCleared {
-			items = nil
-			cleared = true
-		} else if len(m.Checklist) > 0 {
-			items = agent.CloneChecklist(m.Checklist)
-			cleared = false
-		}
-	}
-	return items, cleared, highWater
+	return extractChecklistSeedFromMessages(t.Messages)
 }
 
 func applyStreamEventChecklist(hooks streamParseHooks, tracker agent.ChecklistTracker, evt *ChatStreamEvent) {
