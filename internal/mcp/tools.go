@@ -199,6 +199,10 @@ func GetRegisteredTools() []Tool {
 						Type:        "string",
 						Description: "Optional initial prompt or ticket instructions to send to the spawned task worker session when auto_start is true.",
 					},
+					"headless": {
+						Type:        "boolean",
+						Description: "When auto_start is true, whether to run the spawned worker in headless streaming mode (defaults to true; pass false for tmux).",
+					},
 				},
 				Required: []string{"title"},
 			},
@@ -740,7 +744,7 @@ func GetRegisteredTools() []Tool {
 					},
 					"headless": {
 						Type:        "boolean",
-						Description: "Whether to run in headless streaming mode instead of tmux.",
+						Description: "Whether to run in headless streaming mode (defaults to true; pass false for tmux).",
 					},
 				},
 			},
@@ -1305,6 +1309,7 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 			"repo_node_path":        readyRepo,
 			"name":                  title,
 			"prompt":                workerPrompt,
+			"engine_type":           resolveSpawnEngineType(args),
 		}
 		var spawnRes map[string]any
 		_ = client.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", spawnPayload, &spawnRes)
@@ -1727,6 +1732,14 @@ func getBool(m map[string]any, key string) (bool, bool) {
 		return val != 0, true
 	}
 	return false, false
+}
+
+func resolveSpawnEngineType(args map[string]any) string {
+	headless, hasHeadless := getBool(args, "headless")
+	if hasHeadless && !headless {
+		return "tmux"
+	}
+	return "headless"
 }
 
 func getInt(m map[string]any, key string, defaultVal int) int {
@@ -2156,12 +2169,7 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 	title := getString(args, "title")
 	taskID := getString(args, "task_id")
 	taskKind := getString(args, "task_kind")
-	headless, _ := getBool(args, "headless")
-
-	engineType := "tmux"
-	if headless {
-		engineType = "headless"
-	}
+	engineType := resolveSpawnEngineType(args)
 
 	payload := map[string]any{
 		"host":                  targetHost,

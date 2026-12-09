@@ -64,6 +64,9 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 	if _, ok := toolsByName["control_session"].InputSchema.Properties["action"]; !ok {
 		t.Errorf("expected action property on control_session")
 	}
+	if prop, ok := toolsByName["create_task"].InputSchema.Properties["headless"]; !ok || prop.Type != "boolean" {
+		t.Errorf("expected boolean headless property on create_task, got %+v (ok=%v)", prop, ok)
+	}
 
 	// 2. Mock daemon server for testing tool execution
 	var (
@@ -346,6 +349,37 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		}
 	})
 
+	t.Run("spawn_session defaults to headless when headless omitted", func(t *testing.T) {
+		lastSpawnPayload = nil
+		res, err := ExecuteTool(ctx, client, "spawn_session", map[string]any{
+			"target_host": "macmini",
+			"node_path":   "Personal/Ackbar",
+			"prompt":      "Default headless",
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload == nil || lastSpawnPayload["engine_type"] != "headless" {
+			t.Errorf("expected engine_type 'headless' by default, got: %+v", lastSpawnPayload)
+		}
+	})
+
+	t.Run("spawn_session uses tmux when headless is false", func(t *testing.T) {
+		lastSpawnPayload = nil
+		res, err := ExecuteTool(ctx, client, "spawn_session", map[string]any{
+			"target_host": "macmini",
+			"node_path":   "Personal/Ackbar",
+			"prompt":      "Explicit tmux",
+			"headless":    false,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload == nil || lastSpawnPayload["engine_type"] != "tmux" {
+			t.Errorf("expected engine_type 'tmux' when headless=false, got: %+v", lastSpawnPayload)
+		}
+	})
+
 	t.Run("spawn_session forwards hierarchy IDs", func(t *testing.T) {
 		lastSpawnPayload = nil
 		res, err := ExecuteTool(ctx, client, "spawn_session", map[string]any{
@@ -504,8 +538,29 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		if lastSpawnPayload["host"] != "auto" {
 			t.Errorf("expected auto_start worker with repo to default host to 'auto', got %v", lastSpawnPayload["host"])
 		}
+		if lastSpawnPayload["engine_type"] != "headless" {
+			t.Errorf("expected create_task auto_start to default engine_type to 'headless', got %v", lastSpawnPayload["engine_type"])
+		}
 		if lastTasksPayload == nil || lastTasksPayload["status"] != "IN_PROGRESS" || lastTasksPayload["substatus"] != "active" {
 			t.Errorf("expected create_task with auto_start=true to set status=IN_PROGRESS and substatus=active, got %+v", lastTasksPayload)
+		}
+	})
+
+	t.Run("create_task auto_start uses tmux when headless is false", func(t *testing.T) {
+		lastSpawnPayload = nil
+		clientSup := NewDaemonClient(ts.URL, "claude-code:local:supervisor-99")
+		res, err := ExecuteTool(ctx, clientSup, "create_task", map[string]any{
+			"title":        "Debug interactive session",
+			"project_name": "Ackbar",
+			"group_name":   "Personal",
+			"auto_start":   true,
+			"headless":     false,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload == nil || lastSpawnPayload["engine_type"] != "tmux" {
+			t.Errorf("expected create_task auto_start with headless=false to set engine_type='tmux', got %+v", lastSpawnPayload)
 		}
 	})
 
