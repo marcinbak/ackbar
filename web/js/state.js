@@ -210,6 +210,7 @@ export const state = {
   contextMenuSession: null,
   contextMenuGroupPath: null,
   contextMenuTabId: null,
+  contextMenuNote: null,
   lastActiveGroup: null,
   cmdPaletteSelectedIndex: 0,
   cmdPaletteItems: []
@@ -328,6 +329,9 @@ export const el = {
   tcmItemCloseOthers: document.getElementById('tcmItemCloseOthers'),
   tcmItemCloseRight: document.getElementById('tcmItemCloseRight'),
   tcmItemCloseAll: document.getElementById('tcmItemCloseAll'),
+  // Note Context Menu
+  noteContextMenu: document.getElementById('noteContextMenu'),
+  ncmItemDelete: document.getElementById('ncmItemDelete'),
   // Handover Modal
   handoverModalOverlay: document.getElementById('handoverModalOverlay'),
   handoverModalCard: document.getElementById('handoverModalCard'),

@@ -71,6 +71,7 @@ import {
   hideGroupContextMenu,
   showTabContextMenu,
   hideTabContextMenu,
+  hideNoteContextMenu,
   hideChatFileContextMenu
 } from './context-menu.js';
 import {
@@ -249,6 +250,7 @@ function setupEventListeners() {
     hideContextMenu();
     hideGroupContextMenu();
     hideTabContextMenu();
+    hideNoteContextMenu();
     hideChatFileContextMenu();
   });
 
@@ -296,6 +298,7 @@ function setupEventListeners() {
       hideContextMenu();
       hideGroupContextMenu();
       hideTabContextMenu();
+      hideNoteContextMenu();
       if (el.cmdPaletteOverlay) {
         if (el.dispatchPreview && el.dispatchPreview.style.display === 'block') {
           el.dispatchPreview.style.display = 'none';

@@ -1,6 +1,7 @@
 import { fetchNotes, saveNote, deleteNote } from './api.js';
 import { state } from './state.js';
 import { getActiveWorkspace } from './workspaces.js';
+import { showNoteContextMenu, hideNoteContextMenu } from './context-menu.js';
 import {
   NOTE_COLORS,
   MAX_NOTE_TITLE_CHARS,
@@ -148,6 +149,23 @@ function upsertLocalNote(saved) {
   else allNotes.unshift(saved);
 }
 
+async function deleteNoteById(id) {
+  if (!id || isOffline) return;
+  cancelPendingToggleSave(id);
+  try {
+    await deleteNote(id);
+    allNotes = allNotes.filter(n => n.id !== id);
+    if (editingNote && editingNote.id === id) {
+      editingNote = null;
+      el('noteEditModal')?.close();
+    }
+    clearError();
+    renderNotes();
+  } catch (err) {
+    showError(err?.message || 'Failed to delete note.');
+  }
+}
+
 function scheduleInlineToggleSave(note) {
   const existing = toggleTimers.get(note.id);
   if (existing) clearTimeout(existing);
@@ -265,6 +283,11 @@ function createNoteCard(note) {
   card.appendChild(foot);
 
   card.addEventListener('click', () => openNoteModal(note));
+  card.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    showNoteContextMenu(e.clientX, e.clientY, note);
+  });
   card.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -819,18 +842,12 @@ export function initNotes() {
     await saveAndCloseModal();
   });
   el('noteModalDeleteBtn')?.addEventListener('click', async () => {
-    if (!editingNote || isOffline) return;
-    const id = editingNote.id;
-    cancelPendingToggleSave(id);
-    try {
-      await deleteNote(id);
-      allNotes = allNotes.filter(n => n.id !== id);
-      editingNote = null;
-      el('noteEditModal')?.close();
-      clearError();
-      renderNotes();
-    } catch (err) {
-      showError(err?.message || 'Failed to delete note.');
-    }
+    await deleteNoteById(editingNote?.id);
+  });
+  el('ncmItemDelete')?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const note = state.contextMenuNote;
+    hideNoteContextMenu();
+    await deleteNoteById(note?.id);
   });
 }

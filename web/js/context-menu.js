@@ -71,6 +71,7 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
   if (typeof hideContextMenu === 'function') hideContextMenu();
   if (typeof hideGroupContextMenu === 'function') hideGroupContextMenu();
   if (typeof hideTabContextMenu === 'function') hideTabContextMenu();
+  if (typeof hideNoteContextMenu === 'function') hideNoteContextMenu();
   hideChatFileContextMenu();
 
   const menu = getOrCreateFileContextMenu();
@@ -248,6 +249,7 @@ function showContextMenu(x, y, session) {
   if (!el.contextMenu) return;
   hideGroupContextMenu();
   hideTabContextMenu();
+  hideNoteContextMenu();
   hideChatFileContextMenu();
   state.contextMenuSession = session;
 
@@ -323,6 +325,7 @@ function showGroupContextMenu(x, y, groupPath) {
   if (!el.groupContextMenu) return;
   hideContextMenu();
   hideTabContextMenu();
+  hideNoteContextMenu();
   hideChatFileContextMenu();
   state.contextMenuGroupPath = groupPath;
 
@@ -358,6 +361,7 @@ function showTabContextMenu(x, y, tabId) {
   if (!el.tabContextMenu) return;
   hideContextMenu();
   hideGroupContextMenu();
+  hideNoteContextMenu();
   hideChatFileContextMenu();
   state.contextMenuTabId = tabId;
 
@@ -398,6 +402,41 @@ function hideTabContextMenu() {
   state.contextMenuTabId = null;
 }
 
+function showNoteContextMenu(x, y, note) {
+  if (!el.noteContextMenu) return;
+  hideContextMenu();
+  hideGroupContextMenu();
+  hideTabContextMenu();
+  hideChatFileContextMenu();
+  state.contextMenuNote = note;
+
+  el.noteContextMenu.style.visibility = 'hidden';
+  el.noteContextMenu.style.display = 'block';
+
+  const menuWidth = el.noteContextMenu.offsetWidth || 180;
+  const menuHeight = el.noteContextMenu.offsetHeight || 48;
+
+  let posX = Math.max(10, x);
+  let posY = Math.max(10, y);
+
+  if (posY + menuHeight > window.innerHeight - 10) {
+    posY = Math.max(10, window.innerHeight - menuHeight - 10);
+  }
+
+  if (posX + menuWidth > window.innerWidth - 10) {
+    posX = Math.max(10, window.innerWidth - menuWidth - 10);
+  }
+
+  el.noteContextMenu.style.left = `${posX}px`;
+  el.noteContextMenu.style.top = `${posY}px`;
+  el.noteContextMenu.style.visibility = 'visible';
+}
+
+function hideNoteContextMenu() {
+  if (el.noteContextMenu) el.noteContextMenu.style.display = 'none';
+  state.contextMenuNote = null;
+}
+
 // Command Palette (`Cmd+K` / `Ctrl+K`)
 
 export {
@@ -411,5 +450,7 @@ export {
   showGroupContextMenu,
   hideGroupContextMenu,
   showTabContextMenu,
-  hideTabContextMenu
+  hideTabContextMenu,
+  showNoteContextMenu,
+  hideNoteContextMenu
 };
