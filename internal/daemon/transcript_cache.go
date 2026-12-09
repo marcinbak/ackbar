@@ -14,17 +14,20 @@ import (
 const maxTranscriptCacheEntries = 128
 
 type transcriptCacheEntry struct {
-	agent           string
-	nativeID        string
-	cwd             string
-	filePath        string
-	fileSize        int64
-	modTimeUnixNano int64
-	header128       [128]byte
-	hasHeader       bool
-	messages        []TranscriptMessage
-	toolNames       map[string]string
-	cachedAt        time.Time
+	agent              string
+	nativeID           string
+	cwd                string
+	filePath           string
+	fileSize           int64
+	modTimeUnixNano    int64
+	header128          [128]byte
+	hasHeader          bool
+	messages           []TranscriptMessage
+	toolNames          map[string]string
+	checklistItems     []agent.ChecklistItem
+	checklistCleared   bool
+	checklistHighWater int
+	cachedAt           time.Time
 }
 
 type subagentDiskCacheEntry struct {
@@ -94,12 +97,45 @@ func cloneTranscriptMessages(src []TranscriptMessage) []TranscriptMessage {
 	return dst
 }
 
-func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptMessage, bool) {
+func extractChecklistSeedFromMessages(msgs []TranscriptMessage) ([]agent.ChecklistItem, bool, int) {
+	if len(msgs) == 0 {
+		return nil, false, 0
+	}
+	var items []agent.ChecklistItem
+	cleared := false
+	highWater := 0
+	for _, m := range msgs {
+		if m.ChecklistHighWater > highWater {
+			highWater = m.ChecklistHighWater
+		}
+		if m.ChecklistCleared {
+			items = nil
+			cleared = true
+		} else if len(m.Checklist) > 0 {
+			items = agent.CloneChecklist(m.Checklist)
+			cleared = false
+		}
+	}
+	return items, cleared, highWater
+}
+
+func (s *Server) deleteTranscriptCacheEntryIfSame(key string, entry *transcriptCacheEntry) {
+	if s == nil {
+		return
+	}
+	s.transcriptCacheMu.Lock()
+	if cur, ok := s.transcriptCache[key]; ok && cur == entry {
+		delete(s.transcriptCache, key)
+	}
+	s.transcriptCacheMu.Unlock()
+}
+
+func (s *Server) getCachedTranscriptEntry(agentName, nativeID, cwd string) (*transcriptCacheEntry, bool) {
 	if s == nil {
 		return nil, false
 	}
 
-	key := agent + ":" + nativeID + ":" + cwd
+	key := agentName + ":" + nativeID + ":" + cwd
 	s.transcriptCacheMu.RLock()
 	if s.transcriptCache == nil {
 		s.transcriptCacheMu.RUnlock()
@@ -122,29 +158,32 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 	var curPath string
 	var curSize, curModTime int64
 	var err error
-	if st, ok := s.PluginRegistry().AsTranscriptStatter(agent); ok {
+	if st, ok := s.PluginRegistry().AsTranscriptStatter(agentName); ok {
 		curPath, curSize, curModTime, err = st.StatTranscript(s.effectiveHomeDir(), cwd, nativeID)
 	} else {
 		curPath = filePath
-		curSize, curModTime, err = statTranscriptFile(agent, filePath)
+		curSize, curModTime, err = statTranscriptFile(agentName, filePath)
 	}
 	if err != nil {
-		s.transcriptCacheMu.Lock()
-		delete(s.transcriptCache, key)
-		s.transcriptCacheMu.Unlock()
+		s.deleteTranscriptCacheEntryIfSame(key, entry)
 		return nil, false
 	}
 
 	if curPath == filePath && curSize == entrySize && curModTime == entryModTime {
-		return cloneTranscriptMessages(cachedMsgs), true
+		return entry, true
 	}
 
-	isClaude := agent == "claude-code" || strings.HasPrefix(agent, "claude")
+	if curPath != filePath || curSize < entrySize || (curSize == entrySize && curModTime != entryModTime) {
+		s.deleteTranscriptCacheEntryIfSame(key, entry)
+		return nil, false
+	}
+
+	isClaude := agentName == "claude-code" || strings.HasPrefix(agentName, "claude")
 	var updatedToolNames map[string]string
 	var appendFn func(r io.Reader, existing []TranscriptMessage) ([]TranscriptMessage, error)
 	if isClaude {
 		filterFn := (ClaudeAgentAdapter{}).FilterUserEntry
-		if tr, ok := s.PluginRegistry().AsTranscript(agent); ok {
+		if tr, ok := s.PluginRegistry().AsTranscript(agentName); ok {
 			filterFn = tr.FilterUserEntry
 		}
 		appendFn = func(r io.Reader, existing []TranscriptMessage) ([]TranscriptMessage, error) {
@@ -152,7 +191,7 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 			updatedToolNames = nextNames
 			return msgs, err
 		}
-	} else if inc, ok := s.PluginRegistry().AsIncrementalTranscript(agent); ok {
+	} else if inc, ok := s.PluginRegistry().AsIncrementalTranscript(agentName); ok {
 		appendFn = inc.AppendTranscript
 	}
 
@@ -172,26 +211,32 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 						updatedMsgs, perr := appendFn(deltaReader, cloneTranscriptMessages(cachedMsgs))
 						if perr == nil && len(updatedMsgs) >= len(cachedMsgs) {
 							storedMsgs := cloneTranscriptMessages(updatedMsgs)
+							checkItems, checkCleared, checkHigh := extractChecklistSeedFromMessages(storedMsgs)
 							newEntry := &transcriptCacheEntry{
-								agent:           agent,
-								nativeID:        nativeID,
-								cwd:             cwd,
-								filePath:        filePath,
-								fileSize:        curSize,
-								modTimeUnixNano: curModTime,
-								header128:       entryHead,
-								hasHeader:       entryHasHead,
-								messages:        storedMsgs,
-								toolNames:       updatedToolNames,
-								cachedAt:        time.Now(),
+								agent:              agentName,
+								nativeID:           nativeID,
+								cwd:                cwd,
+								filePath:           filePath,
+								fileSize:           curSize,
+								modTimeUnixNano:    curModTime,
+								header128:          entryHead,
+								hasHeader:          entryHasHead,
+								messages:           storedMsgs,
+								toolNames:          updatedToolNames,
+								checklistItems:     checkItems,
+								checklistCleared:   checkCleared,
+								checklistHighWater: checkHigh,
+								cachedAt:           time.Now(),
 							}
 							s.transcriptCacheMu.Lock()
 							s.transcriptCache[key] = newEntry
 							s.transcriptCacheMu.Unlock()
 
-							return cloneTranscriptMessages(storedMsgs), true
+							return newEntry, true
 						}
 					}
+				} else if rerr == nil && n == 128 && entryHasHead && head != entryHead {
+					s.deleteTranscriptCacheEntryIfSame(key, entry)
 				}
 			}
 		}
@@ -200,7 +245,23 @@ func (s *Server) getCachedTranscript(agent, nativeID, cwd string) ([]TranscriptM
 	return nil, false
 }
 
-func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, fileSize, modTimeNano int64, msgs []TranscriptMessage) {
+func (s *Server) getCachedTranscript(agentName, nativeID, cwd string) ([]TranscriptMessage, bool) {
+	entry, ok := s.getCachedTranscriptEntry(agentName, nativeID, cwd)
+	if !ok {
+		return nil, false
+	}
+	return cloneTranscriptMessages(entry.messages), true
+}
+
+func (s *Server) getCachedTranscriptChecklist(agentName, nativeID, cwd string) ([]agent.ChecklistItem, bool, int, bool) {
+	entry, ok := s.getCachedTranscriptEntry(agentName, nativeID, cwd)
+	if !ok {
+		return nil, false, 0, false
+	}
+	return agent.CloneChecklist(entry.checklistItems), entry.checklistCleared, entry.checklistHighWater, true
+}
+
+func (s *Server) setCachedTranscript(agentName, nativeID, cwd, filePath string, fileSize, modTimeNano int64, msgs []TranscriptMessage) {
 	if s == nil || filePath == "" {
 		return
 	}
@@ -213,7 +274,7 @@ func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, file
 		if n == 128 {
 			hasHeader = true
 		}
-		if (agent == "claude-code" || strings.HasPrefix(agent, "claude")) && fileSize > 0 {
+		if (agentName == "claude-code" || strings.HasPrefix(agentName, "claude")) && fileSize > 0 {
 			if _, serr := f.Seek(0, io.SeekStart); serr == nil {
 				toolNames = claude.ExtractToolNames(io.LimitReader(f, fileSize))
 			}
@@ -221,7 +282,7 @@ func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, file
 		f.Close()
 	}
 
-	key := agent + ":" + nativeID + ":" + cwd
+	key := agentName + ":" + nativeID + ":" + cwd
 	s.transcriptCacheMu.Lock()
 	defer s.transcriptCacheMu.Unlock()
 
@@ -244,18 +305,66 @@ func (s *Server) setCachedTranscript(agent, nativeID, cwd, filePath string, file
 	}
 
 	storedMsgs := cloneTranscriptMessages(msgs)
+	checkItems, checkCleared, checkHigh := extractChecklistSeedFromMessages(storedMsgs)
 
 	s.transcriptCache[key] = &transcriptCacheEntry{
-		agent:           agent,
-		nativeID:        nativeID,
-		cwd:             cwd,
-		filePath:        filePath,
-		fileSize:        fileSize,
-		modTimeUnixNano: modTimeNano,
-		header128:       head,
-		hasHeader:       hasHeader,
-		messages:        storedMsgs,
-		toolNames:       toolNames,
-		cachedAt:        time.Now(),
+		agent:              agentName,
+		nativeID:           nativeID,
+		cwd:                cwd,
+		filePath:           filePath,
+		fileSize:           fileSize,
+		modTimeUnixNano:    modTimeNano,
+		header128:          head,
+		hasHeader:          hasHeader,
+		messages:           storedMsgs,
+		toolNames:          toolNames,
+		checklistItems:     checkItems,
+		checklistCleared:   checkCleared,
+		checklistHighWater: checkHigh,
+		cachedAt:           time.Now(),
 	}
+}
+
+func (s *Server) seedChecklistFromCache(sess *Session) ([]agent.ChecklistItem, bool, int, bool) {
+	if s == nil || sess == nil || sess.NativeID == "" {
+		return nil, false, 0, false
+	}
+	home := s.effectiveHomeDir()
+	if resolveSessionAccountConfigDir(sess, home, s.db) != "" {
+		return nil, false, 0, false
+	}
+	reg := s.PluginRegistry()
+	if reg == nil {
+		return nil, false, 0, false
+	}
+	tr, ok := reg.AsTranscript(sess.Agent)
+	if !ok {
+		return nil, false, 0, false
+	}
+	if items, cleared, highWater, hit := s.getCachedTranscriptChecklist(sess.Agent, sess.NativeID, sess.Cwd); hit {
+		return items, cleared, highWater, true
+	}
+
+	prePath, preSize, preModTime, preErr := s.resolveTranscriptStat(home, sess.Agent, sess.NativeID, sess.Cwd)
+	_, hasStatter := reg.AsTranscriptStatter(sess.Agent)
+	isClaude := sess.Agent == "claude-code" || strings.HasPrefix(sess.Agent, "claude")
+	if preErr != nil && (hasStatter || isClaude) {
+		return nil, false, 0, true
+	}
+
+	t, err := tr.ExtractTranscript(home, sess.Cwd, sess.NativeID)
+	if err != nil || t == nil {
+		return nil, false, 0, true
+	}
+	if preErr == nil && len(t.Messages) > 0 {
+		postPath, postSize, postModTime, postErr := s.resolveTranscriptStat(home, sess.Agent, sess.NativeID, sess.Cwd)
+		if postErr == nil && postPath == prePath && postSize == preSize && postModTime == preModTime {
+			s.setCachedTranscript(sess.Agent, sess.NativeID, sess.Cwd, postPath, postSize, postModTime, t.Messages)
+		}
+	}
+	if len(t.Messages) == 0 {
+		return nil, false, 0, true
+	}
+	items, cleared, highWater := extractChecklistSeedFromMessages(t.Messages)
+	return items, cleared, highWater, true
 }

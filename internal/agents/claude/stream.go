@@ -20,6 +20,24 @@ func (p *Plugin) ParseStreamEvent(line []byte) ([]agent.ChatStreamEvent, error) 
 	}
 
 	evtType, _ := raw["type"].(string)
+	if evtType == "stream_event" {
+		if isSidechainTranscriptEntry(raw) {
+			return nil, nil
+		}
+		inner, ok := raw["event"].(map[string]interface{})
+		if !ok {
+			return nil, nil
+		}
+		raw = inner
+		evtType, _ = raw["type"].(string)
+	}
+	switch evtType {
+	case "content_block_delta", "content_block_start", "content_block_stop",
+		"message_start", "message_stop", "message_delta", "assistant", "user", "tool_result":
+		if isSidechainTranscriptEntry(raw) {
+			return nil, nil
+		}
+	}
 	now := time.Now()
 	var events []agent.ChatStreamEvent
 

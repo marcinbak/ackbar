@@ -50,6 +50,7 @@ type HeadlessRunner struct {
 	onAllTurnsDrained      func()
 	db                     *DB
 	registry               *agent.Registry
+	checklistSeeder        func(sess *Session) ([]agent.ChecklistItem, bool, int, bool)
 	broadcast              func(s *Session)
 	onTurnComplete         func(sessionID, nativeID string)
 	onBgTaskCountChange    func(sessionID, nativeID string, count int)
@@ -1381,12 +1382,12 @@ func (h *HeadlessRunner) buildArgs(sess *Session, prompt, home string) (string, 
 	// If transcript or session-env exists, or if a previous turn ran in this session, resume conversation
 	var args []string
 	if hasTranscript || sess.FirstPrompt != "" || sess.LastPrompt != "" {
-		args = []string{"-p", prompt, "--output-format", "stream-json", "--verbose"}
+		args = []string{"-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 		args = append(args, permFlags...)
 		args = append(args, extraFlags...)
 		args = append(args, "--resume", sess.NativeID)
 	} else {
-		args = []string{"-p", prompt, "--output-format", "stream-json", "--verbose"}
+		args = []string{"-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 		args = append(args, permFlags...)
 		args = append(args, extraFlags...)
 		args = append(args, "--session-id", sess.NativeID)
@@ -1599,7 +1600,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 	inActiveTextBlock := false
 	activeTextBlockIdx := -1
 	hasEmittedAssistantText := false
-	hasEmittedDeltaInTurn := false
+	hasEmittedTextDeltaInMsg := false
+	hasEmittedThinkingDeltaInMsg := false
 	needsSeparation := false
 	var pendingTool *pendingInteractiveToolBlock
 	var checklistTracker agent.ChecklistTracker
@@ -1641,9 +1643,21 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		}
 
 		evtType, _ := raw["type"].(string)
+		if evtType == "stream_event" {
+			// Check outer envelope before unwrapping so sidechain wrappers never trigger onTurnContent.
+			if isSidechainStreamEvent(raw) {
+				continue
+			}
+			inner, ok := raw["event"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			raw = inner
+			evtType, _ = raw["type"].(string)
+		}
 		switch evtType {
 		case "content_block_delta", "content_block_start", "content_block_stop",
-			"message_start", "message_stop", "assistant", "user", "tool_result":
+			"message_start", "message_stop", "message_delta", "assistant", "user", "tool_result":
 			// Subagent/sidechain stream lines share stdout; ignore them so they never
 			// mutate main-session delta flags, text buffers, or pending interactive tools.
 			if isSidechainStreamEvent(raw) {
@@ -1713,6 +1727,10 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		case "message_start":
 			inActiveTextBlock = false
 			activeTextBlockIdx = -1
+			hasEmittedTextDeltaInMsg = false
+			hasEmittedThinkingDeltaInMsg = false
+			clear(emittedTextBlocks)
+			clear(emittedThinkingBlocks)
 			if hasEmittedAssistantText {
 				needsSeparation = true
 			}
@@ -1750,7 +1768,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					}
 					lastTextBuilder.WriteString(text)
 					hasEmittedAssistantText = true
-					hasEmittedDeltaInTurn = true
+					if text != "" {
+						hasEmittedTextDeltaInMsg = true
+					}
 					emitStreamEvt(ChatStreamEvent{
 						SessionID: sessionID,
 						Type:      "text_delta",
@@ -1760,8 +1780,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					thinking, _ := delta["thinking"].(string)
 					if thinking != "" {
 						errTracker.clear()
+						hasEmittedThinkingDeltaInMsg = true
 					}
-					hasEmittedDeltaInTurn = true
 					emitStreamEvt(ChatStreamEvent{
 						SessionID: sessionID,
 						Type:      "thought_delta",
@@ -1824,7 +1844,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 
 		case "tool_result":
 			needsSeparation = true
-			hasEmittedDeltaInTurn = false
+			hasEmittedTextDeltaInMsg = false
+			hasEmittedThinkingDeltaInMsg = false
 			clear(emittedTextBlocks)
 			clear(emittedThinkingBlocks)
 			outputStr := ""
@@ -1864,7 +1885,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			}
 
 		case "user":
-			hasEmittedDeltaInTurn = false
+			hasEmittedTextDeltaInMsg = false
+			hasEmittedThinkingDeltaInMsg = false
 			clear(emittedTextBlocks)
 			clear(emittedThinkingBlocks)
 			if msg, ok := raw["message"].(map[string]interface{}); ok {
@@ -1872,7 +1894,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					if extracted := extractLocalCommandOutput(contentStr); extracted != "" {
 						lastTextBuilder.WriteString(extracted)
 						hasEmittedAssistantText = true
-						hasEmittedDeltaInTurn = true
+						hasEmittedTextDeltaInMsg = true
 						emitStreamEvt(ChatStreamEvent{
 							SessionID: sessionID,
 							Type:      "text_delta",
@@ -1885,7 +1907,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 							if extracted := extractLocalCommandOutput(itemStr); extracted != "" {
 								lastTextBuilder.WriteString(extracted)
 								hasEmittedAssistantText = true
-								hasEmittedDeltaInTurn = true
+								hasEmittedTextDeltaInMsg = true
 								emitStreamEvt(ChatStreamEvent{
 									SessionID: sessionID,
 									Type:      "text_delta",
@@ -1897,7 +1919,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 								if extracted := extractLocalCommandOutput(txt); extracted != "" {
 									lastTextBuilder.WriteString(extracted)
 									hasEmittedAssistantText = true
-									hasEmittedDeltaInTurn = true
+									hasEmittedTextDeltaInMsg = true
 									emitStreamEvt(ChatStreamEvent{
 										SessionID: sessionID,
 										Type:      "text_delta",
@@ -1958,7 +1980,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 				}
 				var textBlocks []string
 				flushTextBlocks := func() {
-					if len(textBlocks) > 0 && !hasEmittedDeltaInTurn {
+					if len(textBlocks) > 0 && !hasEmittedTextDeltaInMsg {
 						joined := strings.Join(textBlocks, "\n\n")
 						if hasEmittedAssistantText || needsSeparation {
 							joined = ensureDoubleNewlineSeparation(lastTextBuilder.String(), joined)
@@ -1987,7 +2009,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 							switch itemMap["type"] {
 							case "thinking":
 								hasContentOrTool = true
-								if !hasEmittedDeltaInTurn {
+								if !hasEmittedThinkingDeltaInMsg {
 									if thinking, ok := itemMap["thinking"].(string); ok && thinking != "" && !emittedThinkingBlocks[thinking] {
 										emittedThinkingBlocks[thinking] = true
 										emitStreamEvt(ChatStreamEvent{
@@ -2119,7 +2141,8 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			inActiveTextBlock = false
 			activeTextBlockIdx = -1
 			hasEmittedAssistantText = false
-			hasEmittedDeltaInTurn = false
+			hasEmittedTextDeltaInMsg = false
+			hasEmittedThinkingDeltaInMsg = false
 			needsSeparation = false
 		}
 	}
