@@ -1735,7 +1735,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		}
 		switch evtType {
 		case "message_start", "content_block_start", "content_block_delta",
-			"assistant", "tool_result", "control_request", "error", "result":
+			"assistant", "tool_result", "error", "result":
 			if hooks.onTurnContent != nil {
 				hooks.onTurnContent()
 			}
@@ -1781,6 +1781,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		case "control_request":
 			if ctrl := parseStdioControlRequest(raw, lastTextBuilder.String()); ctrl != nil {
 				pendingTool = nil
+				if hooks.onTurnContent != nil {
+					hooks.onTurnContent()
+				}
 				if hooks.onControlRequest != nil {
 					hooks.onControlRequest(ctrl)
 				}
