@@ -32,15 +32,26 @@ func (h *HeadlessRunner) applyWorkerEvent(sess *Session, origSessionID string, m
 		if evt.Model != "" && sess != nil {
 			h.SetRuntimeModel(sess.ID, sess.Agent, evt.Model)
 		}
+		if evt.Effort != "" && sess != nil {
+			h.SetRuntimeEffort(sess.ID, evt.Effort)
+		}
 		if evt.NativeID != "" {
 			h.handleAntigravityInit(sess, evt.NativeID, meta.Prompt)
 		}
 		if evt.Model != "" && sess != nil {
 			h.SetRuntimeModel(sess.ID, sess.Agent, evt.Model)
 		}
+		if evt.Effort != "" && sess != nil {
+			h.SetRuntimeEffort(sess.ID, evt.Effort)
+		}
 	case "model_detected":
 		if evt.Model != "" && sess != nil {
 			h.SetRuntimeModel(sess.ID, sess.Agent, evt.Model)
+		}
+		return
+	case "effort_detected":
+		if evt.Effort != "" && sess != nil {
+			h.SetRuntimeEffort(sess.ID, evt.Effort)
 		}
 		return
 	case "interactive_block":

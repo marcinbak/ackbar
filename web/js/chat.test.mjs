@@ -605,6 +605,7 @@ const {
   pauseInStreamActivity,
   resumeInStreamActivity,
   formatModelLabel,
+  formatEffortLabel,
   getAgentModelOptions,
   GROK_DEFAULT_MODELS,
   updateStatusPills,
@@ -2326,6 +2327,99 @@ test('renderConfigPopoverContent renders Default (<Model>) and handles model res
   const selectModel2 = popover.querySelector('.config-select-model');
   const defaultOption2 = selectModel2.children[0];
   assert.equal(defaultOption2.textContent, 'Default (Claude Fable 5.1)');
+});
+
+test('updateStatusPills displays resolved_effort when effort is empty and caches default', () => {
+  const pillEffort = document.createElement('span');
+  const tabObj = {
+    session: {
+      effort: '',
+      resolved_effort: 'xhigh',
+      agent: 'claude-code'
+    },
+    chatPillEffort: pillEffort
+  };
+
+  updateStatusPills(tabObj);
+  assert.equal(tabObj.chatPillEffort.textContent, 'Effort: X-High');
+  assert.equal(tabObj.lastDefaultEffort, 'xhigh');
+  assert.equal(formatEffortLabel('xhigh'), 'X-High');
+  assert.equal(formatEffortLabel('medium'), 'Medium');
+  assert.equal(formatEffortLabel(''), 'Default');
+
+  tabObj.session.effort = 'low';
+  updateStatusPills(tabObj);
+  assert.equal(tabObj.chatPillEffort.textContent, 'Effort: Low');
+  assert.equal(tabObj.lastDefaultEffort, 'xhigh');
+});
+
+test('renderConfigPopoverContent renders Default (<Effort>) using resolved_effort and cached default', () => {
+  const popover = document.createElement('div');
+  const tabObj = {
+    session: {
+      id: 'sess-eff-1',
+      agent: 'claude-code',
+      effort: '',
+      resolved_effort: 'high'
+    },
+    chatConfigPopover: popover
+  };
+
+  renderConfigPopoverContent(tabObj);
+  const selectEffort = popover.querySelector('.config-select-effort');
+  assert.ok(selectEffort);
+  assert.equal(selectEffort.children[0].value, '');
+  assert.equal(selectEffort.children[0].textContent, 'Default (High)');
+
+  tabObj.session.effort = 'low';
+  tabObj.lastDefaultEffort = 'high';
+  renderConfigPopoverContent(tabObj);
+  const selectEffort2 = popover.querySelector('.config-select-effort');
+  assert.equal(selectEffort2.children[0].textContent, 'Default (High)');
+});
+
+test('interceptChatInput /effort displays resolved_effort and syncs PATCH response', async () => {
+  const { interceptChatInput } = await import('./chat-commands.js');
+  const container = document.createElement('div');
+  const inputEl = document.createElement('textarea');
+  const pillEffort = document.createElement('span');
+  const tabObj = {
+    id: 'claude-code:local:effort-cmd-1',
+    session: {
+      id: 'claude-code:local:effort-cmd-1',
+      agent: 'claude-code',
+      effort: '',
+      resolved_effort: 'xhigh'
+    },
+    chatMessagesEl: container,
+    chatInputEl: inputEl,
+    chatPillEffort: pillEffort,
+    ephemeralCards: []
+  };
+
+  const handled1 = await interceptChatInput(tabObj, '/effort');
+  assert.equal(handled1, true);
+  assert.ok(container.textContent.includes('Default (X-High)'));
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      id: 'claude-code:local:effort-cmd-1',
+      agent: 'claude-code',
+      effort: '',
+      resolved_effort: 'medium'
+    })
+  });
+  try {
+    const handled2 = await interceptChatInput(tabObj, '/effort default');
+    assert.equal(handled2, true);
+    assert.equal(tabObj.session.resolved_effort, 'medium');
+    assert.equal(pillEffort.textContent, 'Effort: Medium');
+    assert.ok(container.textContent.includes('Reasoning effort set to: Default (Medium)'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('interceptChatInput handles /model status and reset to default', async () => {

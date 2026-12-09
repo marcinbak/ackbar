@@ -1,5 +1,5 @@
 import { escapeHtml } from './utils.js';
-import { formatModelLabel, replacePromptInputRange, scrollChatToBottom } from './chat.js';
+import { formatEffortLabel, formatModelLabel, replacePromptInputRange, scrollChatToBottom } from './chat.js';
 
 export function appendEphemeralCard(tabObj, cardEl) {
   if (!tabObj || !tabObj.chatMessagesEl || !cardEl) return;
@@ -229,11 +229,15 @@ export function renderInspectCard(tabObj, kind, data) {
     const cacheRead = Number(data.cache_read_tokens) || 0;
     const cacheWrite = Number(data.cache_write_tokens) || 0;
     const modelLabel = data.model || (data.resolved_model ? `Default (${formatModelLabel(data.resolved_model, data.agent)})` : 'Default');
+    const effortLabel = data.effort
+      ? formatEffortLabel(data.effort)
+      : (data.resolved_effort ? `Default (${formatEffortLabel(data.resolved_effort)})` : '');
 
     card.innerHTML = `
       <div class="inspect-header"><span>📊</span> <strong>Context & Cost Breakdown (${escapeHtml(data.agent || '')})</strong></div>
       <div class="inspect-grid">
         <div><strong>Model:</strong> ${escapeHtml(modelLabel)}</div>
+        ${effortLabel ? `<div><strong>Effort:</strong> ${escapeHtml(effortLabel)}</div>` : ''}
         <div><strong>Turns:</strong> ${turnCount}</div>
         <div><strong>Context Window:</strong> ${contextUsed} / ${contextLimit} tokens (${contextPct}%)</div>
         <div><strong>Input Tokens:</strong> ${inputTokens}</div>

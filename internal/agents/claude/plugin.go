@@ -31,6 +31,7 @@ var (
 	_ agent.ModelCatalog             = (*Plugin)(nil)
 	_ agent.ModelResolver            = (*Plugin)(nil)
 	_ agent.WorkspaceModelResolver   = (*Plugin)(nil)
+	_ agent.EffortResolver           = (*Plugin)(nil)
 	_ agent.RateLimiter              = (*Plugin)(nil)
 	_ agent.ChecklistExtractor       = (*Plugin)(nil)
 )

@@ -181,6 +181,7 @@ type Session struct {
 	Model             string    `json:"model,omitempty"`
 	ResolvedModel     string    `json:"resolved_model,omitempty"`
 	Effort            string    `json:"effort,omitempty"`
+	ResolvedEffort    string    `json:"resolved_effort,omitempty"`
 	PermissionMode    string    `json:"permission_mode,omitempty"`
 	YoloMode          bool      `json:"yolo_mode,omitempty"`
 	ExtraDirs         []string  `json:"extra_dirs,omitempty"`

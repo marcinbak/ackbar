@@ -57,6 +57,7 @@ type HeadlessRunner struct {
 	warmWorkers            map[string]*warmWorkerHandle
 	sessionTurnMu          map[string]*sync.Mutex
 	runtimeModels          map[string]string
+	runtimeEfforts         map[string]string
 	blockedControlTurns    map[string]bool
 	monitoredTurns         map[string]bool
 	bgTaskCounts           map[string]int
@@ -86,6 +87,7 @@ func NewHeadlessRunner(db *DB, broadcast func(s *Session)) *HeadlessRunner {
 		warmWorkers:            make(map[string]*warmWorkerHandle),
 		sessionTurnMu:          make(map[string]*sync.Mutex),
 		runtimeModels:          make(map[string]string),
+		runtimeEfforts:         make(map[string]string),
 		blockedControlTurns:    make(map[string]bool),
 		monitoredTurns:         make(map[string]bool),
 		bgTaskCounts:           make(map[string]int),
@@ -715,6 +717,10 @@ func (h *HeadlessRunner) MigrateSession(oldID, newID string) {
 		delete(h.runtimeModels, oldID)
 		h.runtimeModels[newID] = m
 	}
+	if e, exists := h.runtimeEfforts[oldID]; exists {
+		delete(h.runtimeEfforts, oldID)
+		h.runtimeEfforts[newID] = e
+	}
 	var oldNative, newNative string
 	if parts := strings.Split(oldID, ":"); len(parts) == 3 {
 		oldNative = parts[2]
@@ -800,6 +806,61 @@ func (h *HeadlessRunner) ClearRuntimeModel(sessionID string) {
 		for k := range h.runtimeModels {
 			if strings.HasSuffix(k, ":"+nativeID) || k == nativeID {
 				delete(h.runtimeModels, k)
+			}
+		}
+	}
+}
+
+func (h *HeadlessRunner) SetRuntimeEffort(sessionID, effort string) {
+	if h == nil || sessionID == "" {
+		return
+	}
+	norm := agent.NormalizeEffort(effort)
+	if norm == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.runtimeEfforts == nil {
+		h.runtimeEfforts = make(map[string]string)
+	}
+	h.runtimeEfforts[sessionID] = norm
+}
+
+func (h *HeadlessRunner) GetRuntimeEffort(sessionID string) string {
+	if h == nil || sessionID == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.runtimeEfforts[sessionID]; ok {
+		return e
+	}
+	parts := strings.Split(sessionID, ":")
+	if len(parts) == 3 && parts[2] != "" {
+		nativeID := parts[2]
+		for k, v := range h.runtimeEfforts {
+			if strings.HasSuffix(k, ":"+nativeID) || k == nativeID {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func (h *HeadlessRunner) ClearRuntimeEffort(sessionID string) {
+	if h == nil || sessionID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.runtimeEfforts, sessionID)
+	parts := strings.Split(sessionID, ":")
+	if len(parts) == 3 && parts[2] != "" {
+		nativeID := parts[2]
+		for k := range h.runtimeEfforts {
+			if strings.HasSuffix(k, ":"+nativeID) || k == nativeID {
+				delete(h.runtimeEfforts, k)
 			}
 		}
 	}
@@ -1508,6 +1569,7 @@ type streamParseHooks struct {
 	onInteractiveBlock        func(toolName string, toolInput any, blocked *Blocked)
 	onTurnResult              func(lastTurnText, resultText string, streamHadError bool)
 	onModelDetected           func(model string)
+	onEffortDetected          func(effort string)
 }
 
 type pendingInteractiveToolBlock struct {
@@ -1560,6 +1622,13 @@ func (h *HeadlessRunner) processStreamCore(sessionID string, r io.Reader, prompt
 				}
 			}
 			h.SetRuntimeModel(targetID, agentName, m)
+		},
+		onEffortDetected: func(e string) {
+			targetID := sessionID
+			if sess != nil && sess.ID != "" {
+				targetID = sess.ID
+			}
+			h.SetRuntimeEffort(targetID, e)
 		},
 		onSystemInit: func() {
 			if sess != nil && prompt != "" {
@@ -1677,6 +1746,13 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			if subtype, _ := raw["subtype"].(string); subtype == "init" {
 				if m, ok := raw["model"].(string); ok && m != "" && hooks.onModelDetected != nil {
 					hooks.onModelDetected(m)
+				}
+				if hooks.onEffortDetected != nil {
+					if e, ok := raw["effort"].(string); ok && e != "" {
+						hooks.onEffortDetected(e)
+					} else if e, ok := raw["effortLevel"].(string); ok && e != "" {
+						hooks.onEffortDetected(e)
+					}
 				}
 				if hooks.onSystemInit != nil {
 					hooks.onSystemInit()
@@ -1951,6 +2027,13 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 		case "assistant":
 			if errMsg := extractClaudeStreamError(raw); errMsg != "" {
 				errTracker.add(errMsg)
+			}
+			if hooks.onEffortDetected != nil {
+				if e, ok := raw["effort"].(string); ok && e != "" {
+					hooks.onEffortDetected(e)
+				} else if e, ok := raw["perTurnEffort"].(string); ok && e != "" {
+					hooks.onEffortDetected(e)
+				}
 			}
 			if msg, ok := raw["message"].(map[string]interface{}); ok {
 				if m, ok := msg["model"].(string); ok && m != "" && hooks.onModelDetected != nil {

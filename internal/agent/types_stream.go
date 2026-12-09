@@ -89,6 +89,7 @@ type ChatStreamEvent struct {
 	TurnID           string             `json:"turn_id,omitempty"`
 	NativeID         string             `json:"native_id,omitempty"`
 	Model            string             `json:"model,omitempty"`
+	Effort           string             `json:"effort,omitempty"`
 	Type             string             `json:"type"`
 	Text             string             `json:"text,omitempty"`
 	Thinking         string             `json:"thinking,omitempty"`

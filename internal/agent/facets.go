@@ -176,6 +176,11 @@ type WorkspaceModelResolver interface {
 	ResolveWorkspaceModel(homeDir, cwd string, acct *AgentAccount) string
 }
 
+type EffortResolver interface {
+	ResolveArtifactEffort(homeDir, accConfigDir, cwd, nativeID string) (string, time.Time)
+	ResolveWorkspaceEffort(homeDir, cwd string, acct *AgentAccount, resolvedModel string) string
+}
+
 type ChecklistTracker interface {
 	Seed(items []ChecklistItem, cleared bool, highWater int)
 	Apply(toolName string, toolInput any) (items []ChecklistItem, cleared bool, matched bool)
