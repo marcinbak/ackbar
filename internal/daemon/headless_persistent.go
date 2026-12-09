@@ -510,6 +510,7 @@ func (h *HeadlessRunner) ShutdownSessionWorker(sessionID, nativeID string, timeo
 		return
 	}
 	h.ClearRuntimeModel(sessionID)
+	h.ClearRuntimeEffort(sessionID)
 	h.stopWarmWatchersForSession(sessionID, nativeID)
 	h.mu.Lock()
 	for k := range h.warmWorkers {
@@ -656,8 +657,10 @@ func (h *HeadlessRunner) NotifyConfigChanged(sess *Session) {
 		defer sessionMu.Unlock()
 	}
 	h.ClearRuntimeModel(sess.ID)
+	h.ClearRuntimeEffort(sess.ID)
 	if sess.OldID != "" {
 		h.ClearRuntimeModel(sess.OldID)
+		h.ClearRuntimeEffort(sess.OldID)
 	}
 
 	home, _ := os.UserHomeDir()

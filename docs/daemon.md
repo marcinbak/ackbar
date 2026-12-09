@@ -31,6 +31,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 * **`headless_commands.go`:** Inline shell execution (`POST /v1/sessions/{id}/shell`), directory validation (`/add-dir`), in-place conversation rotation, `/clear`, `/reset`, and `/compact`.
 * **`headless_commands_inspect.go`, `headless_commands_usage.go`:** Allowlisted CLI inspection (`/v1/sessions/{id}/inspect`), git diff inspection (`/v1/sessions/{id}/diff`), and transcript token/cost metrics (`computeTranscriptContextAndCost`).
 * **`headless_model.go`:** Normalizes model IDs via `AsModelCatalog.NormalizeModelID` first, resolves default and workspace models (`AsWorkspaceModelResolver`, `populateResolvedModel`), and caches config file timestamps.
+* **[`headless_effort.go`](../internal/daemon/headless_effort.go):** Populates `resolved_effort` (`populateResolvedEffort`) across explicit `effort`, `runtimeEfforts`, transcript tail (post-reset `MetadataUpdatedAt` guard), and `AsEffortResolver` settings.
 * **`headless_rewind.go`:** Human turn rewind listing and execution (`/v1/sessions/{id}/rewind`) via `AsSessionRewinder`, transcript cloning, and history seeding.
 * **`headless_handover.go`:** Deterministic 4-point handover briefing synthesis and headless context compaction.
 * **`headless_auth_detect.go`, `headless_auth_broker.go`, `headless_auth_flow.go`:** Detects `BlockAuth`, resolves allowlisted `CLIInspector` (`auth_login`, `mcp_login`) commands, relays callbacks, and auto-resumes sessions.
@@ -65,7 +66,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/v1/version` | Returns current daemon version, canonical host name, and display name. |
-| `GET` | `/v1/sessions` | Returns sessions with unread state and `resolved_model` (`?federated=true`, `?include_archived=false`, `?include_done=false`; filters default `true` and forward to peers). |
+| `GET` | `/v1/sessions` | Returns sessions with unread state, `resolved_model`, and `resolved_effort` (`?federated=true`, `?include_archived=false`, `?include_done=false`; filters default `true` and forward to peers). |
 | `GET` | `/v1/events` | SSE stream sending initial snapshot (`?include_archived`, `?include_done`, default `true`) and live mutations with `: keepalive\n\n` heartbeats (20s default). |
 | `POST` | `/v1/sessions/prompt` | Submits prompt to headless or tmux session (supports `delay_seconds`, `deliver_at`, and idempotent `client_turn_id` deduplication). |
 | `GET` | `/v1/sessions/chat/stream` | SSE stream for real-time turn text, thoughts, subagents, and keepalive heartbeats (supports `?after_seq=<n>`, `?turn_id=<id>`, and `Last-Event-ID`). |
@@ -80,7 +81,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/{id}/shell` | Executes shell command in session CWD via `/bin/sh -c` (30s timeout, 128KB cap, `-pgid` kill). |
 | `POST` | `/v1/sessions/{id}/clear` | Rotates conversation context in-place to `Conv N+1` while preserving session configuration. |
 | `POST` | `/v1/sessions/{id}/compact` | Triggers context compaction (native stream-json turn for Claude, daemon rotation for Antigravity). |
-| `GET` | `/v1/sessions/{id}/inspect` | Runs allowlisted CLI inspection (`kind=plugins|agents|doctor|context|cost`), computes token metrics, and populates `resolved_model`. |
+| `GET` | `/v1/sessions/{id}/inspect` | Runs allowlisted CLI inspection (`kind=plugins|agents|doctor|context|cost`), computes token metrics, and populates `resolved_model` and `resolved_effort`. |
 | `GET` | `/v1/sessions/{id}/diff` | Returns working directory Git status, diffstat, and unified diff (`GIT_OPTIONAL_LOCKS=0`). |
 | `GET` | `/v1/sessions/{id}/rewind` | Lists human turn checkpoints available for conversation rollback. |
 | `POST` | `/v1/sessions/{id}/rewind` | Rolls back session via transcript clone, history seed, or native ACP (`acp_native`; `cancel: true` cancels rewind). |
@@ -290,6 +291,7 @@ The SQLite database (`~/.config/ackbar/ackbard.db`) uses CGO-free pure Go SQLite
 * `extra_dirs`: Persists JSON array of additional allowed directory paths (`--add-dir`) for agent workspace access. On Grok, `extra_dirs` is immutable after creation because `grok -r` rejects `--add-dir`.
 * `yolo_mode`: Persists boolean opt-in (`0` default) to pass `--always-approve` on ACP/Grok launches.
 * `model`: Stores explicit model override. Empty string tracks agent default; `resolved_model` dynamically exposes active model without database migration.
+* `effort`: Stores explicit effort override. Empty string tracks agent default; `resolved_effort` dynamically exposes active effort without migration.
 * `task_deliverables` LWW columns: Adds `updated_at`, `provider`, `content_md`, `deleted_at` (tombstone for LWW sync), `metadata_json` (structured `RetroMetrics`), and `dedup_key` with indexes for peer replication.
 * `subprojects.subpath`: Relative monorepo directory synced via LWW; [`BackfillHierarchyGitURLs`](../internal/daemon/db_workspaces.go) populates missing `git_url` values from local remotes at startup.
 

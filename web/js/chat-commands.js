@@ -9,6 +9,7 @@ import {
   loadChatTranscript,
   updateStatusPills,
   formatModelLabel,
+  formatEffortLabel,
   getAgentModelOptions,
   renderConfigPopoverContent,
   fetchSessionAgentModels,
@@ -303,7 +304,8 @@ export async function interceptChatInput(tabObj, rawText) {
                 ...updated,
                 model: updated.model || '',
                 effort: updated.effort || '',
-                resolved_model: updated.resolved_model || ''
+                resolved_model: updated.resolved_model || '',
+                resolved_effort: updated.resolved_effort || ''
               };
               updateStatusPills(tabObj);
               if (tabObj.chatConfigPopover && tabObj.chatConfigPopover.style.display !== 'none') {
@@ -344,7 +346,8 @@ export async function interceptChatInput(tabObj, rawText) {
             ...updated,
             model: updated.model || '',
             effort: updated.effort || '',
-            resolved_model: updated.resolved_model || ''
+            resolved_model: updated.resolved_model || '',
+            resolved_effort: updated.resolved_effort || ''
           };
           updateStatusPills(tabObj);
           const reportModel = updated.model
@@ -364,7 +367,12 @@ export async function interceptChatInput(tabObj, rawText) {
           return true;
         }
         if (!args) {
-          renderConfigNoticeCard(tabObj, 'Current Reasoning Effort', tabObj.session.effort || 'Default');
+          const curEffortLabel = tabObj.session.effort
+            ? formatEffortLabel(tabObj.session.effort)
+            : (tabObj.session.resolved_effort
+                ? `Default (${formatEffortLabel(tabObj.session.resolved_effort)})`
+                : 'Default');
+          renderConfigNoticeCard(tabObj, 'Current Reasoning Effort', curEffortLabel);
           return true;
         }
         try {
@@ -373,8 +381,21 @@ export async function interceptChatInput(tabObj, rawText) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ effort: args })
           });
-          tabObj.session.effort = updated.effort;
-          renderConfigNoticeCard(tabObj, 'Effort Updated', `Reasoning effort set to: ${updated.effort || 'Default'}`);
+          tabObj.session = {
+            ...tabObj.session,
+            ...updated,
+            model: updated.model || '',
+            effort: updated.effort || '',
+            resolved_model: updated.resolved_model || '',
+            resolved_effort: updated.resolved_effort || ''
+          };
+          updateStatusPills(tabObj);
+          const reportEffort = updated.effort
+            ? formatEffortLabel(updated.effort)
+            : (updated.resolved_effort
+                ? `Default (${formatEffortLabel(updated.resolved_effort)})`
+                : 'Default');
+          renderConfigNoticeCard(tabObj, 'Effort Updated', `Reasoning effort set to: ${reportEffort}`);
         } catch (err) {
           renderConfigNoticeCard(tabObj, 'Effort Update Failed', err.message);
         }

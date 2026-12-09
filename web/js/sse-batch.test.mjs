@@ -201,3 +201,19 @@ test('createSessionUpdateBatcher clearUpTo drops pre-boundary entries and preser
     ]
   );
 });
+
+test('mergeSessionUpdate propagates and clears resolved_effort via omitempty defaults', () => {
+  const initial = mergeSessionUpdate(null, {
+    id: 's-eff',
+    agent: 'claude-code',
+    resolved_effort: 'xhigh'
+  });
+  assert.equal(initial.resolved_effort, 'xhigh');
+
+  const cleared = mergeSessionUpdate(initial, {
+    id: 's-eff',
+    agent: 'claude-code'
+  });
+  assert.equal(cleared.resolved_effort, '');
+  assert.equal(hasMeaningfulSessionChange(initial, cleared), true);
+});

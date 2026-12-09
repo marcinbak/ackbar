@@ -274,6 +274,8 @@ func (s *Server) rotateHeadlessConversation(ctx context.Context, sess *Session, 
 	if s.headless != nil {
 		s.headless.ClearRuntimeModel(sess.ID)
 		s.headless.ClearRuntimeModel(newSess.ID)
+		s.headless.ClearRuntimeEffort(sess.ID)
+		s.headless.ClearRuntimeEffort(newSess.ID)
 	}
 
 	s.populateResolvedModel(newSess)

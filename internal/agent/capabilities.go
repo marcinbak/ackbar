@@ -58,6 +58,17 @@ var validEfforts = map[string]bool{
 	"high": true, "xhigh": true, "max": true,
 }
 
+func NormalizeEffort(raw string) string {
+	eff := strings.ToLower(strings.TrimSpace(raw))
+	if eff == "" || eff == "default" {
+		return ""
+	}
+	if validEfforts[eff] {
+		return eff
+	}
+	return ""
+}
+
 func (c Capabilities) ValidateConfig(in ConfigValidationInput) error {
 	engine := strings.ToLower(strings.TrimSpace(in.EngineType))
 	switch engine {

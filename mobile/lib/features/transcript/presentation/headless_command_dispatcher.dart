@@ -242,7 +242,11 @@ class HeadlessCommandDispatcher {
             );
           }
           if (argText.isEmpty) {
-            final cur = session.effort.isNotEmpty ? session.effort : 'default';
+            final cur = session.effort.isNotEmpty
+                ? session.effort
+                : (session.resolvedEffort.isNotEmpty
+                    ? 'default (${session.resolvedEffort})'
+                    : 'default');
             return CommandDispatchResult.handled(
               card: _statusCard('Configuration', 'Current effort tier: $cur'),
             );
@@ -254,8 +258,14 @@ class HeadlessCommandDispatcher {
             authToken: host.authToken,
           );
           onSessionUpdated?.call(updated);
+          final nextEffort = updated.effort.isNotEmpty
+              ? updated.effort
+              : (updated.resolvedEffort.isNotEmpty
+                  ? 'default (${updated.resolvedEffort})'
+                  : 'default');
           return CommandDispatchResult.handled(
-            card: _statusCard('Configuration', 'Effort tier set to $argText'),
+            card:
+                _statusCard('Configuration', 'Effort tier set to $nextEffort'),
           );
 
         case 'add-dir':
