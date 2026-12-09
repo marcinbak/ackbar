@@ -2121,10 +2121,11 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		if req.RepoNodePath == "" && req.NodePath != "" {
 			req.RepoNodePath = req.NodePath
 		}
-		if req.WorkspaceID != "" && req.AccountID == "" {
-			if _, resolvedAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID); resolvedAccountID != "" {
-				req.AccountID = resolvedAccountID
-			}
+	}
+
+	if !req.IsSupervisor && req.WorkspaceID != "" && req.AccountID == "" {
+		if _, resolvedAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID); resolvedAccountID != "" {
+			req.AccountID = resolvedAccountID
 		}
 	}
 

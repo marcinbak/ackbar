@@ -1317,6 +1317,24 @@ func TestHandleSpawn_ExplicitCwdHierarchyResolution(t *testing.T) {
 	if sess.NodePath != "Modemobile/legacy-tree-proj" {
 		t.Fatalf("legacy node_path was clobbered: got %q, want Modemobile/legacy-tree-proj", sess.NodePath)
 	}
+
+	// 6. Managed spawn with project_id + non-matching node_path + empty cwd/account_id resolves workspace default account.
+	rec, sess = spawn(map[string]any{
+		"project_id": proj.ID,
+		"node_path":  "UnmatchedWorkspace/legacy-proj",
+	})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("managed spawn with project_id + non-matching node_path failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if sess.Cwd != filepath.Join(wsRoot, "Modemobile", "NGL") {
+		t.Fatalf("sess.Cwd = %q, want %q", sess.Cwd, filepath.Join(wsRoot, "Modemobile", "NGL"))
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != proj.ID || sess.NodePath != "Modemobile/NGL" {
+		t.Fatalf("unexpected hierarchy metadata: %+v", sess)
+	}
+	if sess.AccountID != "claude-code:work" {
+		t.Fatalf("sess.AccountID = %q, want claude-code:work", sess.AccountID)
+	}
 }
 
 func TestResolveSessionNodePath_DeepestAndRightmostPreference(t *testing.T) {
