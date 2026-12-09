@@ -3407,11 +3407,16 @@ body.page-hidden *::after {
   transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.15s;
 }
 
-.btn-chat-load-more:hover {
+.btn-chat-load-more:hover:not(:disabled) {
   background: rgba(59, 130, 246, 0.2);
   border-color: rgba(59, 130, 246, 0.5);
   color: #93c5fd;
   transform: translateY(-1px);
+}
+
+.btn-chat-load-more:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .btn-chat-load-more .load-more-icon {
@@ -3419,7 +3424,7 @@ body.page-hidden *::after {
   font-weight: bold;
 }
 
-.chat-messages-container:empty::before {
+.chat-messages-container:not(.is-loading):empty::before {
   content: "No messages yet. Send a prompt below to start interacting!";
   color: var(--text-dim);
   font-style: italic;
@@ -3427,6 +3432,32 @@ body.page-hidden *::after {
   margin-top: 40px;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.chat-history-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 40px;
+  color: var(--text-dim);
+  font-size: 13px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chat-history-loading-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(6, 182, 212, 0.2);
+  border-top-color: var(--accent-cyan);
+  border-radius: 50%;
+  animation: spinFast 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.chat-history-loading-label {
+  letter-spacing: 0.01em;
 }
 
 .chat-msg {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1233,15 +1234,43 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 		transcript.Title = sess.Name
 	}
 
-	opts := ParseTranscriptPaginationOptions(r.URL.Query())
+	query := r.URL.Query()
+	includeSubagents := strings.ToLower(strings.TrimSpace(query.Get("include_subagents"))) != "false"
+	isNDJSONFormat := format == "ndjson" || format == "x-ndjson"
+
+	tailVal, hasTail := 0, false
+	if tailStr := strings.TrimSpace(query.Get("tail")); tailStr != "" {
+		if v, err := strconv.Atoi(tailStr); err == nil && v > 0 {
+			tailVal = v
+			hasTail = true
+		}
+	}
+	beforeVal, hasBefore := 0, false
+	if beforeStr := strings.TrimSpace(query.Get("before")); beforeStr != "" {
+		if v, err := strconv.Atoi(beforeStr); err == nil && v >= 0 {
+			beforeVal = v
+			hasBefore = true
+		}
+	}
+	ndjsonLimit := 0
+	if limitStr := strings.TrimSpace(query.Get("limit")); limitStr != "" {
+		if v, err := strconv.Atoi(limitStr); err == nil && v > 0 {
+			ndjsonLimit = v
+		}
+	}
+	hasLegacyPaginationParams := strings.TrimSpace(query.Get("max_chars")) != "" ||
+		strings.TrimSpace(query.Get("char_offset")) != "" ||
+		strings.TrimSpace(query.Get("role")) != ""
+	useNDJSONWindow := isNDJSONFormat && (hasTail || hasBefore) && !hasLegacyPaginationParams
+
+	opts := ParseTranscriptPaginationOptions(query)
 	var pagination *TranscriptPagination
-	if opts.HasPagination {
+	if opts.HasPagination && !useNDJSONWindow {
 		transcript.Messages, pagination = PaginateTranscriptMessages(transcript.Messages, opts)
 	}
 
 	switch format {
 	case "ndjson", "x-ndjson":
-		runningSubs := s.getRunningSubagents(effectiveSessionID, nativeID, agent, cwd)
 		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1251,16 +1280,45 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 		msgs := CoalesceTranscriptMessagesForWire(transcript.Messages)
 		totalMsgs := len(msgs)
 
+		windowStart := 0
+		windowEnd := totalMsgs
+		if useNDJSONWindow && hasBefore {
+			windowEnd = beforeVal
+			if windowEnd > totalMsgs {
+				windowEnd = totalMsgs
+			}
+			limit := ndjsonLimit
+			if limit <= 0 {
+				limit = 25
+			}
+			windowStart = windowEnd - limit
+			if windowStart < 0 {
+				windowStart = 0
+			}
+		} else if useNDJSONWindow && hasTail {
+			windowEnd = totalMsgs
+			windowStart = totalMsgs - tailVal
+			if windowStart < 0 {
+				windowStart = 0
+			}
+		}
+
 		meta := map[string]interface{}{
-			"type":              "meta",
-			"session_id":        effectiveSessionID,
-			"native_id":         nativeID,
-			"agent":             agent,
-			"title":             transcript.Title,
-			"cwd":               transcript.Cwd,
-			"total":             totalMsgs,
-			"running_subagents": runningSubs,
-			"subagents":         runningSubs,
+			"type":         "meta",
+			"session_id":   effectiveSessionID,
+			"native_id":    nativeID,
+			"agent":        agent,
+			"title":        transcript.Title,
+			"cwd":          transcript.Cwd,
+			"total":        totalMsgs,
+			"window_start": windowStart,
+			"window_end":   windowEnd,
+			"has_more":     windowStart > 0,
+		}
+		if includeSubagents {
+			runningSubs := s.getRunningSubagents(effectiveSessionID, nativeID, agent, cwd)
+			meta["running_subagents"] = runningSubs
+			meta["subagents"] = runningSubs
 		}
 		if sess != nil && sess.OldID != "" {
 			meta["old_id"] = sess.OldID
@@ -1286,8 +1344,7 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 			flusher.Flush()
 		}
 
-		for sentIdx := 0; sentIdx < totalMsgs; sentIdx++ {
-			msgIdx := totalMsgs - 1 - sentIdx
+		for sentIdx, msgIdx := 0, windowEnd-1; msgIdx >= windowStart; sentIdx, msgIdx = sentIdx+1, msgIdx-1 {
 			item := map[string]interface{}{
 				"type":    "msg",
 				"index":   msgIdx,
@@ -1296,7 +1353,7 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 			itemBytes, _ := json.Marshal(item)
 			_, _ = w.Write(append(itemBytes, '\n'))
 
-			if canFlush && (sentIdx == 0 || sentIdx == 5 || sentIdx == 24 || sentIdx == totalMsgs-1) {
+			if canFlush && (sentIdx == 0 || sentIdx == 5 || sentIdx == 24 || msgIdx == windowStart) {
 				flusher.Flush()
 			}
 		}
@@ -1308,24 +1365,26 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		_, _ = w.Write([]byte(FormatTranscriptMarkdown(transcript)))
 	default:
-		runningSubs := s.getRunningSubagents(effectiveSessionID, nativeID, agent, cwd)
-		includeFormats := strings.ToLower(r.URL.Query().Get("include_formats")) != "false"
+		includeFormats := strings.ToLower(query.Get("include_formats")) != "false"
 		var ansiStr, mdStr string
 		if includeFormats {
 			ansiStr = FormatTranscriptANSI(transcript)
 			mdStr = FormatTranscriptMarkdown(transcript)
 		}
 		payload := map[string]interface{}{
-			"session_id":        effectiveSessionID,
-			"native_id":         nativeID,
-			"agent":             agent,
-			"title":             transcript.Title,
-			"cwd":               transcript.Cwd,
-			"messages":          transcript.Messages,
-			"running_subagents": runningSubs,
-			"subagents":         runningSubs,
-			"ansi":              ansiStr,
-			"markdown":          mdStr,
+			"session_id": effectiveSessionID,
+			"native_id":  nativeID,
+			"agent":      agent,
+			"title":      transcript.Title,
+			"cwd":        transcript.Cwd,
+			"messages":   transcript.Messages,
+			"ansi":       ansiStr,
+			"markdown":   mdStr,
+		}
+		if includeSubagents {
+			runningSubs := s.getRunningSubagents(effectiveSessionID, nativeID, agent, cwd)
+			payload["running_subagents"] = runningSubs
+			payload["subagents"] = runningSubs
 		}
 		if sess != nil && sess.OldID != "" {
 			payload["old_id"] = sess.OldID

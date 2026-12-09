@@ -88,7 +88,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/sessions/{id}/suggestions` | Returns `/` command/skill suggestions (`kind=commands`), `@` relative file path suggestions (`kind=files&q=...`), or agent-aware model options (`kind=models&q=...`). |
 | `POST` | `/v1/sessions/handover`| Initiates automated session handover, briefing extraction, and context rotation. |
 | `POST` | `/v1/sessions/mark-read` | Marks a session as read (`is_unread = false`), clearing visual unread cues. |
-| `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (supports pagination `max_chars`, `offset`, `char_offset`, `role`, `format=ndjson`, gzip, and tmux fallback). |
+| `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (`format=ndjson` with `tail`/`before`/`limit`, `include_subagents`, `max_chars`, `offset`, `char_offset`, `role`, gzip, tmux fallback). |
 | `POST` | `/v1/sessions/upload` | Uploads allowed images, `PDF`, text/HTML, and XML/JSON/YAML/CSV attachments to `/tmp/ackbar-uploads/` ([`upload.go`](../internal/daemon/upload.go)). |
 | `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, `workspaces_root`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, handover, `ntfy_*`). |
 | `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite (supports `propagate_ntfy: "true"` to push `ntfy_topic` and `ntfy_server` to all connected fleet hosts). |
@@ -203,7 +203,8 @@ Headless sessions (`engine_type = "headless"`, `tmux_name = ""`) execute turns t
 
 ### Transcript Caching & Reverse-NDJSON Streaming (`/v1/sessions/transcript`)
 
-* **Progressive Reverse-NDJSON (`format=ndjson`):** Emits line 1 `meta` header followed by newest-to-oldest `msg` lines formatted via [`CoalesceTranscriptMessagesForWire`](file:///Users/dev4u/Work/Ackbar/internal/daemon/server_chat.go).
+* **Progressive Reverse-NDJSON (`format=ndjson`):** Emits `meta` (`total`, `window_start`, `window_end`, `has_more`) then newest-to-oldest `msg` lines via [`CoalesceTranscriptMessagesForWire`](../internal/daemon/server_chat.go).
+* **NDJSON Windowing & Subagents:** Supports post-coalesce `tail`, `before`, and `limit` (default `25`) paging; `include_subagents=false` skips synchronous subagent scans.
 * **Early Flush Intervals:** HTTP flusher flushes chunk immediately after `meta` and message indices 0, 5, 24, and total-1.
 * **Payload Trimming (`include_formats=false`):** Skips generating heavy ANSI and Markdown strings during JSON serialization to reduce payload size and CPU usage.
 * **Response Compression:** Automatically compresses JSON responses larger than 2KB with `gzip` when requested via `Accept-Encoding: gzip`.
