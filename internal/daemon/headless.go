@@ -1748,9 +1748,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 					hooks.onModelDetected(m)
 				}
 				if hooks.onEffortDetected != nil {
-					if e, ok := raw["effort"].(string); ok && e != "" {
-						hooks.onEffortDetected(e)
-					} else if e, ok := raw["effortLevel"].(string); ok && e != "" {
+					if e := firstNormalizedEffort(raw, "effort", "effortLevel"); e != "" {
 						hooks.onEffortDetected(e)
 					}
 				}
@@ -2029,9 +2027,7 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 				errTracker.add(errMsg)
 			}
 			if hooks.onEffortDetected != nil {
-				if e, ok := raw["effort"].(string); ok && e != "" {
-					hooks.onEffortDetected(e)
-				} else if e, ok := raw["perTurnEffort"].(string); ok && e != "" {
+				if e := firstNormalizedEffort(raw, "effort", "perTurnEffort"); e != "" {
 					hooks.onEffortDetected(e)
 				}
 			}

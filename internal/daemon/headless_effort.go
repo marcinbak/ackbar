@@ -105,3 +105,14 @@ func (s *Server) resolveSettingsEffort(sess *Session, resolvedModel string) stri
 	acc := s.resolveAccountRecord(sess.Agent, sess.AccountID)
 	return agent.NormalizeEffort(er.ResolveWorkspaceEffort(home, sess.Cwd, acc, resolvedModel))
 }
+
+func firstNormalizedEffort(raw map[string]interface{}, keys ...string) string {
+	for _, k := range keys {
+		if e, ok := raw[k].(string); ok {
+			if norm := agent.NormalizeEffort(e); norm != "" {
+				return norm
+			}
+		}
+	}
+	return ""
+}

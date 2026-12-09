@@ -574,15 +574,16 @@ func runWorkerLoop(workerMetaPath, specPath, idleTTLStr string, reg *agent.Regis
 					stateMu.Unlock()
 				},
 				onEffortDetected: func(e string) {
-					if e == "" {
+					norm := agent.NormalizeEffort(e)
+					if norm == "" {
 						return
 					}
 					stateMu.Lock()
 					if curChild == gen && !gen.replaced {
 						if activeTurn != nil && activeTurn.spool != nil && state != "shutting_down" && state != "exited" {
-							_, _ = activeTurn.spool.Append(ChatStreamEvent{SessionID: workerMeta.SessionID, TurnID: activeTurn.turnID, Type: "effort_detected", Effort: e})
+							_, _ = activeTurn.spool.Append(ChatStreamEvent{SessionID: workerMeta.SessionID, TurnID: activeTurn.turnID, Type: "effort_detected", Effort: norm})
 						} else {
-							pendingDetectedEffort = e
+							pendingDetectedEffort = norm
 						}
 					}
 					stateMu.Unlock()

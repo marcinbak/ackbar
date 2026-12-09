@@ -106,6 +106,10 @@ func TestParseHeadlessStream_DetectsEffort(t *testing.T) {
 		`{"type":"system","subtype":"init","model":"claude-opus-4-6","effortLevel":"medium"}`,
 		`{"type":"assistant","perTurnEffort":"high","message":{"model":"claude-opus-4-6","content":"hi"}}`,
 		`{"type":"assistant","effort":"xhigh","message":{"model":"claude-opus-4-6","content":"done"}}`,
+		`{"type":"system","subtype":"init","effort":"default","effortLevel":"high"}`,
+		`{"type":"assistant","effort":"default","perTurnEffort":"medium","message":{"model":"claude-opus-4-6","content":"ok"}}`,
+		`{"type":"assistant","effort":"invalid-tier","perTurnEffort":"low","message":{"model":"claude-opus-4-6","content":"ok2"}}`,
+		`{"type":"assistant","effort":"default","message":{"model":"claude-opus-4-6","content":"noop"}}`,
 	}, "\n")
 
 	var detected []string
@@ -115,7 +119,7 @@ func TestParseHeadlessStream_DetectsEffort(t *testing.T) {
 		},
 	})
 
-	want := []string{"medium", "high", "xhigh"}
+	want := []string{"medium", "high", "xhigh", "high", "medium", "low"}
 	if len(detected) != len(want) {
 		t.Fatalf("detected = %v, want %v", detected, want)
 	}
