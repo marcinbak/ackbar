@@ -1796,6 +1796,17 @@ type spawnRequest struct {
 	ExtraDirs            []string `json:"extra_dirs"`
 }
 
+func writeSpawnHierarchyError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, ErrHierarchyNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, ErrHierarchyInvalid), errors.Is(err, ErrInvalidGitURL):
+		status = http.StatusBadRequest
+	}
+	http.Error(w, err.Error(), status)
+}
+
 func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -2058,14 +2069,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if shouldTryManaged {
 		resolved, mErr := s.resolveManagedSpawnCwd(r.Context(), &req)
 		if mErr != nil {
-			status := http.StatusInternalServerError
-			switch {
-			case errors.Is(mErr, ErrHierarchyNotFound):
-				status = http.StatusNotFound
-			case errors.Is(mErr, ErrHierarchyInvalid), errors.Is(mErr, ErrInvalidGitURL):
-				status = http.StatusBadRequest
-			}
-			http.Error(w, mErr.Error(), status)
+			writeSpawnHierarchyError(w, mErr)
 			return
 		}
 		managedCwdResolved = resolved
@@ -2107,6 +2111,22 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 
 	if req.NodePath == "" && !req.IsSupervisor && req.Cwd != "" {
 		req.NodePath = s.resolveSessionNodePath(req.Cwd)
+	}
+
+	if !managedCwdResolved && !req.IsSupervisor {
+		if _, _, _, hErr := s.resolveSpawnHierarchy(&req); hErr != nil {
+			writeSpawnHierarchyError(w, hErr)
+			return
+		}
+		if req.RepoNodePath == "" && req.NodePath != "" {
+			req.RepoNodePath = req.NodePath
+		}
+	}
+
+	if !req.IsSupervisor && req.WorkspaceID != "" && req.AccountID == "" {
+		if _, resolvedAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID); resolvedAccountID != "" {
+			req.AccountID = resolvedAccountID
+		}
 	}
 
 	if !managedCwdResolved && req.NodePath != "" {

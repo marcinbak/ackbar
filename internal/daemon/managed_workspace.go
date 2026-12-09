@@ -389,9 +389,9 @@ func formatHierarchyNodePath(ws *Workspace, proj *Project, sub *Subproject) stri
 	return ws.Name + "/" + proj.Name + "/" + sub.Name
 }
 
-func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) (bool, error) {
+func (s *Server) resolveSpawnHierarchy(req *spawnRequest) (*Workspace, *Project, *Subproject, error) {
 	if s == nil || s.db == nil || req == nil {
-		return false, nil
+		return nil, nil, nil, nil
 	}
 
 	var (
@@ -404,13 +404,13 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	if req.SubprojectID != "" {
 		sub, err = s.db.GetSubproject(req.SubprojectID)
 		if err != nil {
-			return false, err
+			return nil, nil, nil, err
 		}
 		if sub == nil {
-			return false, fmt.Errorf("%w: subproject %q not found", ErrHierarchyNotFound, req.SubprojectID)
+			return nil, nil, nil, fmt.Errorf("%w: subproject %q not found", ErrHierarchyNotFound, req.SubprojectID)
 		}
 		if req.ProjectID != "" && sub.ProjectID != req.ProjectID {
-			return false, fmt.Errorf("%w: subproject %q does not belong to project %q", ErrHierarchyInvalid, req.SubprojectID, req.ProjectID)
+			return nil, nil, nil, fmt.Errorf("%w: subproject %q does not belong to project %q", ErrHierarchyInvalid, req.SubprojectID, req.ProjectID)
 		}
 		req.ProjectID = sub.ProjectID
 	}
@@ -418,13 +418,13 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	if req.ProjectID != "" {
 		proj, err = s.db.GetProject(req.ProjectID)
 		if err != nil {
-			return false, err
+			return nil, nil, nil, err
 		}
 		if proj == nil {
-			return false, fmt.Errorf("%w: project %q not found", ErrHierarchyNotFound, req.ProjectID)
+			return nil, nil, nil, fmt.Errorf("%w: project %q not found", ErrHierarchyNotFound, req.ProjectID)
 		}
 		if req.WorkspaceID != "" && proj.WorkspaceID != req.WorkspaceID {
-			return false, fmt.Errorf("%w: project %q does not belong to workspace %q", ErrHierarchyInvalid, req.ProjectID, req.WorkspaceID)
+			return nil, nil, nil, fmt.Errorf("%w: project %q does not belong to workspace %q", ErrHierarchyInvalid, req.ProjectID, req.WorkspaceID)
 		}
 		req.WorkspaceID = proj.WorkspaceID
 	}
@@ -432,10 +432,10 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	if req.WorkspaceID != "" {
 		ws, err = s.db.GetWorkspace(req.WorkspaceID)
 		if err != nil {
-			return false, err
+			return nil, nil, nil, err
 		}
 		if ws == nil {
-			return false, fmt.Errorf("%w: workspace %q not found", ErrHierarchyNotFound, req.WorkspaceID)
+			return nil, nil, nil, fmt.Errorf("%w: workspace %q not found", ErrHierarchyNotFound, req.WorkspaceID)
 		}
 	}
 
@@ -443,32 +443,26 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	if ws == nil && wsName != "" {
 		ws, err = s.db.GetWorkspaceByName(wsName)
 		if err != nil {
-			return false, err
+			return nil, nil, nil, err
 		}
 	}
 	if ws == nil {
-		return false, nil
+		return nil, nil, nil, nil
 	}
 	if proj == nil && projName != "" {
 		if wsName == "" || strings.EqualFold(ws.Name, wsName) {
 			proj, err = s.db.getProjectByName(ws.ID, projName)
 			if err != nil {
-				return false, err
+				return nil, nil, nil, err
 			}
-		}
-		if proj == nil {
-			return false, nil
 		}
 	}
 	if sub == nil && subName != "" && proj != nil {
 		if projName == "" || strings.EqualFold(proj.Name, projName) {
 			sub, err = s.db.getSubprojectByName(proj.ID, subName)
 			if err != nil {
-				return false, err
+				return nil, nil, nil, err
 			}
-		}
-		if sub == nil {
-			return false, nil
 		}
 	}
 
@@ -479,11 +473,34 @@ func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) 
 	if sub != nil {
 		req.SubprojectID = sub.ID
 	}
-	if resolvedPath := formatHierarchyNodePath(ws, proj, sub); resolvedPath != "" {
-		req.NodePath = resolvedPath
-		if req.RepoNodePath == "" && !req.IsSupervisor {
-			req.RepoNodePath = resolvedPath
+	// Only overwrite NodePath when every requested segment matched; otherwise preserve deeper legacy tree_nodes segments.
+	if (projName == "" || proj != nil) && (subName == "" || sub != nil) {
+		if resolvedPath := formatHierarchyNodePath(ws, proj, sub); resolvedPath != "" {
+			req.NodePath = resolvedPath
+			if !req.IsSupervisor && (req.RepoNodePath == "" || strings.EqualFold(req.RepoNodePath, resolvedPath)) {
+				req.RepoNodePath = resolvedPath
+			}
 		}
+	}
+
+	return ws, proj, sub, nil
+}
+
+func (s *Server) resolveManagedSpawnCwd(ctx context.Context, req *spawnRequest) (bool, error) {
+	if s == nil || s.db == nil || req == nil {
+		return false, nil
+	}
+
+	ws, proj, sub, err := s.resolveSpawnHierarchy(req)
+	if err != nil {
+		return false, err
+	}
+	if ws == nil {
+		return false, nil
+	}
+	_, projName, subName := splitLegacyPath(req.NodePath)
+	if (projName != "" && proj == nil) || (subName != "" && sub == nil) {
+		return false, nil
 	}
 
 	if err := ValidateHierarchyName(ws.Name); err != nil {
