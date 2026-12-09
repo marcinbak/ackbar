@@ -3425,6 +3425,27 @@ function clearTranscriptLoadingState(container) {
   }
 }
 
+function hasSWRPreRenderNodes(container) {
+  if (!container) return false;
+  if (typeof container.querySelectorAll === 'function') {
+    const candidates = container.querySelectorAll('.chat-msg, [data-swr-prerender="true"]');
+    for (const node of candidates) {
+      if (!node) continue;
+      if ((node.dataset && node.dataset.swrPrerender === 'true') ||
+          (typeof node.getAttribute === 'function' && node.getAttribute('data-swr-prerender') === 'true')) {
+        return true;
+      }
+    }
+  } else if (Array.isArray(container.children)) {
+    for (const node of container.children) {
+      if (node && node.dataset && node.dataset.swrPrerender === 'true') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function clearStaleSWRDomNodes(container) {
   if (!container) return;
   if (typeof container.querySelectorAll === 'function') {
@@ -3534,7 +3555,7 @@ async function loadChatTranscript(tabObj) {
     const shouldStickToBottom = isInitialLoad || (!tabObj._chatUserScrolledUp && (distanceFromBottom < 120 || hasActiveTurnUI(tabObj)));
     const prevScrollTop = container.scrollTop;
     const allowForceInitialScroll = isInitialLoad && !hadSWRPreRender;
-    tabObj._hadSWRPreRender = hadSWRPreRender;
+    tabObj._hasUnverifiedSWR = Boolean(hadSWRPreRender || tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container));
 
     try {
       const res = await fetch(`${baseUrl}/v1/sessions/transcript?id=${encodeURIComponent(sessionId)}&format=ndjson&tail=${CHAT_PAGE_SIZE}&include_subagents=false`);
@@ -3542,19 +3563,19 @@ async function loadChatTranscript(tabObj) {
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
           clearAllCachedTranscriptTails();
-          if (tabObj._hadSWRPreRender) {
+          if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
             clearStaleSWRDomNodes(container);
             tabObj.allTranscriptMessages = [];
             tabObj.loadedTranscriptStartIndex = 0;
-            tabObj._hadSWRPreRender = false;
+            tabObj._hasUnverifiedSWR = false;
           }
         } else if (res.status === 404 || res.status === 410) {
           clearCachedTranscriptTail(sessionId);
-          if (tabObj._hadSWRPreRender) {
+          if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
             clearStaleSWRDomNodes(container);
             tabObj.allTranscriptMessages = [];
             tabObj.loadedTranscriptStartIndex = 0;
-            tabObj._hadSWRPreRender = false;
+            tabObj._hasUnverifiedSWR = false;
           }
         }
         return;
@@ -3577,7 +3598,6 @@ async function loadChatTranscript(tabObj) {
       console.warn('Failed to load chat transcript:', e);
     } finally {
       tabObj._isRenderingTranscript = false;
-      tabObj._hadSWRPreRender = false;
       if (tabObj._transcriptReqId === reqId) {
         clearTranscriptLoadingState(container);
       }
@@ -3731,9 +3751,10 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
         : null;
 
       if (total === 0) {
-        if (tabObj._hadSWRPreRender) {
+        if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
           clearStaleSWRDomNodes(container);
         }
+        tabObj._hasUnverifiedSWR = false;
         tabObj.isLoadingOlderTranscript = false;
         tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
         tabObj.allTranscriptMessages = [];
@@ -3772,6 +3793,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
       if (!canReuseDom && total > 0) {
         if (!renderedFirstBatch && msgIdx === firstBatchStart) {
           clearTranscriptLoadingState(container);
+          tabObj._hasUnverifiedSWR = false;
           tabObj.isLoadingOlderTranscript = false;
           tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
           container.innerHTML = '';
@@ -3885,6 +3907,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
         if (domMessageMatchesTranscript(lastDomEl, lastVisibleMsg)) {
           reusedDom = true;
           clearSWRPreRenderMarkers(domMsgs);
+          tabObj._hasUnverifiedSWR = false;
           tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
           const startMsgIdx = Math.max(0, windowEnd - domMsgs.length);
           for (let j = 0; j < domMsgs.length; j++) {
@@ -3910,6 +3933,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
               tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
               const remainingDomMsgs = container.querySelectorAll('.chat-msg');
               clearSWRPreRenderMarkers(remainingDomMsgs);
+              tabObj._hasUnverifiedSWR = false;
               const startMsgIdx = Math.max(0, windowEnd - remainingDomMsgs.length);
               for (let j = 0; j < remainingDomMsgs.length; j++) {
                 remainingDomMsgs[j].dataset.msgIndex = String(startMsgIdx + j);
@@ -3940,6 +3964,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
 
   if (!reusedDom && !renderedFirstBatch) {
     clearTranscriptLoadingState(container);
+    tabObj._hasUnverifiedSWR = false;
     tabObj.isLoadingOlderTranscript = false;
     tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     container.innerHTML = '';
@@ -4012,9 +4037,10 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
 
   const total = coalesced.length;
   if (total === 0) {
-    if (tabObj._hadSWRPreRender) {
+    if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
       clearStaleSWRDomNodes(container);
     }
+    tabObj._hasUnverifiedSWR = false;
     tabObj.isLoadingOlderTranscript = false;
     tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     finalizeTranscriptLoad(tabObj, container, 0, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, true, false, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
@@ -4045,6 +4071,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
         if (domMessageMatchesTranscript(lastDomEl, lastVisibleMsg)) {
           reusedDom = true;
           clearSWRPreRenderMarkers(domMsgs);
+          tabObj._hasUnverifiedSWR = false;
           tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
           const startMsgIdx = Math.max(0, total - domMsgs.length);
           for (let j = 0; j < domMsgs.length; j++) {
@@ -4070,6 +4097,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
               tabObj.loadedTranscriptStartIndex = Math.max(0, startIndex - offset);
               const remainingDomMsgs = container.querySelectorAll('.chat-msg');
               clearSWRPreRenderMarkers(remainingDomMsgs);
+              tabObj._hasUnverifiedSWR = false;
               const startMsgIdx = Math.max(0, total - remainingDomMsgs.length);
               for (let j = 0; j < remainingDomMsgs.length; j++) {
                 remainingDomMsgs[j].dataset.msgIndex = String(startMsgIdx + j);
@@ -4091,6 +4119,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   }
 
   if (!reusedDom) {
+    tabObj._hasUnverifiedSWR = false;
     tabObj.isLoadingOlderTranscript = false;
     tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     container.innerHTML = '';

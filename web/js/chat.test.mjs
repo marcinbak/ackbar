@@ -6187,6 +6187,84 @@ test('SWR cleanup preserves active turn nodes on total=0, clears swrPrerender on
   }
 });
 
+test('unverified SWR nodes surviving an initial 500/network failure are cleared on subsequent 404 or total=0 reload', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    // 1. Initial SWR pre-render + 500 error -> subsequent 404 clears all data-swr-prerender nodes and banner
+    const sid500 = 'claude-code:local:swr-500-then-404';
+    transcriptCache.setCachedTranscriptTail(sid500, {
+      total: 30,
+      startIndex: 28,
+      messages: [
+        { role: 'user', content: 'Cached prompt' },
+        { role: 'assistant', content: 'Cached reply' }
+      ]
+    });
+    const c500 = new MockElement('div');
+    c500.className = 'chat-messages-container';
+    const t500 = { id: 'tab-500-404', session: { id: sid500, agent: 'claude-code' }, chatMessagesEl: c500, ephemeralCards: [] };
+
+    globalThis.fetch = async () => ({ ok: false, status: 500 });
+    await loadChatTranscript(t500);
+    assert.equal(c500.querySelectorAll('.chat-msg').length, 2, '500 must keep SWR DOM intact');
+    assert.ok(c500.querySelector('.chat-load-more-container'));
+
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    await loadChatTranscript(t500);
+    assert.equal(c500.querySelectorAll('.chat-msg').length, 0, '404 after 500 must remove stale SWR nodes');
+    assert.equal(c500.querySelector('.chat-load-more-container'), null, '404 after 500 must remove stale load-more banner');
+    assert.deepEqual(t500.allTranscriptMessages, []);
+    assert.equal(t500.loadedTranscriptStartIndex, 0);
+    assert.equal(transcriptCache.getCachedTranscriptTail(sid500), null);
+
+    // 2. Initial SWR pre-render + network error -> subsequent 200 total=0 removes stale SWR nodes while keeping inFlightPrompt
+    const sidNet = 'claude-code:local:swr-net-then-zero';
+    transcriptCache.setCachedTranscriptTail(sidNet, {
+      total: 30,
+      startIndex: 28,
+      messages: [
+        { role: 'user', content: 'Old cached prompt' },
+        { role: 'assistant', content: 'Old cached reply' }
+      ]
+    });
+    const cNet = new MockElement('div');
+    cNet.className = 'chat-messages-container';
+    const tNet = { id: 'tab-net-zero', session: { id: sidNet, agent: 'claude-code', state: 1 }, chatMessagesEl: cNet, ephemeralCards: [] };
+
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    await loadChatTranscript(tNet);
+    assert.equal(cNet.querySelectorAll('.chat-msg').length, 2, 'network error must keep SWR DOM intact');
+    assert.ok(cNet.querySelector('.chat-load-more-container'));
+
+    const livePrompt = new MockElement('div');
+    livePrompt.className = 'chat-msg user-msg';
+    livePrompt.dataset.inFlight = 'true';
+    cNet.appendChild(livePrompt);
+    tNet.inFlightPrompt = { text: 'New prompt', el: livePrompt, timestamp: Date.now() };
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+      text: async () => JSON.stringify({ type: 'meta', total: 0, window_start: 0, window_end: 0, has_more: false }) + '\n'
+    });
+    await loadChatTranscript(tNet);
+    const msgsLeft = cNet.querySelectorAll('.chat-msg');
+    assert.equal(msgsLeft.length, 1, 'total=0 after network error must remove stale SWR nodes and keep inFlightPrompt');
+    assert.equal(msgsLeft[0], livePrompt);
+    assert.equal(cNet.querySelector('.chat-load-more-container'), null);
+    assert.equal(transcriptCache.getCachedTranscriptTail(sidNet), null);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('fetchOlderTranscriptPage requires window_start on NDJSON and protects isLoadingOlderTranscript across concurrent refreshes', async () => {
   const prevFetch = globalThis.fetch;
   clearAllCachedTranscriptTails();
