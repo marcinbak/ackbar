@@ -172,7 +172,7 @@ Headless sessions (`engine_type = "headless"`, `tmux_name = ""`) execute turns t
 * **Configuration & Model Switching (`ConfigFingerprint`, `ConfigFingerprintWithoutModel`, `MCPFingerprint`):** Live `set_model` (Claude) and `set_config` (ACP) update warm workers in-process; non-live changes call `restart_child`.
 * **Active Turn Config Safety:** Mid-turn non-live config changes and active-turn `ConfigFingerprint` mismatches on reattach set `rotateAfterTurn`; `preserveLatestSessionConfigFromDB` prevents stale saves.
 * **Gapless SSE Replay & Synthesis:** `/v1/sessions/chat/stream` supports `?after_seq`, `?turn_id`, `Last-Event-ID` (filtering internal `model_detected` events); `/v1/sessions/transcript` synthesizes `in_flight_turn` (`turn_id`, `last_seq`, `active: false` when `blocked` is present, `activity_started_at`, `activity_kind`).
-* **Canonical Turn Checklists ([`headless.go`](../internal/daemon/headless.go), [`headless_plugin.go`](../internal/daemon/headless_plugin.go), [`headless_spool.go`](../internal/daemon/headless_spool.go)):** Populates `checklist` and `checklist_cleared` via `AsChecklistExtractor` across `tool_start`, `checklist_update`, `in_flight_turn`, and `/v1/sessions/transcript` messages.
+* **Canonical Turn Checklists ([`headless.go`](../internal/daemon/headless.go), [`headless_plugin.go`](../internal/daemon/headless_plugin.go), [`headless_spool.go`](../internal/daemon/headless_spool.go)):** Populates `checklist` and `checklist_cleared` via `AsChecklistExtractor` across `tool_start`, `checklist_update`, `in_flight_turn`, and `/v1/sessions/transcript` messages; seeds pre-turn state via `seedChecklistFromCache`.
 * **Startup Re-Attachment & Recovery ([`headless_recovery.go`](../internal/daemon/headless_recovery.go)):** Adopts live workers, silently replays active spools from `maxSeq`, and preserves crashed spools with paused queues.
 * **State Authority (`s.headless.IsRunning`):** `HeadlessRunner.IsRunning(sess.ID)` provides the source of truth for turn status. Exit hooks do not flip active turns to `StateIdle`.
 * **Runtime Cleanup & Server-Side `auto_done`:** Marking `Done` or `auto_done` sweep stops active workers, kills tmux sessions, prunes spools, and resets runtime state.
@@ -181,7 +181,7 @@ Headless sessions (`engine_type = "headless"`, `tmux_name = ""`) execute turns t
 * **In-Place Restart & Worker Teardown:** `restart` swaps the headless CLI child (`RestartSessionChild`) or respawns the tmux pane (`tmux.RespawnWithEnv`); `take-wheel`, `done`, and `kill` reap warm workers.
 * **Daemon Restart Resilience (`InitDB` & Drain Mode):** Updates and `drain=true` shutdowns defer restart until active turns finish; crashed spools stay visible past `10s` in transcripts.
 * **Per-Turn Invocation & Conversation Continuity:**
-  * **Claude Code:** Runs `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`; sends stdin NDJSON `{"type":"user"}`.
+  * **Claude Code:** Runs `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`; unwraps `stream_event` envelopes and sends stdin NDJSON `{"type":"user"}`.
   * **Google Antigravity:** Runs `agy --input-format stream-json --output-format stream-json` omitting `-p`. Dispatches turns via stdin NDJSON `{"event":"user","message":{"role":"user","content":"<prompt>"}}`.
   * **xAI Grok:** Runs persistent `grok agent stdio --no-auto-update` via JSON-RPC 2.0 ACP (`HeadlessModeACP`), keeping child and MCP servers warm.
   * **Antigravity Boot Init Handling:** Buffers startup `{"event":"init"}` event until Turn 1 attaches. Migrates temporary spawn ID to canonical conversation ID atomically.
@@ -207,7 +207,7 @@ Headless sessions (`engine_type = "headless"`, `tmux_name = ""`) execute turns t
 * **Early Flush Intervals:** HTTP flusher flushes chunk immediately after `meta` and message indices 0, 5, 24, and total-1.
 * **Payload Trimming (`include_formats=false`):** Skips generating heavy ANSI and Markdown strings during JSON serialization to reduce payload size and CPU usage.
 * **Response Compression:** Automatically compresses JSON responses larger than 2KB with `gzip` when requested via `Accept-Encoding: gzip`.
-* **Bounded In-Memory Cache ([`transcript_cache.go`](file:///Users/dev4u/Work/Ackbar/internal/daemon/transcript_cache.go)):** Caches up to 128 parsed transcripts by `(agent, nativeID, cwd)` with file size, modification timestamp, and 128-byte header validation.
+* **Bounded In-Memory Cache ([`transcript_cache.go`](file:///Users/dev4u/Work/Ackbar/internal/daemon/transcript_cache.go)):** Caches up to 128 parsed transcripts and precomputed checklist seeds (`getCachedTranscriptChecklist`) by `(agent, nativeID, cwd)` with size, mtime, and 128-byte header validation.
 * **Incremental Seek-Append (`getCachedTranscript`):** Routes Claude to `claude.ParseJSONLWithToolNames` (seeded `toolNames`) and others to `AsIncrementalTranscript` using [`openRegularFile`](../internal/daemon/headless_model.go), header, and `\n` checks.
 * **Pre-Filtered JSONL Parsing:** Skips non-message lines (tool progress, file snapshots) before JSON unmarshaling to prevent memory thrash.
 * **Subagent Discovery Cache:** Caches disk-discovered subagents for 3 seconds to avoid repetitive directory scans during active polling.

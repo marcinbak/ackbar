@@ -146,7 +146,7 @@ func buildPersistentArgs(sess *Session, isExistingConversation bool) (string, []
 		if err != nil {
 			return "", nil, fmt.Errorf("failed to locate claude binary: %w", err)
 		}
-		args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"}
+		args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"}
 		switch strings.ToLower(strings.TrimSpace(sess.PermissionMode)) {
 		case "plan":
 			args = append(args, "--permission-mode", "plan", "--allow-dangerously-skip-permissions")

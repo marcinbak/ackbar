@@ -55,10 +55,13 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	if !slices.Contains(spec.Env, "CLAUDE_CODE_ARTIFACT=1") {
 		t.Fatalf("BuildTurnSpec persistent missing CLAUDE_CODE_ARTIFACT=1: %v", spec.Env)
 	}
-	for _, want := range []string{"--input-format", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode", "plan", "--session-id", testUUID, "--model", "claude-sonnet-4-6", "--effort", "high", "--append-system-prompt", "SUP", "--add-dir", "/extra/a"} {
+	for _, want := range []string{"--input-format", "stdio", "--include-partial-messages", "--allow-dangerously-skip-permissions", "--permission-mode", "plan", "--session-id", testUUID, "--model", "claude-sonnet-4-6", "--effort", "high", "--append-system-prompt", "SUP", "--add-dir", "/extra/a"} {
 		if !slices.Contains(spec.Args, want) {
 			t.Fatalf("persistent args missing %q: %v", want, spec.Args)
 		}
+	}
+	if vIdx := slices.Index(spec.Args, "--verbose"); vIdx == -1 || vIdx+1 >= len(spec.Args) || spec.Args[vIdx+1] != "--include-partial-messages" {
+		t.Fatalf("persistent args missing --include-partial-messages immediately after --verbose: %v", spec.Args)
 	}
 
 	oneshot, err := p.BuildTurnSpec(agent.HeadlessTurnInput{
@@ -75,6 +78,9 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	}
 	if !slices.Contains(oneshot.Args, "-p") || !slices.Contains(oneshot.Args, "Fix bug") || !slices.Contains(oneshot.Args, "--resume") || !slices.Contains(oneshot.Args, "default") {
 		t.Fatalf("unexpected oneshot args: %v", oneshot.Args)
+	}
+	if vIdx := slices.Index(oneshot.Args, "--verbose"); vIdx == -1 || vIdx+1 >= len(oneshot.Args) || oneshot.Args[vIdx+1] != "--include-partial-messages" {
+		t.Fatalf("oneshot args missing --include-partial-messages immediately after --verbose: %v", oneshot.Args)
 	}
 	if slices.Contains(oneshot.Args, "--permission-prompt-tool") {
 		t.Fatalf("oneshot should not include stdio permission tool: %v", oneshot.Args)
@@ -286,5 +292,47 @@ func TestHooksAndTmuxLaunch(t *testing.T) {
 	_ = hf.Close()
 	if got := p.ResolveSessionTitle(home, "/repo", histID); got != "Tail History Title" {
 		t.Fatalf("ResolveSessionTitle tail >8MiB = %q, want Tail History Title", got)
+	}
+}
+
+func TestParseStreamEvent_StreamEventUnwrapAndSidechain(t *testing.T) {
+	p := New()
+
+	evts, err := p.ParseStreamEvent([]byte(`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}}`))
+	if err != nil || len(evts) != 1 || evts[0].Type != "text_delta" || evts[0].Text != "hello" {
+		t.Fatalf("wrapped text_delta = (%+v, %v)", evts, err)
+	}
+
+	evts, err = p.ParseStreamEvent([]byte(`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}}`))
+	if err != nil || len(evts) != 1 || evts[0].Type != "thought_delta" || evts[0].Thinking != "plan" {
+		t.Fatalf("wrapped thinking_delta = (%+v, %v)", evts, err)
+	}
+
+	evts, err = p.ParseStreamEvent([]byte(`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[{"content":"Inspect","status":"in_progress"}]}}}}`))
+	if err != nil || len(evts) != 1 || evts[0].Type != "tool_start" || len(evts[0].Checklist) != 1 {
+		t.Fatalf("wrapped tool_start = (%+v, %v)", evts, err)
+	}
+
+	for _, emptyInteractive := range []string{
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_p","name":"ExitPlanMode","input":{}}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_q","name":"AskUserQuestion","input":{}}}}`,
+	} {
+		evts, err = p.ParseStreamEvent([]byte(emptyInteractive))
+		if err != nil || len(evts) != 1 || evts[0].Type != "tool_start" {
+			t.Fatalf("expected only tool_start without premature blocked for %s, got (%+v, %v)", emptyInteractive, evts, err)
+		}
+	}
+
+	for _, sidechainLine := range []string{
+		`{"type":"stream_event","parent_tool_use_id":"toolu_sub_1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"leak"}}}`,
+		`{"type":"stream_event","isSidechain":true,"event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"leak"}}}`,
+		`{"type":"stream_event","agentId":"agent-7","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"pwd"}}}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"leak"}]}}`,
+		`{"type":"stream_event","event":null}`,
+	} {
+		evts, err = p.ParseStreamEvent([]byte(sidechainLine))
+		if err != nil || len(evts) != 0 {
+			t.Fatalf("expected empty events for %s, got (%+v, %v)", sidechainLine, evts, err)
+		}
 	}
 }
