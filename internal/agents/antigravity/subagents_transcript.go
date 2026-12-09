@@ -34,14 +34,17 @@ func collectTranscriptSubagents(home, cleanID string) []agent.SubagentInfo {
 		fileModTime = fStat.ModTime()
 	}
 
-	getFullLine := newFullStepLookup(openedDir)
+	type subagentEntryItem struct {
+		entry        transcriptEntry
+		needsFull    bool
+		convIdleLine string
+	}
+
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
 
-	var active []*agent.SubagentInfo
-	convMap := make(map[string]*agent.SubagentInfo)
-	var latestPending []*agent.SubagentInfo
-
+	var entries []subagentEntryItem
+	var neededSteps map[int]struct{}
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -51,8 +54,38 @@ func collectTranscriptSubagents(home, cleanID string) []agent.SubagentInfo {
 		if json.Unmarshal([]byte(line), &entry) != nil {
 			continue
 		}
-		if hasTruncatedField(entry.TruncatedFields, "tool_calls") || hasTruncatedField(entry.TruncatedFields, "content") {
-			if fullLine, ok := getFullLine(entry.StepIndex); ok {
+		needsFull := hasTruncatedField(entry.TruncatedFields, "tool_calls") || hasTruncatedField(entry.TruncatedFields, "content")
+		if needsFull {
+			if neededSteps == nil {
+				neededSteps = make(map[int]struct{})
+			}
+			neededSteps[entry.StepIndex] = struct{}{}
+		}
+		var convIdleLine string
+		if strings.Contains(line, `"conversationId":"`) && strings.Contains(line, `"state":"idle"`) {
+			convIdleLine = line
+		}
+		entries = append(entries, subagentEntryItem{
+			entry:        entry,
+			needsFull:    needsFull,
+			convIdleLine: convIdleLine,
+		})
+	}
+
+	var fullSteps map[int]string
+	if len(neededSteps) > 0 {
+		fullSteps = loadFullSteps(openedDir, neededSteps)
+	}
+
+	var active []*agent.SubagentInfo
+	convMap := make(map[string]*agent.SubagentInfo)
+	var latestPending []*agent.SubagentInfo
+
+	for _, item := range entries {
+		entry := item.entry
+		line := item.convIdleLine
+		if item.needsFull {
+			if fullLine, ok := fullSteps[entry.StepIndex]; ok {
 				var fullEntry transcriptEntry
 				if json.Unmarshal([]byte(fullLine), &fullEntry) == nil {
 					entry = fullEntry

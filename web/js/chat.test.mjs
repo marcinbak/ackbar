@@ -610,8 +610,12 @@ const {
   GROK_DEFAULT_MODELS,
   updateStatusPills,
   toggleChatConfigPopover,
-  createChatMessageElement
+  createChatMessageElement,
+  clearCachedTranscriptTail,
+  clearAllCachedTranscriptTails
 } = chat;
+
+const transcriptCache = await import('./transcript-cache.js');
 
 const chatAuth = await import('./chat-auth.js');
 const {
@@ -5545,6 +5549,501 @@ test('handleChatStreamEvent hydrates activeTurnBuffer when re-attaching to match
   chat.resetActiveTurnState(tabObj);
   assert.equal(existingInFlight.classList.contains('in-flight'), false, 'resetActiveTurnState must remove .in-flight class');
   assert.equal(existingInFlight.querySelector('.chat-streaming-cursor'), null);
+});
+
+function createMockSessionStorage() {
+  const store = new Map();
+  return {
+    get length() {
+      return store.size;
+    },
+    key(idx) {
+      return Array.from(store.keys())[idx] ?? null;
+    },
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      store.set(String(k), String(v));
+    },
+    removeItem(k) {
+      store.delete(String(k));
+    }
+  };
+}
+
+test('transcript-cache manages memory LRU (20), sessionStorage LRU (12), 256KB limit, and throwing storage', () => {
+  const prevStorage = globalThis.sessionStorage;
+  const mockStorage = createMockSessionStorage();
+  globalThis.sessionStorage = mockStorage;
+  clearAllCachedTranscriptTails();
+
+  try {
+    // 1. Storage LRU caps at 12 entries and memory LRU caps at 20 entries
+    for (let i = 0; i < 22; i++) {
+      transcriptCache.setCachedTranscriptTail(`sess-${i}`, {
+        total: 1,
+        startIndex: 0,
+        messages: [{ role: 'user', content: `hi ${i}` }],
+        savedAt: 1000 + i
+      });
+    }
+    const indexRaw = mockStorage.getItem(transcriptCache.STORAGE_INDEX_KEY);
+    const index = JSON.parse(indexRaw);
+    assert.equal(index.length, 12, 'sessionStorage LRU must retain at most 12 entries');
+    assert.equal(index[0], 'sess-10');
+    assert.equal(index[11], 'sess-21');
+    assert.equal(mockStorage.getItem(transcriptCache.STORAGE_KEY_PREFIX + 'sess-0'), null);
+
+    // sess-0 and sess-1 were evicted from memory (>20) and storage (>12); sess-20 is in memory
+    assert.equal(transcriptCache.getCachedTranscriptTail('sess-0'), null);
+    assert.equal(transcriptCache.getCachedTranscriptTail('sess-1'), null);
+    assert.ok(transcriptCache.getCachedTranscriptTail('sess-20'));
+
+    // 2. Oversized entry (>256 KB) skips sessionStorage persistence and removes stale stored entry
+    transcriptCache.setCachedTranscriptTail('sess-big', {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'assistant', content: 'small' }]
+    });
+    assert.ok(mockStorage.getItem(transcriptCache.STORAGE_KEY_PREFIX + 'sess-big'));
+
+    transcriptCache.setCachedTranscriptTail('sess-big', {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'assistant', content: 'X'.repeat(260 * 1024) }]
+    });
+    assert.equal(mockStorage.getItem(transcriptCache.STORAGE_KEY_PREFIX + 'sess-big'), null, 'oversized entry must not remain in sessionStorage');
+    assert.ok(transcriptCache.getCachedTranscriptTail('sess-big'), 'oversized entry remains available in memory cache');
+
+    // 3. Throwing sessionStorage never breaks cache calls
+    globalThis.sessionStorage = {
+      getItem() { throw new Error('SecurityError'); },
+      setItem() { throw new Error('QuotaExceededError'); },
+      removeItem() { throw new Error('SecurityError'); }
+    };
+    transcriptCache.setCachedTranscriptTail('sess-safe', {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'user', content: 'safe' }]
+    });
+    assert.equal(transcriptCache.getCachedTranscriptTail('sess-safe').messages[0].content, 'safe');
+    clearCachedTranscriptTail('sess-safe');
+    assert.equal(transcriptCache.getCachedTranscriptTail('sess-safe'), null);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+  }
+});
+
+test('loadChatTranscript shows loading indicator before fetch and clears on render, empty, non-OK, and error', async () => {
+  const prevFetch = globalThis.fetch;
+  clearAllCachedTranscriptTails();
+
+  try {
+    // 1. Shows loading indicator on initial empty container and clears right before first batch renders
+    const container1 = new MockElement('div');
+    container1.className = 'chat-messages-container';
+    const tab1 = {
+      id: 'tab-loader-1',
+      session: { id: 'claude-code:local:loader-1', agent: 'claude-code' },
+      chatMessagesEl: container1,
+      ephemeralCards: []
+    };
+
+    let releaseFetch1;
+    const requestedUrls1 = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      requestedUrls1.push(u);
+      if (!u.includes('/v1/sessions/transcript')) {
+        return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+      }
+      await new Promise((r) => { releaseFetch1 = r; });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+        text: async () => [
+          JSON.stringify({ type: 'meta', total: 2, window_start: 0, window_end: 2, has_more: false }),
+          JSON.stringify({ type: 'msg', index: 1, message: { role: 'assistant', content: 'Loaded reply' } }),
+          JSON.stringify({ type: 'msg', index: 0, message: { role: 'user', content: 'Loaded prompt' } })
+        ].join('\n')
+      };
+    };
+
+    const p1 = loadChatTranscript(tab1);
+    assert.equal(container1.classList.contains('is-loading'), true, 'container must have is-loading while initial fetch is pending');
+    const loaderEl = container1.querySelector('.chat-history-loading');
+    assert.ok(loaderEl, 'must insert .chat-history-loading before fetch resolves');
+    assert.ok(loaderEl.textContent.includes('Loading session history...'));
+
+    releaseFetch1();
+    await p1;
+
+    assert.ok(
+      requestedUrls1[0].includes('tail=25') && requestedUrls1[0].includes('include_subagents=false'),
+      `expected tail and include_subagents=false in transcript URL, got ${requestedUrls1[0]}`
+    );
+    assert.ok(
+      requestedUrls1.some((u) => u.includes('/v1/sessions/subagents')),
+      'must decouple subagent fetch via /v1/sessions/subagents after rendering'
+    );
+    assert.equal(container1.classList.contains('is-loading'), false, 'is-loading must clear after render');
+    assert.equal(container1.querySelector('.chat-history-loading'), null, 'loading indicator must be removed after render');
+    assert.equal(container1.querySelectorAll('.chat-msg').length, 2);
+
+    // 2. Non-initial load (container already has rendered content) does NOT show loading indicator
+    let sawLoadingOnRefresh = false;
+    globalThis.fetch = async () => {
+      sawLoadingOnRefresh = container1.classList.contains('is-loading') || Boolean(container1.querySelector('.chat-history-loading'));
+      return { ok: true, status: 200, json: async () => ({ messages: [{ role: 'user', content: 'Loaded prompt' }, { role: 'assistant', content: 'Loaded reply' }] }) };
+    };
+    await loadChatTranscript(tab1);
+    assert.equal(sawLoadingOnRefresh, false, 'subsequent reload must not display loading spinner');
+
+    // 3. total === 0 clears only loading state without wiping inFlightPrompt or interactive card
+    const container2 = new MockElement('div');
+    container2.className = 'chat-messages-container';
+    const tab2 = {
+      id: 'tab-loader-2',
+      session: { id: 'claude-code:local:loader-2', agent: 'claude-code', state: 2, blocked: { type: 'question', request_id: 'q1', questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }] } },
+      chatMessagesEl: container2,
+      ephemeralCards: []
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+      text: async () => JSON.stringify({ type: 'meta', total: 0, window_start: 0, window_end: 0, has_more: false }) + '\n'
+    });
+    await loadChatTranscript(tab2);
+    assert.equal(container2.classList.contains('is-loading'), false);
+    assert.equal(container2.querySelector('.chat-history-loading'), null);
+    assert.ok(container2.querySelector('.chat-interactive-card:not(.answered)'), 'interactive card must not be wiped on total === 0');
+
+    // Also test inFlightPrompt added mid-fetch is preserved when total === 0
+    const container3 = new MockElement('div');
+    container3.className = 'chat-messages-container';
+    const tab3 = {
+      id: 'tab-loader-3',
+      session: { id: 'claude-code:local:loader-3', agent: 'claude-code', state: 1 },
+      chatMessagesEl: container3,
+      ephemeralCards: []
+    };
+    let releaseEmpty;
+    globalThis.fetch = async () => {
+      await new Promise((r) => { releaseEmpty = r; });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+        text: async () => JSON.stringify({ type: 'meta', total: 0 }) + '\n'
+      };
+    };
+    const pEmpty = loadChatTranscript(tab3);
+    assert.ok(container3.querySelector('.chat-history-loading'));
+    const promptEl = new MockElement('div');
+    promptEl.className = 'chat-msg user-msg';
+    promptEl.dataset.inFlight = 'true';
+    container3.appendChild(promptEl);
+    tab3.inFlightPrompt = { text: 'Wait', el: promptEl, timestamp: Date.now() };
+    releaseEmpty();
+    await pEmpty;
+    assert.equal(container3.querySelector('.chat-history-loading'), null);
+    assert.equal(container3.classList.contains('is-loading'), false);
+    assert.equal(promptEl.isConnected, true, 'inFlightPrompt bubble must survive total === 0 cleanup');
+
+    // 4. Non-OK response, network error, and parse error never leave spinner stuck
+    for (const mode of ['http500', 'networkErr', 'parseErr']) {
+      const errContainer = new MockElement('div');
+      errContainer.className = 'chat-messages-container';
+      const errTab = {
+        id: `tab-${mode}`,
+        session: { id: `claude-code:local:${mode}`, agent: 'claude-code' },
+        chatMessagesEl: errContainer,
+        ephemeralCards: []
+      };
+      globalThis.fetch = async () => {
+        if (mode === 'http500') return { ok: false, status: 500 };
+        if (mode === 'networkErr') throw new Error('ECONNREFUSED');
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => { throw new SyntaxError('Unexpected token'); }
+        };
+      };
+      await loadChatTranscript(errTab);
+      assert.equal(errContainer.classList.contains('is-loading'), false, `${mode} must clear is-loading`);
+      assert.equal(errContainer.querySelector('.chat-history-loading'), null, `${mode} must clear .chat-history-loading`);
+    }
+
+    // 5. Superseded request finally block must NOT clear loading indicator when _transcriptReqId advanced
+    const raceContainer = new MockElement('div');
+    raceContainer.className = 'chat-messages-container';
+    const raceTab = {
+      id: 'tab-loader-race',
+      session: { id: 'claude-code:local:loader-race', agent: 'claude-code' },
+      chatMessagesEl: raceContainer,
+      ephemeralCards: []
+    };
+    let releaseRace1;
+    globalThis.fetch = async () => {
+      await new Promise((r) => { releaseRace1 = r; });
+      return { ok: false, status: 500 };
+    };
+    const pRace = loadChatTranscript(raceTab);
+    assert.ok(raceContainer.querySelector('.chat-history-loading'));
+    raceTab._transcriptReqId += 1;
+    releaseRace1();
+    await pRace;
+    assert.ok(raceContainer.querySelector('.chat-history-loading'), 'stale request must not clear spinner owned by newer reqId');
+    assert.equal(raceContainer.classList.contains('is-loading'), true);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('SWR tail cache pre-renders immediately, reconciles with daemon fetch, respects user scroll-up, and invalidates on empty', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:swr-sess-1';
+    const tailMsgs = [];
+    for (let i = 5; i < 30; i++) {
+      tailMsgs.push({ role: i % 2 === 0 ? 'user' : 'assistant', content: `Msg ${i}` });
+    }
+    transcriptCache.setCachedTranscriptTail(sid, {
+      total: 30,
+      startIndex: 5,
+      messages: tailMsgs,
+      savedAt: Date.now()
+    });
+
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    container.scrollHeight = 1000;
+    container.clientHeight = 300;
+    const tabObj = {
+      id: 'tab-swr-1',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container,
+      ephemeralCards: []
+    };
+
+    let releaseDaemon;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        await new Promise((r) => { releaseDaemon = r; });
+        const lines = [JSON.stringify({ type: 'meta', total: 30, window_start: 5, window_end: 30, has_more: true })];
+        for (let i = 29; i >= 5; i--) {
+          lines.push(JSON.stringify({ type: 'msg', index: i, message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `Msg ${i}` } }));
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => lines.join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    const loadPromise = loadChatTranscript(tabObj);
+
+    // Immediately before daemon responds: SWR cache hit rendered 25 messages + banner without spinner
+    assert.equal(container.querySelector('.chat-history-loading'), null, 'SWR cache hit must not show loading spinner');
+    assert.equal(container.classList.contains('is-loading'), false);
+    const initialDomMsgs = container.querySelectorAll('.chat-msg');
+    assert.equal(initialDomMsgs.length, 25);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 5);
+    assert.ok(container.querySelector('.chat-load-more-container').textContent.includes('5 remaining'));
+    const firstMsgRef = initialDomMsgs[0];
+
+    // Simulate user scrolling up before background daemon fetch finishes
+    tabObj._chatUserScrolledUp = true;
+    container.scrollTop = 180;
+
+    releaseDaemon();
+    await loadPromise;
+
+    // DOM nodes must be reused cleanly and user's scrolled-up scrollTop must not be clobbered
+    assert.equal(container.querySelectorAll('.chat-msg')[0], firstMsgRef, 'unchanged SWR DOM must be reused with zero flicker');
+    assert.equal(tabObj._chatUserScrolledUp, true, 'background reconciliation must not force-scroll back to bottom after user scrolled up');
+    assert.equal(container.scrollTop, 180);
+
+    // Now test empty daemon response invalidates SWR cache and clears stale SWR DOM
+    const container2 = new MockElement('div');
+    container2.className = 'chat-messages-container';
+    const tab2 = {
+      id: 'tab-swr-2',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container2,
+      ephemeralCards: []
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+      text: async () => JSON.stringify({ type: 'meta', total: 0, window_start: 0, window_end: 0, has_more: false }) + '\n'
+    });
+    await loadChatTranscript(tab2);
+    assert.equal(container2.querySelectorAll('.chat-msg').length, 0, 'stale SWR messages must clear when daemon reports total === 0');
+    assert.equal(container2.querySelector('.chat-load-more-container'), null);
+    assert.equal(transcriptCache.getCachedTranscriptTail(sid), null, 'total === 0 must clear SWR cache entry');
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('loadOlderTranscriptMessages fetches server pages on demand, preserves history across refreshes, and recovers on error', async () => {
+  const prevFetch = globalThis.fetch;
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:paged-client-1';
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    container.scrollHeight = 1000;
+    container.clientHeight = 300;
+    const tabObj = {
+      id: 'tab-paged-1',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container,
+      ephemeralCards: []
+    };
+
+    const makeNDJSONPage = (total, start, end) => {
+      const lines = [JSON.stringify({ type: 'meta', total, window_start: start, window_end: end, has_more: start > 0 })];
+      for (let i = end - 1; i >= start; i--) {
+        lines.push(JSON.stringify({
+          type: 'msg',
+          index: i,
+          message: { role: i % 2 === 0 ? 'user' : 'assistant', content: `Paged ${i}` }
+        }));
+      }
+      return lines.join('\n');
+    };
+
+    // 1. Initial load fetches tail=25 -> [35..59] of 60
+    const seenUrls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      seenUrls.push(u);
+      if (u.includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSONPage(60, 35, 60)
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 35);
+    assert.equal(container.querySelectorAll('.chat-msg').length, 25);
+    assert.equal(tabObj.allTranscriptMessages[34], undefined, 'slots < 35 must remain sparse after tail-only load');
+
+    // 2. Error on older-page fetch restores banner text and re-enables button
+    globalThis.fetch = async () => ({ ok: false, status: 503 });
+    await loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 35);
+    const btnAfterErr = container.querySelector('.btn-chat-load-more');
+    assert.equal(btnAfterErr.disabled, false, 'button must re-enable after fetch error');
+    assert.ok(btnAfterErr.textContent.includes('35 remaining'));
+
+    // 3. Successful older-page fetch requests before=35&limit=25&include_subagents=false and prepends 10..34
+    let releaseOlder;
+    let olderReqUrl = '';
+    globalThis.fetch = async (url) => {
+      olderReqUrl = String(url);
+      await new Promise((r) => { releaseOlder = r; });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+        text: async () => makeNDJSONPage(60, 10, 35)
+      };
+    };
+
+    container.scrollTop = 20;
+    const olderPromise = loadOlderTranscriptMessages(tabObj);
+    assert.equal(tabObj.isLoadingOlderTranscript, true);
+    const btnDuringLoad = container.querySelector('.btn-chat-load-more');
+    assert.equal(btnDuringLoad.disabled, true);
+    assert.ok(btnDuringLoad.textContent.includes('Loading older messages...'));
+
+    // Simulate layout growth on prepend when DOM updates
+    const origInsertBefore = container.insertBefore.bind(container);
+    container.insertBefore = (node, ref) => {
+      const res = origInsertBefore(node, ref);
+      if (node && node.isFragment) {
+        container.scrollHeight += 500;
+      }
+      return res;
+    };
+
+    releaseOlder();
+    await olderPromise;
+
+    assert.ok(olderReqUrl.includes('before=35') && olderReqUrl.includes('limit=25') && olderReqUrl.includes('include_subagents=false'), `unexpected older page URL: ${olderReqUrl}`);
+    assert.equal(tabObj.isLoadingOlderTranscript, false);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 10);
+    assert.equal(container.querySelectorAll('.chat-msg').length, 50);
+    assert.equal(container.querySelectorAll('.chat-msg')[0].dataset.msgIndex, '10');
+    assert.equal(container.scrollTop, 520, 'scrollTop must compensate by heightDelta (+500)');
+    const btnAfterSuccess = container.querySelector('.btn-chat-load-more');
+    assert.equal(btnAfterSuccess.disabled, false);
+    assert.ok(btnAfterSuccess.textContent.includes('10 remaining'));
+
+    // 4. Subsequent tail refresh with canReuseDom preserves paged-up older messages (10..34)
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => makeNDJSONPage(60, 35, 60)
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+    await loadChatTranscript(tabObj);
+    assert.equal(tabObj.loadedTranscriptStartIndex, 10, 'DOM-reuse refresh must keep paged-up start index 10');
+    assert.equal(tabObj.allTranscriptMessages[10].content, 'Paged 10', 'DOM-reuse refresh must preserve older messages < window_start');
+    assert.equal(container.querySelectorAll('.chat-msg').length, 50);
+
+    // 5. Tab switch while fetchOlderTranscriptPage is in flight ignores stale response
+    let releaseStaleOlder;
+    globalThis.fetch = async () => {
+      await new Promise((r) => { releaseStaleOlder = r; });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+        text: async () => makeNDJSONPage(60, 0, 10)
+      };
+    };
+    const staleOlderPromise = loadOlderTranscriptMessages(tabObj);
+    tabObj.session = { id: 'claude-code:local:other-sess', agent: 'claude-code' };
+    releaseStaleOlder();
+    await staleOlderPromise;
+    assert.equal(tabObj.loadedTranscriptStartIndex, 10, 'stale older-page response after session switch must not update start index');
+    assert.equal(container.querySelectorAll('.chat-msg').length, 50);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.fetch = prevFetch;
+  }
 });
 
 

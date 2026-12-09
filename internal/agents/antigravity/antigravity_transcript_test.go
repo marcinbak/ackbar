@@ -153,3 +153,128 @@ func TestExtractTranscript_QuestionToolSummary(t *testing.T) {
 		t.Fatalf("expected ask_question summary, got %q", tr.Messages[1].ToolCalls[0])
 	}
 }
+
+func TestExtractStepIndex(t *testing.T) {
+	cases := []struct {
+		name   string
+		line   string
+		want   int
+		wantOK bool
+	}{
+		{
+			name:   "first_key_zero",
+			line:   `{"step_index":0,"type":"USER_INPUT"}`,
+			want:   0,
+			wantOK: true,
+		},
+		{
+			name:   "later_key_with_whitespace",
+			line:   `{"type": "PLANNER_RESPONSE", "step_index" : 42, "status": "DONE"}`,
+			want:   42,
+			wantOK: true,
+		},
+		{
+			name:   "ignores_escaped_and_nested_step_index",
+			line:   `{"content":"literal \"step_index\": 999","tool_calls":[{"args":{"step_index":888}}],"step_index":7}`,
+			want:   7,
+			wantOK: true,
+		},
+		{
+			name:   "negative_integer",
+			line:   `{"step_index":-3,"type":"SYSTEM"}`,
+			want:   -3,
+			wantOK: true,
+		},
+		{
+			name:   "unicode_escaped_key_fallback",
+			line:   `{"step\u005findex":15,"type":"PLANNER_RESPONSE"}`,
+			want:   15,
+			wantOK: true,
+		},
+		{
+			name:   "missing_top_level_step_index",
+			line:   `{"content":"\"step_index\":12","nested":{"step_index":12}}`,
+			want:   0,
+			wantOK: false,
+		},
+		{
+			name:   "invalid_non_object",
+			line:   `[1,2,3]`,
+			want:   0,
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := extractStepIndex([]byte(tc.line))
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("extractStepIndex(%s) = (%d, %v), want (%d, %v)", tc.line, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestLoadFullSteps_NeededOnlyAndLastWins(t *testing.T) {
+	dir := t.TempDir()
+	full := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"ignored zero"}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","content":"first attempt"}`,
+		`{"step_index":6,"type":"PLANNER_RESPONSE","content":"ignored six"}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","content":"final attempt"}`,
+		`{"content":"\"step_index\":9","nested":{"step_index":9}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "transcript_full.jsonl"), []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	needed := map[int]struct{}{5: {}, 9: {}}
+	got := loadFullSteps(dir, needed)
+	if len(got) != 1 {
+		t.Fatalf("expected only step 5 retained, got %d entries: %+v", len(got), got)
+	}
+	if !strings.Contains(got[5], `"final attempt"`) {
+		t.Fatalf("expected last-wins entry for step 5, got %q", got[5])
+	}
+	if _, hasZero := got[0]; hasZero {
+		t.Fatal("unneeded step 0 must not be retained")
+	}
+	if _, hasNine := got[9]; hasNine {
+		t.Fatal("nested/string step_index 9 must not match")
+	}
+}
+
+func TestExtractTranscript_NonTruncatedSkipsFullFile(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	convID := "55555555-2222-3333-4444-555555555555"
+	logDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	compact := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Quick check"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"Compact answer"}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","content":"Metadata only truncated","truncated_fields":["metadata"]}`,
+	}, "\n") + "\n"
+	// Make transcript_full.jsonl a directory so opening it would fail if attempted, and embed different content
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(compact), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "transcript_full.jsonl"), []byte("CORRUPT{{{NOT_JSON\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Join(logDir, "transcript_full.jsonl"), 0o644) }()
+
+	tr, err := p.ExtractTranscript(home, "", convID)
+	if err != nil {
+		t.Fatalf("ExtractTranscript failed: %v", err)
+	}
+	if len(tr.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d: %+v", len(tr.Messages), tr.Messages)
+	}
+	if !strings.Contains(tr.Messages[1].Content, "Compact answer") {
+		t.Fatalf("expected compact answer, got %q", tr.Messages[1].Content)
+	}
+}

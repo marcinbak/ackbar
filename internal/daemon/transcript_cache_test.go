@@ -778,3 +778,189 @@ func TestTranscriptCache_ChecklistSeeder(t *testing.T) {
 		t.Fatalf("custom AccountID fallback seed = (%+v, %v, %d)", accItems, accCleared, accHigh)
 	}
 }
+
+type subagentSpyMockProvider struct {
+	MockProvider
+	agentName    string
+	messages     []TranscriptMessage
+	subagentHits atomic.Int32
+}
+
+func (p *subagentSpyMockProvider) Agent() string {
+	return p.agentName
+}
+
+func (p *subagentSpyMockProvider) ExtractTranscript(home, cwd, nativeID string) ([]TranscriptMessage, error) {
+	return p.messages, nil
+}
+
+func (p *subagentSpyMockProvider) ListSubagents(home, cwd, nativeID string) ([]*ActiveSubagent, error) {
+	p.subagentHits.Add(1)
+	return []*ActiveSubagent{
+		{ID: "sub-1", Name: "Worker", State: "running"},
+	}, nil
+}
+
+func TestHandleSessionTranscript_NDJSONTailBeforeAndIncludeSubagents(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+	_ = server.RegisterPlugin(antigravity.New())
+
+	const totalMsgs = 60
+	longContent := strings.Repeat("Z", 12000)
+	msgs := make([]TranscriptMessage, totalMsgs)
+	for i := 0; i < totalMsgs; i++ {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		content := fmt.Sprintf("Message %d", i)
+		if i == totalMsgs-1 || i == 15 {
+			content = fmt.Sprintf("Long %d %s", i, longContent)
+		}
+		msgs[i] = TranscriptMessage{Role: role, Content: content}
+	}
+
+	spy := &subagentSpyMockProvider{
+		agentName: "mock-paged",
+		messages:  msgs,
+	}
+	server.RegisterProvider(spy)
+
+	sessID := "mock-paged:local:paged-1"
+	if err := db.SaveSession(&Session{
+		ID:       sessID,
+		Agent:    "mock-paged",
+		Host:     "local",
+		NativeID: "paged-1",
+		Cwd:      "/tmp",
+	}); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+
+	parseNDJSON := func(body string) (map[string]interface{}, []int, []TranscriptMessage) {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(body), "\n")
+		if len(lines) < 1 {
+			t.Fatalf("empty NDJSON response")
+		}
+		var meta map[string]interface{}
+		if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+			t.Fatalf("invalid meta JSON: %v", err)
+		}
+		indices := make([]int, 0, len(lines)-1)
+		outMsgs := make([]TranscriptMessage, 0, len(lines)-1)
+		for _, line := range lines[1:] {
+			var item struct {
+				Type    string            `json:"type"`
+				Index   int               `json:"index"`
+				Message TranscriptMessage `json:"message"`
+			}
+			if err := json.Unmarshal([]byte(line), &item); err != nil {
+				t.Fatalf("invalid msg JSON: %v", err)
+			}
+			indices = append(indices, item.Index)
+			outMsgs = append(outMsgs, item.Message)
+		}
+		return meta, indices, outMsgs
+	}
+
+	// 1. tail=25 & include_subagents=false: skips ListSubagents, omits subagent keys, streams 59..35 untruncated
+	reqTail := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson&tail=25&include_subagents=false", nil)
+	wTail := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wTail, reqTail)
+	if wTail.Code != http.StatusOK {
+		t.Fatalf("tail status = %d: %s", wTail.Code, wTail.Body.String())
+	}
+	if spy.subagentHits.Load() != 0 {
+		t.Fatalf("include_subagents=false must not invoke ListSubagents, got %d", spy.subagentHits.Load())
+	}
+	metaTail, idxTail, msgsTail := parseNDJSON(wTail.Body.String())
+	if int(metaTail["total"].(float64)) != 60 || int(metaTail["window_start"].(float64)) != 35 || int(metaTail["window_end"].(float64)) != 60 || metaTail["has_more"] != true {
+		t.Fatalf("unexpected tail meta: %+v", metaTail)
+	}
+	if _, hasSub := metaTail["running_subagents"]; hasSub {
+		t.Fatalf("expected running_subagents omitted when include_subagents=false")
+	}
+	if _, hasSub := metaTail["subagents"]; hasSub {
+		t.Fatalf("expected subagents omitted when include_subagents=false")
+	}
+	if len(idxTail) != 25 || idxTail[0] != 59 || idxTail[len(idxTail)-1] != 35 {
+		t.Fatalf("unexpected tail indices: len=%d first=%d last=%d", len(idxTail), idxTail[0], idxTail[len(idxTail)-1])
+	}
+	if len(msgsTail[0].Content) <= 10000 {
+		t.Fatalf("expected long tail message untruncated (>10000 chars), got len=%d", len(msgsTail[0].Content))
+	}
+
+	// 2. before=35 & limit=25 & include_subagents=false: streams 34..10 without char truncation
+	reqBefore1 := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson&before=35&limit=25&include_subagents=false", nil)
+	wBefore1 := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wBefore1, reqBefore1)
+	if wBefore1.Code != http.StatusOK {
+		t.Fatalf("before1 status = %d", wBefore1.Code)
+	}
+	if spy.subagentHits.Load() != 0 {
+		t.Fatalf("include_subagents=false on before page must not invoke ListSubagents")
+	}
+	metaB1, idxB1, msgsB1 := parseNDJSON(wBefore1.Body.String())
+	if int(metaB1["total"].(float64)) != 60 || int(metaB1["window_start"].(float64)) != 10 || int(metaB1["window_end"].(float64)) != 35 || metaB1["has_more"] != true {
+		t.Fatalf("unexpected before1 meta: %+v", metaB1)
+	}
+	if len(idxB1) != 25 || idxB1[0] != 34 || idxB1[len(idxB1)-1] != 10 {
+		t.Fatalf("unexpected before1 indices: %v", idxB1)
+	}
+	// Message 15 is at offset 34 - 15 = 19
+	if len(msgsB1[19].Content) <= 10000 {
+		t.Fatalf("expected long message 15 untruncated (>10000 chars), got len=%d", len(msgsB1[19].Content))
+	}
+
+	// 3. before=10 & limit=25: streams remaining 9..0 with has_more=false
+	reqBefore2 := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson&before=10&limit=25&include_subagents=false", nil)
+	wBefore2 := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wBefore2, reqBefore2)
+	metaB2, idxB2, _ := parseNDJSON(wBefore2.Body.String())
+	if int(metaB2["window_start"].(float64)) != 0 || int(metaB2["window_end"].(float64)) != 10 || metaB2["has_more"] != false {
+		t.Fatalf("unexpected before2 meta: %+v", metaB2)
+	}
+	if len(idxB2) != 10 || idxB2[0] != 9 || idxB2[len(idxB2)-1] != 0 {
+		t.Fatalf("unexpected before2 indices: %v", idxB2)
+	}
+
+	// 4. JSON with include_subagents=false omits subagent keys and skips ListSubagents
+	reqJSONNoSub := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=json&include_subagents=false", nil)
+	wJSONNoSub := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wJSONNoSub, reqJSONNoSub)
+	var jsonNoSub map[string]interface{}
+	if err := json.Unmarshal(wJSONNoSub.Body.Bytes(), &jsonNoSub); err != nil {
+		t.Fatalf("unmarshal jsonNoSub failed: %v", err)
+	}
+	if _, hasSub := jsonNoSub["running_subagents"]; hasSub {
+		t.Fatalf("JSON include_subagents=false must omit running_subagents")
+	}
+	if spy.subagentHits.Load() != 0 {
+		t.Fatalf("expected 0 ListSubagents calls after include_subagents=false requests, got %d", spy.subagentHits.Load())
+	}
+
+	// 5. Default NDJSON (no tail/before, default include_subagents=true) streams full history and populates subagents
+	reqDefault := httptest.NewRequest(http.MethodGet, "/v1/sessions/transcript?id="+sessID+"&format=ndjson", nil)
+	wDefault := httptest.NewRecorder()
+	server.Mux().ServeHTTP(wDefault, reqDefault)
+	metaDef, idxDef, _ := parseNDJSON(wDefault.Body.String())
+	if int(metaDef["total"].(float64)) != 60 || int(metaDef["window_start"].(float64)) != 0 || int(metaDef["window_end"].(float64)) != 60 || metaDef["has_more"] != false {
+		t.Fatalf("unexpected default meta: %+v", metaDef)
+	}
+	if len(idxDef) != 60 || idxDef[0] != 59 || idxDef[59] != 0 {
+		t.Fatalf("expected full 59..0 stream on default NDJSON, got len=%d", len(idxDef))
+	}
+	if _, hasSub := metaDef["running_subagents"]; !hasSub {
+		t.Fatalf("expected running_subagents present by default")
+	}
+	if spy.subagentHits.Load() == 0 {
+		t.Fatalf("expected default NDJSON request to invoke ListSubagents")
+	}
+}

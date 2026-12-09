@@ -46,6 +46,7 @@ func TestGetFS(t *testing.T) {
 		"js/tasks-dnd.js",
 		"js/terminal.js",
 		"js/theme.js",
+		"js/transcript-cache.js",
 		"js/tree.js",
 		"js/utils.js",
 		"icons/favicon-32.png",
@@ -934,4 +935,47 @@ func TestSidebarWidthPersistence_Web(t *testing.T) {
 		"saveStoredSidebarWidth(",
 		"--sidebar-width",
 	})
+}
+
+func TestSessionHistorySpeedup_Web(t *testing.T) {
+	embeddedFS := web.GetFS()
+
+	readEmbedded := func(path string) string {
+		t.Helper()
+		f, err := embeddedFS.Open(path)
+		if err != nil {
+			t.Fatalf("failed to open %s: %v", path, err)
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", path, err)
+		}
+		return string(b)
+	}
+
+	styleCSS := readEmbedded("style.css")
+	for _, expected := range []string{
+		".chat-messages-container:not(.is-loading):empty::before",
+		".chat-history-loading",
+		".chat-history-loading-spinner",
+		".chat-history-loading-label",
+	} {
+		if !strings.Contains(styleCSS, expected) {
+			t.Errorf("expected style.css to contain %q", expected)
+		}
+	}
+
+	chatJS := readEmbedded("js/chat.js")
+	for _, expected := range []string{
+		"from './transcript-cache.js'",
+		"showTranscriptLoadingState",
+		"clearTranscriptLoadingState",
+		"fetchOlderTranscriptPage",
+		"include_subagents=false",
+	} {
+		if !strings.Contains(chatJS, expected) {
+			t.Errorf("expected js/chat.js to contain %q", expected)
+		}
+	}
 }
