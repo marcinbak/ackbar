@@ -787,3 +787,202 @@ read -r hold_line
 		})
 	})
 }
+
+func TestParseHeadlessStream_OnTurnContentAllowlist(t *testing.T) {
+	t.Run("non-content events never invoke onTurnContent", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}`,
+			`{"type":"stream_event","event":{"type":"ping"}}`,
+			`{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}`,
+			`{"type":"stream_event","event":{"type":"message_stop"}}`,
+			`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+			`{"type":"ping"}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+			`{"type":"message_stop"}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"system","subtype":"status","status":"compacting"}`,
+			`{"type":"keep_alive"}`,
+			`{"type":"control_response","response":{"subtype":"success"}}`,
+			`{"type":"control_cancel_request","request_id":"req_1"}`,
+			`{"type":"init"}`,
+			`{"type":"user","message":{"role":"user","content":""}}`,
+			`{"type":"user","message":{"role":"user","content":"synthetic prompt echo without local command"}}`,
+			`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"plain text item"}]}}`,
+			`{"type":"unknown_future_event","payload":{"x":1}}`,
+		}, "\n") + "\n"
+
+		var turnContentCalls int
+		var emitted []ChatStreamEvent
+		_, _, hadErr := parseHeadlessStream("s-allowlist-neg", strings.NewReader(stream), streamParseHooks{
+			emitTurnComplete: true,
+			emit:             func(evt ChatStreamEvent) { emitted = append(emitted, evt) },
+			onTurnContent:    func() { turnContentCalls++ },
+		})
+		if hadErr {
+			t.Fatalf("expected hadErr=false")
+		}
+		if turnContentCalls != 0 {
+			t.Fatalf("expected 0 onTurnContent calls for non-content events, got %d", turnContentCalls)
+		}
+		if len(emitted) != 0 {
+			t.Fatalf("expected 0 emitted events, got %+v", emitted)
+		}
+	})
+
+	t.Run("allowlisted and qualifying user events invoke onTurnContent", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			line          string
+			wantCalls     int
+			wantEmitFirst bool
+		}{
+			{name: "message_start", line: `{"type":"message_start","message":{"id":"m1","role":"assistant"}}`, wantCalls: 1},
+			{name: "content_block_start", line: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`, wantCalls: 1},
+			{name: "content_block_delta", line: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`, wantCalls: 1},
+			{name: "assistant", line: `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, wantCalls: 1},
+			{name: "tool_result", line: `{"type":"tool_result","tool_use_id":"tu1","content":"ok"}`, wantCalls: 1},
+			{name: "control_request", line: `{"type":"control_request","request_id":"cr1","request":{"subtype":"can_use_tool","tool_name":"Bash"}}`, wantCalls: 1},
+			{name: "error", line: `{"type":"error","error":{"message":"boom"}}`, wantCalls: 1},
+			{name: "result", line: `{"type":"result","result":"done","is_error":false}`, wantCalls: 1},
+			{name: "user tool_result", line: `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]}}`, wantCalls: 1, wantEmitFirst: true},
+			{name: "user local-command-stdout", line: `{"type":"user","message":{"role":"user","content":"<local-command-stdout>cmd out</local-command-stdout>"}}`, wantCalls: 1, wantEmitFirst: true},
+			{name: "user local-command-stderr array", line: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<local-command-stderr>cmd err</local-command-stderr>"}]}}`, wantCalls: 1, wantEmitFirst: true},
+			{name: "sidechain user tool_result", line: `{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"sc"}]}}`, wantCalls: 0},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls int
+				var trace []string
+				parseHeadlessStream("s-allowlist-pos", strings.NewReader(tc.line+"\n"), streamParseHooks{
+					emitTurnComplete: true,
+					onTurnContent: func() {
+						calls++
+						trace = append(trace, "onTurnContent")
+					},
+					emit: func(ChatStreamEvent) {
+						trace = append(trace, "emit")
+					},
+				})
+				if calls != tc.wantCalls {
+					t.Fatalf("%s: expected %d onTurnContent calls, got %d", tc.name, tc.wantCalls, calls)
+				}
+				if tc.wantEmitFirst && (len(trace) < 2 || trace[0] != "onTurnContent" || trace[1] != "emit") {
+					t.Fatalf("%s: expected onTurnContent before emit, got %v", tc.name, trace)
+				}
+			})
+		}
+	})
+}
+
+func TestBgTasks_NonContentEventsDoNotOpenSyntheticBgTurn(t *testing.T) {
+	tmpDir := t.TempDir()
+	noiseGate := filepath.Join(tmpDir, "noise.gate")
+	noiseDone := filepath.Join(tmpDir, "noise.done")
+	realGate := filepath.Join(tmpDir, "real.gate")
+	installScriptMockClaude(t, fmt.Sprintf(`
+read -r turn1
+echo '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Turn 1 done."}}'
+echo '{"type":"result","result":"Turn 1 done.","is_error":false}'
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}'
+echo '{"type":"stream_event","event":{"type":"ping"}}'
+echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}'
+echo '{"type":"stream_event","event":{"type":"message_stop"}}'
+echo '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+echo '{"type":"user","message":{"role":"user","content":""}}'
+echo '{"type":"user","message":{"role":"user","content":"synthetic prompt echo"}}'
+echo '{"type":"unknown_future_event","payload":{"ignored":true}}'
+touch %q
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Real unsolicited assistant output"}]}}'
+echo '{"type":"result","result":"Real unsolicited assistant output","is_error":false}'
+read -r hold_line
+`, noiseGate, noiseDone, realGate))
+
+	db, _ := InitDB(filepath.Join(tmpDir, "test.db"))
+	defer db.Close()
+	srv := NewServer(db)
+	defer srv.headless.ShutdownAllWorkers(time.Second)
+
+	sess := newTestHeadlessSession("claude-code:local:bg-noise-filter", "bg-noise-filter", tmpDir, StateIdle)
+	_ = db.SaveSession(sess)
+
+	if err := srv.headless.RunTurn(context.Background(), sess, "Turn 1"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	waitForWorkerCond(t, 5*time.Second, "Turn 1 idle_warm", func() bool {
+		cur, _ := db.GetSession(sess.ID)
+		return cur != nil && cur.State == StateIdle && !srv.headless.IsRunning(sess.ID) && srv.headless.HasWarmWorker(sess.ID)
+	})
+
+	srv.headless.mu.RLock()
+	wh := srv.headless.warmWorkers[sess.ID]
+	srv.headless.mu.RUnlock()
+	if wh == nil {
+		t.Fatalf("expected warm worker handle")
+	}
+
+	sub, cleanup := srv.headless.SubscribeWithReplay(sess.ID, "", 0, sess.Agent)
+	defer cleanup()
+
+	_ = os.WriteFile(noiseGate, []byte("go"), 0600)
+	waitForWorkerCond(t, 5*time.Second, "mock emitted noise events", func() bool {
+		_, err := os.Stat(noiseDone)
+		return err == nil
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	pingResp, pErr := callWorkerSocket(wh.SocketPath, workerIPCReq{Op: "ping"}, time.Second)
+	if pErr != nil || pingResp == nil || !pingResp.OK {
+		t.Fatalf("expected worker ping OK after noise events, got %+v err=%v", pingResp, pErr)
+	}
+	if pingResp.State != "idle_warm" || pingResp.TurnID != "" {
+		t.Fatalf("expected worker to remain idle_warm with empty TurnID after noise events, got state=%q turnID=%q", pingResp.State, pingResp.TurnID)
+	}
+	if srv.headless.IsRunning(sess.ID) {
+		t.Fatalf("expected session not to be running after non-content noise events")
+	}
+	for {
+		select {
+		case evt := <-sub:
+			if strings.HasPrefix(evt.TurnID, "turn_bg_") {
+				t.Fatalf("unexpected synthetic turn_bg_* event from non-content noise: %+v", evt)
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	_ = os.WriteFile(realGate, []byte("go"), 0600)
+
+	var bgTurnID string
+	var seenDelta, seenComplete bool
+	deadline := time.After(5 * time.Second)
+	for !seenDelta || !seenComplete {
+		select {
+		case evt := <-sub:
+			if strings.HasPrefix(evt.TurnID, "turn_bg_") {
+				bgTurnID = evt.TurnID
+				if evt.Type == "text_delta" && strings.Contains(evt.Text, "Real unsolicited assistant output") {
+					seenDelta = true
+				}
+				if evt.Type == "turn_complete" {
+					seenComplete = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for real unsolicited turn_bg_* delta/complete (bgTurnID=%q delta=%v complete=%v)", bgTurnID, seenDelta, seenComplete)
+		}
+	}
+
+	waitForWorkerCond(t, 5*time.Second, "session back to StateIdle after real unsolicited turn", func() bool {
+		cur, _ := db.GetSession(sess.ID)
+		return cur != nil && cur.State == StateIdle && !srv.headless.IsRunning(sess.ID)
+	})
+}
