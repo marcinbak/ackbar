@@ -19,6 +19,7 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 
 	// 1. Verify all 5 Supervisor Session Control tools exist in GetRegisteredTools()
 	requiredTools := []string{
+		"list_workspaces",
 		"list_sessions",
 		"get_session_output",
 		"send_session_input",
@@ -37,6 +38,12 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 	}
 
 	// Verify schemas
+	if prop, ok := toolsByName["list_workspaces"].InputSchema.Properties["federated"]; !ok || prop.Type != "boolean" {
+		t.Errorf("expected boolean federated property on list_workspaces, got %+v (ok=%v)", prop, ok)
+	}
+	if !strings.Contains(toolsByName["spawn_session"].Description, "list_workspaces") {
+		t.Errorf("expected spawn_session description to reference list_workspaces, got %q", toolsByName["spawn_session"].Description)
+	}
 	if _, ok := toolsByName["list_sessions"].InputSchema.Properties["federated"]; !ok {
 		t.Errorf("expected federated property on list_sessions")
 	}
@@ -68,6 +75,7 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		lastHandoverPayload map[string]any
 		lastBoundPayload    map[string]any
 		lastTasksPayload    map[string]any
+		lastWorkspacesQuery string
 	)
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +201,29 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		if r.URL.Path == "/v1/sessions/bind-supervisor" && r.Method == http.MethodPost {
 			_ = json.NewDecoder(r.Body).Decode(&lastBoundPayload)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "bound", "bound_id": lastBoundPayload["session_id"]})
+			return
+		}
+
+		// GET /v1/workspaces
+		if r.URL.Path == "/v1/workspaces" && r.Method == http.MethodGet {
+			lastWorkspacesQuery = r.URL.RawQuery
+			workspaces := []map[string]any{
+				{
+					"id":   "ws_modemobile",
+					"name": "Modemobile",
+					"projects": []map[string]any{
+						{
+							"id":   "prj_ngl",
+							"name": "NGL",
+							"subprojects": []map[string]any{
+								{"id": "sub_android", "name": "ngl-android"},
+								{"id": "sub_ios", "name": "ngl-ios"},
+							},
+						},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(workspaces)
 			return
 		}
 
@@ -565,6 +596,37 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		// and already has node_path: "Personal/Ackbar", it should NOT re-bind!
 		if lastBoundPayload != nil {
 			t.Errorf("expected already-bound supervisor not to be re-bound, but got: %+v", lastBoundPayload)
+		}
+	})
+
+	t.Run("list_workspaces formats hierarchy tree and passes federated param", func(t *testing.T) {
+		lastWorkspacesQuery = ""
+		res, err := ExecuteTool(ctx, client, "list_workspaces", map[string]any{})
+		if err != nil || res.IsError {
+			t.Fatalf("list_workspaces failed: err=%v res=%+v", err, res)
+		}
+		if lastWorkspacesQuery != "include_tree=true" {
+			t.Errorf("expected query 'include_tree=true', got %q", lastWorkspacesQuery)
+		}
+		text := res.Content[0].Text
+		for _, want := range []string{
+			"Modemobile", "ws_modemobile",
+			"NGL", "prj_ngl", "Modemobile/NGL",
+			"ngl-android", "sub_android", "Modemobile/NGL/ngl-android",
+			"ngl-ios", "sub_ios", "Modemobile/NGL/ngl-ios",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("expected %q in list_workspaces output, got:\n%s", want, text)
+			}
+		}
+
+		lastWorkspacesQuery = ""
+		resFed, err := ExecuteTool(ctx, client, "list_workspaces", map[string]any{"federated": true})
+		if err != nil || resFed.IsError {
+			t.Fatalf("list_workspaces federated failed: err=%v res=%+v", err, resFed)
+		}
+		if lastWorkspacesQuery != "include_tree=true&federated=true" {
+			t.Errorf("expected query 'include_tree=true&federated=true', got %q", lastWorkspacesQuery)
 		}
 	})
 }

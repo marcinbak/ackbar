@@ -659,67 +659,149 @@ func dirExists(path string) bool {
 	return info.IsDir()
 }
 
-func expandPath(path string) string {
+func expandPathWithHome(path, home string) string {
 	if path == "" {
 		return ""
 	}
 	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err == nil {
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home != "" {
 			path = filepath.Join(home, path[2:])
+		}
+	} else if path == "~" {
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home != "" {
+			path = home
 		}
 	}
 	cleaned := filepath.Clean(path)
 	if eval, err := filepath.EvalSymlinks(cleaned); err == nil {
 		return eval
 	}
+	// Resolve existing ancestor symlinks (e.g. /var -> /private/var on macOS) when target dir does not exist yet.
+	if resolved, err := resolvePathWithExistingSymlinks(cleaned); err == nil {
+		return resolved
+	}
 	return cleaned
 }
 
-func sameOrSubDir(cwd, projDir string) bool {
-	if cwd == "" || projDir == "" {
-		return false
-	}
-	c := expandPath(cwd)
-	p := expandPath(projDir)
+func expandPath(path string) string {
+	return expandPathWithHome(path, "")
+}
 
-	if c == p {
-		return true
+func sameOrSubDirWithHome(cwd, projDir, home string) (string, bool) {
+	if cwd == "" || projDir == "" {
+		return "", false
 	}
-	if strings.HasPrefix(c, p+"/") {
-		return true
+	c := expandPathWithHome(cwd, home)
+	p := expandPathWithHome(projDir, home)
+	if c == "" || p == "" {
+		return "", false
 	}
-	return false
+	if c == p || strings.HasPrefix(c, p+"/") {
+		return p, true
+	}
+	return "", false
+}
+
+func sameOrSubDir(cwd, projDir string) bool {
+	_, ok := sameOrSubDirWithHome(cwd, projDir, "")
+	return ok
 }
 
 func (s *Server) resolveSessionNodePath(cwd string) string {
-	if cwd == "" {
-		return ""
-	}
-	nodes, err := s.db.ListNodes()
-	if err != nil || len(nodes) == 0 {
+	if s == nil || s.db == nil || cwd == "" {
 		return ""
 	}
 
-	// 1. Longest exact or sub-directory match against registered node.ProjectDir or matching NodeHostPath for current host
+	home := s.effectiveHomeDir()
 	var bestMatch string
 	var bestLen int
-	for _, n := range nodes {
-		if n.ProjectDir != "" && sameOrSubDir(cwd, n.ProjectDir) {
-			if len(n.ProjectDir) > bestLen {
-				bestMatch = n.Path
-				bestLen = len(n.ProjectDir)
+	var bestDepth int
+
+	// 1. Longest/deepest match against managed workspace hierarchy directories and ProjectDir overrides.
+	if workspaces, err := s.db.ListWorkspaces(true); err == nil && len(workspaces) > 0 {
+		wsRoot, rootErr := s.workspacesRoot()
+		checkCandidate := func(nodePath, dir string, depth int) {
+			if nodePath == "" || dir == "" {
+				return
+			}
+			if normDir, ok := sameOrSubDirWithHome(cwd, dir, home); ok {
+				if len(normDir) > bestLen || (len(normDir) == bestLen && depth > bestDepth) {
+					bestMatch = nodePath
+					bestLen = len(normDir)
+					bestDepth = depth
+				}
+			}
+		}
+
+		for _, ws := range workspaces {
+			wsValid := ValidateHierarchyName(ws.Name) == nil
+			if rootErr == nil && wsValid {
+				checkCandidate(ws.Name, filepath.Join(wsRoot, ws.Name), 1)
+			}
+			for _, proj := range ws.Projects {
+				projNodePath := formatHierarchyNodePath(&ws, &proj, nil)
+				projValid := wsValid && ValidateHierarchyName(proj.Name) == nil
+				if rootErr == nil && projValid {
+					checkCandidate(projNodePath, filepath.Join(wsRoot, ws.Name, proj.Name), 2)
+				}
+				if proj.ProjectDir != "" {
+					checkCandidate(projNodePath, proj.ProjectDir, 2)
+				}
+				for _, sub := range proj.Subprojects {
+					subNodePath := formatHierarchyNodePath(&ws, &proj, &sub)
+					subValid := projValid && ValidateHierarchyName(sub.Name) == nil
+					if rootErr == nil && subValid && (sub.Subpath == "" || sub.GitURL != "") {
+						checkCandidate(subNodePath, filepath.Join(wsRoot, ws.Name, proj.Name, sub.Name), 3)
+					}
+					if sub.Subpath != "" {
+						if cleanSub, sErr := validateSubpath(sub.Subpath); sErr == nil && cleanSub != "" {
+							subRel := filepath.FromSlash(cleanSub)
+							if rootErr == nil && projValid {
+								if sub.GitURL == "" {
+									checkCandidate(subNodePath, filepath.Join(wsRoot, ws.Name, proj.Name, subRel), 3)
+								} else if subValid {
+									checkCandidate(subNodePath, filepath.Join(wsRoot, ws.Name, proj.Name, sub.Name, subRel), 3)
+								}
+							}
+							if proj.ProjectDir != "" && sub.GitURL == "" {
+								checkCandidate(subNodePath, filepath.Join(expandPathWithHome(proj.ProjectDir, home), subRel), 3)
+							}
+						}
+					}
+					if sub.ProjectDir != "" {
+						checkCandidate(subNodePath, sub.ProjectDir, 3)
+					}
+				}
 			}
 		}
 	}
 
-	if hostPaths, err := s.db.ListNodeHostPaths(""); err == nil {
+	// 2. Longest exact or sub-directory match against registered node.ProjectDir or matching NodeHostPath for current host.
+	nodes, err := s.db.ListNodes()
+	if err == nil {
+		for _, n := range nodes {
+			if n.ProjectDir != "" {
+				if normDir, ok := sameOrSubDirWithHome(cwd, n.ProjectDir, home); ok && len(normDir) > bestLen {
+					bestMatch = n.Path
+					bestLen = len(normDir)
+				}
+			}
+		}
+	}
+
+	if hostPaths, hpErr := s.db.ListNodeHostPaths(""); hpErr == nil {
 		for _, nhp := range hostPaths {
 			if s.isLocalHost(nhp.Host) || nhp.Host == s.HostName() || nhp.Host == "local" || nhp.Host == "" {
-				if nhp.ProjectDir != "" && sameOrSubDir(cwd, nhp.ProjectDir) {
-					if len(nhp.ProjectDir) > bestLen {
+				if nhp.ProjectDir != "" {
+					if normDir, ok := sameOrSubDirWithHome(cwd, nhp.ProjectDir, home); ok && len(normDir) > bestLen {
 						bestMatch = nhp.NodePath
-						bestLen = len(nhp.ProjectDir)
+						bestLen = len(normDir)
 					}
 				}
 			}
@@ -729,38 +811,83 @@ func (s *Server) resolveSessionNodePath(cwd string) string {
 		return bestMatch
 	}
 
-	// 2. Segment match: check from leaf to group prefixes
+	if err != nil || len(nodes) == 0 {
+		return ""
+	}
+
+	// 3. Segment match: pick the rightmost cwd segment match, breaking ties by deeper node path.
 	cleanCwd := strings.ToLower(filepath.Clean(cwd))
 	cwdParts := strings.Split(cleanCwd, string(filepath.Separator))
 
-	// Check if any registered node leaf matches cwd (e.g. "ngl-android" in "Modemobile/NGL/ngl-android")
+	bestIdx := -1
+	bestSegs := 0
+	bestPathLen := 0
 	for _, n := range nodes {
 		leaf := strings.ToLower(filepath.Base(n.Path))
-		if len(leaf) > 3 {
-			for _, part := range cwdParts {
-				if part == leaf {
-					return n.Path
+		if len(leaf) <= 3 {
+			continue
+		}
+		for i := len(cwdParts) - 1; i >= 0; i-- {
+			if cwdParts[i] == leaf {
+				segs := strings.Count(n.Path, "/") + 1
+				if i > bestIdx || (i == bestIdx && (segs > bestSegs || (segs == bestSegs && len(n.Path) > bestPathLen))) {
+					bestMatch = n.Path
+					bestIdx = i
+					bestSegs = segs
+					bestPathLen = len(n.Path)
 				}
+				break
 			}
 		}
 	}
+	if bestMatch != "" {
+		return bestMatch
+	}
 
-	// Check if any group prefix matches cwd (e.g. "Modemobile" in "/home/dev4u/Work/modemobile")
+	bestPrefixIdx := -1
+	bestPrefixSegs := 0
+	bestPrefixLen := 0
+	bestNodeSegs := 0
+	bestNodeLen := 0
 	for _, n := range nodes {
 		parts := strings.Split(n.Path, "/")
-		for _, seg := range parts {
+		nodeSegs := len(parts)
+		for j, seg := range parts {
 			segLower := strings.ToLower(seg)
-			if len(segLower) > 3 {
-				for _, part := range cwdParts {
-					if part == segLower {
-						return seg
+			if len(segLower) <= 3 {
+				continue
+			}
+			for i := len(cwdParts) - 1; i >= 0; i-- {
+				if cwdParts[i] == segLower {
+					prefix := strings.Join(parts[:j+1], "/")
+					prefixSegs := j + 1
+					better := i > bestPrefixIdx
+					if i == bestPrefixIdx {
+						if prefixSegs != bestPrefixSegs {
+							better = prefixSegs > bestPrefixSegs
+						} else if len(prefix) != bestPrefixLen {
+							better = len(prefix) > bestPrefixLen
+						} else if nodeSegs != bestNodeSegs {
+							better = nodeSegs > bestNodeSegs
+						} else {
+							better = len(n.Path) > bestNodeLen
+						}
 					}
+					if better {
+						bestMatch = prefix
+						bestPrefixIdx = i
+						bestPrefixSegs = prefixSegs
+						bestPrefixLen = len(prefix)
+						bestNodeSegs = nodeSegs
+						bestNodeLen = len(n.Path)
+					}
+					break
 				}
 			}
 		}
 	}
 
-	return ""
+	return bestMatch
 }
 
 func (s *Server) handleEditorOpen(w http.ResponseWriter, r *http.Request) {

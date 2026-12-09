@@ -668,8 +668,21 @@ func GetRegisteredTools() []Tool {
 			},
 		},
 		{
+			Name:        "list_workspaces",
+			Description: "List workspaces, projects, and subprojects with their IDs (workspace_id, project_id, subproject_id) and canonical node_path values.",
+			InputSchema: ToolInputSchema{
+				Type: "object",
+				Properties: map[string]PropertyDef{
+					"federated": {
+						Type:        "boolean",
+						Description: "If true, sync workspace hierarchy from federated peer hosts before listing (default false).",
+					},
+				},
+			},
+		},
+		{
 			Name:        "spawn_session",
-			Description: "Spawn a new agent session on a local or remote host (or 'auto' via capability & 75/25 weighted load balancing) with an initial prompt or task assignment.",
+			Description: "Spawn a new agent session on a local or remote host (or 'auto' via capability & 75/25 weighted load balancing) with an initial prompt or task assignment. Use list_workspaces to discover workspace_id, project_id, subproject_id, and canonical node_path values.",
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -793,6 +806,8 @@ func ExecuteTool(ctx context.Context, client *DaemonClient, name string, args ma
 		return executeBindSupervisorSession(ctx, client, args)
 	case "list_hosts":
 		return executeListHosts(ctx, client, args)
+	case "list_workspaces":
+		return executeListWorkspaces(ctx, client, args)
 	case "list_sessions":
 		return executeListSessions(ctx, client, args)
 	case "get_session_output":
@@ -2059,6 +2074,61 @@ func executeListHosts(ctx context.Context, client *DaemonClient, args map[string
 	sb.WriteString("\n```\n")
 	return &CallToolResult{
 		Content: []ToolContent{{Type: "text", Text: sb.String()}},
+	}, nil
+}
+
+func executeListWorkspaces(ctx context.Context, client *DaemonClient, args map[string]any) (*CallToolResult, error) {
+	federated, _ := getBool(args, "federated")
+	endpoint := "/v1/workspaces?include_tree=true"
+	if federated {
+		endpoint += "&federated=true"
+	}
+
+	var workspaces []map[string]any
+	if err := client.doRequest(ctx, http.MethodGet, endpoint, nil, &workspaces); err != nil {
+		return formatError(fmt.Sprintf("Failed to list workspaces: %v", err)), nil
+	}
+
+	if len(workspaces) == 0 {
+		return &CallToolResult{
+			Content: []ToolContent{{Type: "text", Text: "No workspaces found."}},
+		}, nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Found %d workspace(s):\n\n", len(workspaces)))
+	for _, ws := range workspaces {
+		wsID := getString(ws, "id")
+		wsName := getString(ws, "name")
+		sb.WriteString(fmt.Sprintf("- **%s** (`%s`)\n", wsName, wsID))
+
+		projects, _ := ws["projects"].([]any)
+		for _, projItem := range projects {
+			proj, ok := projItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			projID := getString(proj, "id")
+			projName := getString(proj, "name")
+			projNodePath := wsName + "/" + projName
+			sb.WriteString(fmt.Sprintf("  - **%s** (`%s`) — node_path: `%s`\n", projName, projID, projNodePath))
+
+			subs, _ := proj["subprojects"].([]any)
+			for _, subItem := range subs {
+				sub, ok := subItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				subID := getString(sub, "id")
+				subName := getString(sub, "name")
+				subNodePath := projNodePath + "/" + subName
+				sb.WriteString(fmt.Sprintf("    - **%s** (`%s`) — node_path: `%s`\n", subName, subID, subNodePath))
+			}
+		}
+	}
+
+	return &CallToolResult{
+		Content: []ToolContent{{Type: "text", Text: strings.TrimRight(sb.String(), "\n")}},
 	}, nil
 }
 

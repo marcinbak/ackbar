@@ -1154,3 +1154,240 @@ func TestBackfillHierarchyGitURLs_SessionCwdFallbackSkipsEmptyManagedDir(t *test
 		t.Fatalf("proj.GitURL = %q, want https://github.com/dev4u/ackbar.git", got.GitURL)
 	}
 }
+
+func TestHandleSpawn_ExplicitCwdHierarchyResolution(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "explicit_cwd_hierarchy.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	srv.homeDir = t.TempDir()
+	wsRoot := filepath.Join(t.TempDir(), "workspaces-root")
+	if err := db.SetSetting("workspaces_root", wsRoot); err != nil {
+		t.Fatalf("SetSetting workspaces_root: %v", err)
+	}
+
+	if err := db.SaveAccount(&AgentAccount{
+		ID:    "claude-code:work",
+		Agent: "claude-code",
+		Name:  "work",
+	}); err != nil {
+		t.Fatalf("SaveAccount: %v", err)
+	}
+
+	ws := &Workspace{
+		Name:          "Modemobile",
+		AgentAccounts: map[string]string{"claude-code": "claude-code:work"},
+	}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	wsOther := &Workspace{Name: "Personal"}
+	if err := db.CreateWorkspace(wsOther); err != nil {
+		t.Fatalf("CreateWorkspace wsOther: %v", err)
+	}
+
+	// Stale Linux project_dir values verify managed workspacesRoot matching takes over cleanly on macOS/other hosts.
+	proj := &Project{
+		WorkspaceID: ws.ID,
+		Name:        "NGL",
+		ProjectDir:  "/home/dev4u/Work/Modemobile/NGL",
+	}
+	if err := db.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sub := &Subproject{
+		ProjectID:  proj.ID,
+		Name:       "ngl-android",
+		ProjectDir: "/home/dev4u/Work/Modemobile/NGL/ngl-android",
+	}
+	if err := db.CreateSubproject(sub); err != nil {
+		t.Fatalf("CreateSubproject: %v", err)
+	}
+
+	// Root tree_nodes row must not shadow deeper managed subproject directory.
+	if err := db.SaveNode(&TreeNode{Path: "Modemobile", ProjectDir: ""}); err != nil {
+		t.Fatalf("SaveNode root: %v", err)
+	}
+
+	spawn := func(payload map[string]any) (*httptest.ResponseRecorder, *Session) {
+		t.Helper()
+		payload["agent"] = "claude-code"
+		payload["engine_type"] = EngineHeadless
+		body, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		srv.handleSpawn(rec, req)
+		if rec.Code != http.StatusOK {
+			return rec, nil
+		}
+		var out struct {
+			Session *Session `json:"session"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode spawn response: %v", err)
+		}
+		return rec, out.Session
+	}
+
+	// 1. Explicit cwd + node_path populates all 3 IDs, canonicalizes node_path, applies workspace account, and preserves cwd.
+	customWorktree := filepath.Join(t.TempDir(), "ngl-android-worktree")
+	if err := os.MkdirAll(customWorktree, 0755); err != nil {
+		t.Fatalf("mkdir customWorktree: %v", err)
+	}
+	rec, sess := spawn(map[string]any{
+		"cwd":       customWorktree,
+		"node_path": "modemobile/ngl/ngl-android",
+	})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("spawn with cwd + node_path failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if sess.Cwd != customWorktree {
+		t.Fatalf("sess.Cwd = %q, want preserved %q", sess.Cwd, customWorktree)
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != proj.ID || sess.SubprojectID != sub.ID {
+		t.Fatalf("expected ws=%q prj=%q sub=%q, got ws=%q prj=%q sub=%q", ws.ID, proj.ID, sub.ID, sess.WorkspaceID, sess.ProjectID, sess.SubprojectID)
+	}
+	if sess.NodePath != "Modemobile/NGL/ngl-android" {
+		t.Fatalf("sess.NodePath = %q, want Modemobile/NGL/ngl-android", sess.NodePath)
+	}
+	if sess.AccountID != "claude-code:work" {
+		t.Fatalf("sess.AccountID = %q, want claude-code:work", sess.AccountID)
+	}
+
+	// 2. Explicit cwd only under <workspacesRoot>/Modemobile/NGL/ngl-android resolves node_path, all 3 IDs, and workspace account.
+	managedAndroidDir := filepath.Join(wsRoot, "Modemobile", "NGL", "ngl-android")
+	if err := os.MkdirAll(managedAndroidDir, 0755); err != nil {
+		t.Fatalf("mkdir managedAndroidDir: %v", err)
+	}
+	rec, sess = spawn(map[string]any{"cwd": managedAndroidDir})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("spawn with cwd only failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if sess.Cwd != managedAndroidDir {
+		t.Fatalf("sess.Cwd = %q, want %q", sess.Cwd, managedAndroidDir)
+	}
+	if sess.NodePath != "Modemobile/NGL/ngl-android" {
+		t.Fatalf("sess.NodePath = %q, want Modemobile/NGL/ngl-android", sess.NodePath)
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != proj.ID || sess.SubprojectID != sub.ID {
+		t.Fatalf("expected all 3 IDs populated, got ws=%q prj=%q sub=%q", sess.WorkspaceID, sess.ProjectID, sess.SubprojectID)
+	}
+	if sess.AccountID != "claude-code:work" {
+		t.Fatalf("sess.AccountID = %q, want claude-code:work", sess.AccountID)
+	}
+
+	// 3. Explicit cwd + non-existent project_id returns 404.
+	rec, _ = spawn(map[string]any{
+		"cwd":        customWorktree,
+		"project_id": "prj_nonexistent",
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing project_id with explicit cwd, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 4. Explicit cwd + mismatched workspace_id/project_id returns 400.
+	rec, _ = spawn(map[string]any{
+		"cwd":          customWorktree,
+		"workspace_id": wsOther.ID,
+		"project_id":   proj.ID,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mismatched workspace_id/project_id with explicit cwd, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 5. Explicit cwd + legacy partial node_path under existing workspace preserves deeper legacy segments.
+	legacyDir := filepath.Join(t.TempDir(), "legacy-tree-proj")
+	if err := os.MkdirAll(legacyDir, 0755); err != nil {
+		t.Fatalf("mkdir legacyDir: %v", err)
+	}
+	rec, sess = spawn(map[string]any{
+		"cwd":       legacyDir,
+		"node_path": "Modemobile/legacy-tree-proj",
+	})
+	if rec.Code != http.StatusOK || sess == nil {
+		t.Fatalf("spawn with legacy node_path failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if sess.WorkspaceID != ws.ID || sess.ProjectID != "" || sess.SubprojectID != "" {
+		t.Fatalf("unexpected IDs for legacy partial node_path: ws=%q prj=%q sub=%q", sess.WorkspaceID, sess.ProjectID, sess.SubprojectID)
+	}
+	if sess.NodePath != "Modemobile/legacy-tree-proj" {
+		t.Fatalf("legacy node_path was clobbered: got %q, want Modemobile/legacy-tree-proj", sess.NodePath)
+	}
+}
+
+func TestResolveSessionNodePath_DeepestAndRightmostPreference(t *testing.T) {
+	t.Run("tree_nodes fallback prefers rightmost deepest leaf over root", func(t *testing.T) {
+		db, err := InitDB(filepath.Join(t.TempDir(), "node_path_fallback.db"))
+		if err != nil {
+			t.Fatalf("InitDB: %v", err)
+		}
+		defer db.Close()
+
+		srv := NewServer(db)
+		// Alphabetically "Modemobile" precedes "Modemobile/NGL/ngl-android".
+		_ = db.SaveNode(&TreeNode{Path: "Modemobile", ProjectDir: ""})
+		_ = db.SaveNode(&TreeNode{Path: "Modemobile/NGL/ngl-android", ProjectDir: "/stale/linux/Modemobile/NGL/ngl-android"})
+
+		gotLeaf := srv.resolveSessionNodePath("/Users/dev4u/Work/Modemobile/NGL/ngl-android")
+		if gotLeaf != "Modemobile/NGL/ngl-android" {
+			t.Fatalf("resolveSessionNodePath leaf = %q, want Modemobile/NGL/ngl-android", gotLeaf)
+		}
+
+		gotSub := srv.resolveSessionNodePath("/Users/dev4u/Work/Modemobile/NGL/ngl-android/app/src")
+		if gotSub != "Modemobile/NGL/ngl-android" {
+			t.Fatalf("resolveSessionNodePath subdir = %q, want Modemobile/NGL/ngl-android", gotSub)
+		}
+	})
+
+	t.Run("group-prefix fallback prefers rightmost deepest prefix", func(t *testing.T) {
+		db, err := InitDB(filepath.Join(t.TempDir(), "node_path_prefix.db"))
+		if err != nil {
+			t.Fatalf("InitDB: %v", err)
+		}
+		defer db.Close()
+
+		srv := NewServer(db)
+		_ = db.SaveNode(&TreeNode{Path: "Modemobile/Due-Dilligence", ProjectDir: ""})
+		_ = db.SaveNode(&TreeNode{Path: "Modemobile/Platform/ngl-ios", ProjectDir: ""})
+
+		got := srv.resolveSessionNodePath("/home/dev4u/Work/modemobile/platform/new-service")
+		if got != "Modemobile/Platform" {
+			t.Fatalf("resolveSessionNodePath prefix = %q, want Modemobile/Platform", got)
+		}
+	})
+
+	t.Run("managed monorepo subpath resolves deepest subproject under workspacesRoot", func(t *testing.T) {
+		db, err := InitDB(filepath.Join(t.TempDir(), "node_path_monorepo.db"))
+		if err != nil {
+			t.Fatalf("InitDB: %v", err)
+		}
+		defer db.Close()
+
+		srv := NewServer(db)
+		wsRoot := filepath.Join(t.TempDir(), "workspaces-root")
+		_ = db.SetSetting("workspaces_root", wsRoot)
+
+		ws := &Workspace{Name: "Modemobile"}
+		_ = db.CreateWorkspace(ws)
+		proj := &Project{WorkspaceID: ws.ID, Name: "ngl-mono"}
+		_ = db.CreateProject(proj)
+		sub := &Subproject{ProjectID: proj.ID, Name: "ios", Subpath: "apps/ios"}
+		_ = db.CreateSubproject(sub)
+
+		iosSources := filepath.Join(wsRoot, "Modemobile", "ngl-mono", "apps", "ios", "Sources")
+		webDir := filepath.Join(wsRoot, "Modemobile", "ngl-mono", "apps", "web")
+		_ = os.MkdirAll(iosSources, 0755)
+		_ = os.MkdirAll(webDir, 0755)
+
+		if got := srv.resolveSessionNodePath(iosSources); got != "Modemobile/ngl-mono/ios" {
+			t.Fatalf("monorepo subpath = %q, want Modemobile/ngl-mono/ios", got)
+		}
+		if got := srv.resolveSessionNodePath(webDir); got != "Modemobile/ngl-mono" {
+			t.Fatalf("monorepo sibling dir = %q, want Modemobile/ngl-mono", got)
+		}
+	})
+}
