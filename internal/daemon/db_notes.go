@@ -46,6 +46,7 @@ type Note struct {
 	Pinned      bool                `json:"pinned"`
 	Archived    bool                `json:"archived"`
 	WorkspaceID string              `json:"workspace_id"`
+	ProjectID   string              `json:"project_id"`
 	CreatedAt   time.Time           `json:"created_at"`
 	UpdatedAt   time.Time           `json:"updated_at"`
 	DeletedAt   *time.Time          `json:"deleted_at,omitempty"`
@@ -59,6 +60,22 @@ func generateNoteUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+func validateOptionalNoteHierarchyID(val, field string) (string, error) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", nil
+	}
+	if len(val) > MaxNoteIDLen {
+		return "", fmt.Errorf("invalid %s", field)
+	}
+	for _, r := range val {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+			return "", fmt.Errorf("invalid %s", field)
+		}
+	}
+	return val, nil
+}
+
 func ValidateAndNormalizeNote(n *Note) error {
 	if n == nil {
 		return fmt.Errorf("note payload is required")
@@ -70,16 +87,12 @@ func ValidateAndNormalizeNote(n *Note) error {
 		return fmt.Errorf("invalid note id")
 	}
 
-	n.WorkspaceID = strings.TrimSpace(n.WorkspaceID)
-	if n.WorkspaceID != "" {
-		if len(n.WorkspaceID) > MaxNoteIDLen {
-			return fmt.Errorf("invalid workspace_id")
-		}
-		for _, r := range n.WorkspaceID {
-			if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
-				return fmt.Errorf("invalid workspace_id")
-			}
-		}
+	var err error
+	if n.WorkspaceID, err = validateOptionalNoteHierarchyID(n.WorkspaceID, "workspace_id"); err != nil {
+		return err
+	}
+	if n.ProjectID, err = validateOptionalNoteHierarchyID(n.ProjectID, "project_id"); err != nil {
+		return err
 	}
 
 	n.Kind = strings.ToLower(strings.TrimSpace(n.Kind))
@@ -131,7 +144,7 @@ func scanNoteRow(scanner interface{ Scan(dest ...any) error }) (*Note, error) {
 
 	if err := scanner.Scan(
 		&n.ID, &n.Title, &n.Kind, &n.Body, &itemsJSON, &n.Color,
-		&pinnedInt, &archivedInt, &n.WorkspaceID, &createdAt, &updatedAt, &deletedAt,
+		&pinnedInt, &archivedInt, &n.WorkspaceID, &n.ProjectID, &createdAt, &updatedAt, &deletedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -173,9 +186,18 @@ func (d *DB) isWorkspaceDeleted(id string) bool {
 	return d.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND deleted_at IS NOT NULL LIMIT 1;`, id).Scan(&marker) == nil
 }
 
-func (d *DB) ListNotes(includeArchived bool, workspaceID string) ([]Note, error) {
+func (d *DB) isProjectDeleted(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	var marker int
+	return d.db.QueryRow(`SELECT 1 FROM projects WHERE id = ? AND deleted_at IS NOT NULL LIMIT 1;`, id).Scan(&marker) == nil
+}
+
+func (d *DB) ListNotes(includeArchived bool, workspaceID, projectID string) ([]Note, error) {
 	query := `
-		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), COALESCE(project_id, ''), created_at, updated_at, deleted_at
 		FROM notes
 		WHERE deleted_at IS NULL
 	`
@@ -187,6 +209,11 @@ func (d *DB) ListNotes(includeArchived bool, workspaceID string) ([]Note, error)
 	if workspaceID != "" {
 		query += " AND workspace_id = ?"
 		args = append(args, workspaceID)
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		query += " AND project_id = ?"
+		args = append(args, projectID)
 	}
 	query += " ORDER BY pinned DESC, updated_at DESC;"
 
@@ -212,7 +239,7 @@ func (d *DB) ListNotes(includeArchived bool, workspaceID string) ([]Note, error)
 
 func (d *DB) GetNote(id string) (*Note, error) {
 	row := d.db.QueryRow(`
-		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), COALESCE(project_id, ''), created_at, updated_at, deleted_at
 		FROM notes WHERE id = ?;
 	`, id)
 	n, err := scanNoteRow(row)
@@ -258,8 +285,8 @@ func (d *DB) UpsertNote(n *Note) error {
 	}
 
 	query := `
-		INSERT INTO notes (id, title, kind, body, items_json, color, pinned, archived, workspace_id, created_at, updated_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, title, kind, body, items_json, color, pinned, archived, workspace_id, project_id, created_at, updated_at, deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			title = excluded.title,
 			kind = excluded.kind,
@@ -269,13 +296,14 @@ func (d *DB) UpsertNote(n *Note) error {
 			pinned = excluded.pinned,
 			archived = excluded.archived,
 			workspace_id = excluded.workspace_id,
+			project_id = excluded.project_id,
 			updated_at = excluded.updated_at,
 			deleted_at = excluded.deleted_at;
 	`
 	_, err = d.db.Exec(
 		query,
 		n.ID, n.Title, n.Kind, n.Body, string(itemsBytes), n.Color,
-		pinnedInt, archivedInt, n.WorkspaceID, n.CreatedAt, n.UpdatedAt, delAt,
+		pinnedInt, archivedInt, n.WorkspaceID, n.ProjectID, n.CreatedAt, n.UpdatedAt, delAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert note: %w", err)
@@ -313,7 +341,7 @@ func (d *DB) SoftDeleteNote(id string, deletedAt time.Time) (*Note, error) {
 
 func (d *DB) listNotesForSync(since time.Time) ([]Note, error) {
 	rows, err := d.db.Query(`
-		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), created_at, updated_at, deleted_at
+		SELECT id, title, kind, body, items_json, color, pinned, archived, COALESCE(workspace_id, ''), COALESCE(project_id, ''), created_at, updated_at, deleted_at
 		FROM notes;
 	`)
 	if err != nil {
@@ -347,13 +375,34 @@ func (d *DB) applySyncedNotes(incomingNotes []Note) int {
 		if incoming.WorkspaceID != "" && d.isWorkspaceDeleted(incoming.WorkspaceID) {
 			incoming.WorkspaceID = ""
 		}
+		if incoming.ProjectID != "" && d.isProjectDeleted(incoming.ProjectID) {
+			incoming.ProjectID = ""
+		}
 		var existingUpdAt sql.NullTime
-		var existingWS string
-		err := d.db.QueryRow("SELECT updated_at, COALESCE(workspace_id, '') FROM notes WHERE id = ?;", incoming.ID).Scan(&existingUpdAt, &existingWS)
+		var existingWS, existingProj string
+		err := d.db.QueryRow("SELECT updated_at, COALESCE(workspace_id, ''), COALESCE(project_id, '') FROM notes WHERE id = ?;", incoming.ID).Scan(&existingUpdAt, &existingWS, &existingProj)
 		if err == nil && existingUpdAt.Valid {
-			if incoming.UpdatedAt.Equal(existingUpdAt.Time) && existingWS == "" && incoming.WorkspaceID != "" && !d.isWorkspaceDeleted(incoming.WorkspaceID) {
-				if _, uErr := d.db.Exec("UPDATE notes SET workspace_id = ? WHERE id = ?;", incoming.WorkspaceID, incoming.ID); uErr == nil {
-					applied++
+			if incoming.UpdatedAt.Equal(existingUpdAt.Time) {
+				updated := false
+				newWS := existingWS
+				newProj := existingProj
+				if existingWS == "" && incoming.WorkspaceID != "" {
+					newWS = incoming.WorkspaceID
+					updated = true
+				}
+				if existingProj == "" && incoming.ProjectID != "" {
+					if newWS == "" {
+						newProj = incoming.ProjectID
+						updated = true
+					} else if proj, pErr := d.GetProject(incoming.ProjectID); pErr == nil && (proj == nil || proj.WorkspaceID == newWS) {
+						newProj = incoming.ProjectID
+						updated = true
+					}
+				}
+				if updated {
+					if _, uErr := d.db.Exec("UPDATE notes SET workspace_id = ?, project_id = ? WHERE id = ?;", newWS, newProj, incoming.ID); uErr == nil {
+						applied++
+					}
 				}
 				continue
 			}
@@ -366,6 +415,11 @@ func (d *DB) applySyncedNotes(incomingNotes []Note) int {
 				incoming.WorkspaceID = existingWS
 			} else {
 				incoming.WorkspaceID = d.ResolveDefaultNoteWorkspaceID()
+			}
+		}
+		if incoming.WorkspaceID != "" && incoming.ProjectID != "" {
+			if proj, pErr := d.GetProject(incoming.ProjectID); pErr == nil && proj != nil && proj.WorkspaceID != incoming.WorkspaceID {
+				incoming.ProjectID = ""
 			}
 		}
 		if err := d.UpsertNote(&incoming); err == nil {

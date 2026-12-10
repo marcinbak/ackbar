@@ -261,6 +261,7 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 		"ALTER TABLE node_host_paths ADD COLUMN subproject_id TEXT DEFAULT '';",
 		"ALTER TABLE subprojects ADD COLUMN subpath TEXT DEFAULT '';",
 		"ALTER TABLE notes ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '';",
+		"ALTER TABLE notes ADD COLUMN project_id TEXT NOT NULL DEFAULT '';",
 	}
 	for _, stmt := range alterStmts {
 		_, _ = db.Exec(stmt)
@@ -268,6 +269,7 @@ func migrateWorkspaceHierarchy(db *sql.DB) error {
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_tasks_workspace_id ON tasks(workspace_id);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_notes_workspace_id ON notes(workspace_id);")
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_notes_project_id ON notes(project_id);")
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -698,7 +700,7 @@ func (d *DB) DeleteWorkspace(id string) error {
 	_, _ = tx.Exec(`UPDATE projects SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', project_id = '', subproject_id = '', metadata_updated_at = ? WHERE workspace_id = ?;`, now, id)
 	fallbackWS := resolveDefaultNoteWorkspaceIDTx(tx)
-	_, _ = tx.Exec(`UPDATE notes SET workspace_id = ?, updated_at = ? WHERE workspace_id = ?;`, fallbackWS, now, id)
+	_, _ = tx.Exec(`UPDATE notes SET workspace_id = ?, project_id = '', updated_at = ? WHERE workspace_id = ?;`, fallbackWS, now, id)
 	return tx.Commit()
 }
 
@@ -838,6 +840,7 @@ func (d *DB) DeleteProject(id string) error {
 	}
 	_, _ = tx.Exec(`UPDATE subprojects SET deleted_at = ?, updated_at = ? WHERE project_id = ? AND deleted_at IS NULL;`, now, now, id)
 	_, _ = tx.Exec(`UPDATE sessions SET project_id = '', subproject_id = '', metadata_updated_at = ? WHERE project_id = ?;`, now, id)
+	_, _ = tx.Exec(`UPDATE notes SET project_id = '', updated_at = ? WHERE project_id = ?;`, now, id)
 	return tx.Commit()
 }
 
@@ -1193,7 +1196,7 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 		fallbackWS := d.ResolveDefaultNoteWorkspaceID()
 		for _, deleted := range deletedWorkspaces {
 			_, _ = d.db.Exec(
-				`UPDATE notes SET workspace_id = ?, updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END WHERE workspace_id = ?;`,
+				`UPDATE notes SET workspace_id = ?, project_id = '', updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END WHERE workspace_id = ?;`,
 				fallbackWS, deleted.UpdatedAt, deleted.UpdatedAt, deleted.ID,
 			)
 		}
@@ -1236,6 +1239,7 @@ func (d *DB) applyHierarchySync(workspaces []Workspace, projects []Project, subp
 		}
 		if incoming.DeletedAt != nil {
 			_, _ = d.db.Exec(`UPDATE sessions SET project_id = '', subproject_id = '', metadata_updated_at = ? WHERE project_id = ? AND (metadata_updated_at IS NULL OR metadata_updated_at < ?);`, incoming.UpdatedAt, incoming.ID, incoming.UpdatedAt)
+			_, _ = d.db.Exec(`UPDATE notes SET project_id = '', updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END WHERE project_id = ?;`, incoming.UpdatedAt, incoming.UpdatedAt, incoming.ID)
 		}
 	}
 	for _, incoming := range projects {

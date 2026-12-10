@@ -171,3 +171,15 @@ When acting as an **⚓ Ackbar Supervisor Dispatcher** (session workspace `~/.ac
      ```
    - Call `create_task` with `auto_start: true`, specifying `title`, `repos`, `agent`, and `prompt` (with the complete ticket requirements) to launch an execution worker in the actual repository. (Note: `create_task` will also automatically fallback-bind your supervisor session to the target project node if `bind_supervisor_session` was omitted).
 3. **Hard Rule 3 — Supervise via MCP Tools:** Use `list_sessions`, `get_session_output`, `send_session_input`, `list_tasks`, and `control_session` to monitor, steer, and verify worker progress. Report milestones and blockers to the user.
+
+### G. Creating Notes (Explicit User Request Only)
+**ONLY call `create_note` when the user explicitly asks to create or save a note.** Never create notes proactively, automatically, or as a side effect of other tasks.
+```json
+mcp__ackbar__create_note({
+  "title": "Tunnel setup",
+  "kind": "checklist",
+  "items": ["Verify ssh config", { "text": "Restart ackbard", "checked": true }],
+  "color": "cyan",
+  "project_node_path": "Personal/Ackbar"
+})
+```

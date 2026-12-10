@@ -5,6 +5,7 @@ import '../../../core/theme/app_colors.dart';
 
 class NoteCard extends StatelessWidget {
   final Note note;
+  final String? projectName;
   final bool disabled;
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
@@ -13,6 +14,7 @@ class NoteCard extends StatelessWidget {
   const NoteCard({
     super.key,
     required this.note,
+    this.projectName,
     required this.disabled,
     required this.onTap,
     required this.onTogglePin,
@@ -28,6 +30,7 @@ class NoteCard extends StatelessWidget {
     final fgSecondary = NoteColorTokens.textSecondary(brightness);
     final openItems = note.items.where((i) => !i.checked).toList();
     final doneCount = note.items.where((i) => i.checked).length;
+    final projectLabel = (projectName ?? '').trim();
 
     return Material(
       color: bg,
@@ -106,10 +109,7 @@ class NoteCard extends StatelessWidget {
                             item.text,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: fgPrimary,
-                              fontSize: 13,
-                            ),
+                            style: TextStyle(color: fgPrimary, fontSize: 13),
                           ),
                         ),
                       ],
@@ -147,15 +147,49 @@ class NoteCard extends StatelessWidget {
               ],
               const SizedBox(height: 8),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    note.isChecklist ? 'Checklist' : 'Text',
-                    style: const TextStyle(
-                      color: AppColors.textMuted,
-                      fontSize: 11,
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Text(
+                          note.isChecklist ? 'Checklist' : 'Text',
+                          style: const TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 11,
+                          ),
+                        ),
+                        if (projectLabel.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceHighlight,
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: AppColors.outlineSubtle,
+                                ),
+                              ),
+                              child: Text(
+                                projectLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     _relativeTime(note.updatedAt),
                     style: const TextStyle(

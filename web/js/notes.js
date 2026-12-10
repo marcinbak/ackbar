@@ -19,6 +19,8 @@ import {
 let allNotes = [];
 let viewArchived = false;
 let searchQuery = '';
+let selectedProjectId = '';
+let lastWorkspaceId = null;
 let isLoading = false;
 let isOffline = false;
 let notesDirty = false;
@@ -57,6 +59,53 @@ function isNotesViewVisible() {
 
 function getActiveWorkspaceId() {
   return getActiveWorkspace(state)?.id || '';
+}
+
+function listProjectsForWorkspace(workspaceId) {
+  const wsId = String(workspaceId || '').trim();
+  if (!wsId || !Array.isArray(state.workspaces)) return [];
+  const ws = state.workspaces.find(w => w && w.id === wsId);
+  return Array.isArray(ws?.projects) ? ws.projects.filter(p => p && p.id) : [];
+}
+
+function resolveProjectName(projectId) {
+  const id = String(projectId || '').trim();
+  if (!id || !Array.isArray(state.workspaces)) return '';
+  for (const ws of state.workspaces) {
+    const projects = Array.isArray(ws?.projects) ? ws.projects : [];
+    const match = projects.find(p => p && p.id === id);
+    if (match) return match.name || match.id;
+  }
+  return '';
+}
+
+function populateProjectSelect(selectEl, workspaceId, currentProjectId, { emptyLabel = 'No project', disabled = false } = {}) {
+  if (!selectEl) return '';
+  const projects = listProjectsForWorkspace(workspaceId);
+  selectEl.replaceChildren();
+  if (projects.length === 0) {
+    selectEl.style.display = 'none';
+    selectEl.value = '';
+    return '';
+  }
+  selectEl.style.display = '';
+  selectEl.disabled = Boolean(disabled);
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = emptyLabel;
+  selectEl.appendChild(emptyOpt);
+
+  projects.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name || p.id;
+    selectEl.appendChild(opt);
+  });
+
+  const cleanId = String(currentProjectId || '').trim();
+  const matched = projects.some(p => p.id === cleanId) ? cleanId : '';
+  selectEl.value = matched;
+  return matched;
 }
 
 function setBannerState() {
@@ -279,7 +328,16 @@ function createNoteCard(note) {
   ts.textContent = formatNoteRelativeTime(note.updated_at);
   const badge = document.createElement('span');
   badge.textContent = note.kind === 'checklist' ? 'Checklist' : 'Text';
-  foot.append(ts, badge);
+  const projectName = resolveProjectName(note.project_id);
+  if (projectName) {
+    const projBadge = document.createElement('span');
+    projBadge.className = 'note-card-project';
+    projBadge.textContent = projectName;
+    projBadge.title = projectName;
+    foot.append(ts, projBadge, badge);
+  } else {
+    foot.append(ts, badge);
+  }
   card.appendChild(foot);
 
   card.addEventListener('click', () => openNoteModal(note));
@@ -316,8 +374,29 @@ export function renderNotes() {
 
   const activeWs = getActiveWorkspace(state);
   const activeWsId = activeWs?.id || '';
+  if (lastWorkspaceId !== null && activeWsId !== lastWorkspaceId) {
+    selectedProjectId = '';
+  }
+  lastWorkspaceId = activeWsId;
+
+  selectedProjectId = populateProjectSelect(el('notesProjectFilter'), activeWsId, selectedProjectId, {
+    emptyLabel: 'All projects'
+  });
+
+  const captureBox = el('notesCaptureBox');
+  const captureProjSel = el('noteCaptureProject');
+  const captureProjTarget = (captureBox && captureBox.classList.contains('expanded') && captureProjSel)
+    ? (captureProjSel.value || selectedProjectId)
+    : selectedProjectId;
+  populateProjectSelect(captureProjSel, activeWsId, captureProjTarget, {
+    emptyLabel: 'No project',
+    disabled: isOffline
+  });
+
   const scopedNotes = allNotes.filter(
-    n => n && !n.deleted_at && (!activeWsId || (n.workspace_id || '') === activeWsId)
+    n => n && !n.deleted_at
+      && (!activeWsId || (n.workspace_id || '') === activeWsId)
+      && (!selectedProjectId || (n.project_id || '') === selectedProjectId)
   );
   const activeCount = scopedNotes.filter(n => !n.archived).length;
   const archivedCount = scopedNotes.filter(n => n.archived).length;
@@ -336,7 +415,8 @@ export function renderNotes() {
   const visible = filterAndSortNotes(allNotes, {
     archived: viewArchived,
     query: searchQuery,
-    workspaceId: activeWsId
+    workspaceId: activeWsId,
+    projectId: selectedProjectId
   });
 
   if (visible.length === 0) {
@@ -398,6 +478,10 @@ function resetCaptureDraft() {
   document.querySelectorAll('#notesCaptureSwatches .note-swatch').forEach(s => {
     s.setAttribute('aria-pressed', String(s.dataset.color === ''));
   });
+  populateProjectSelect(el('noteCaptureProject'), getActiveWorkspaceId(), selectedProjectId, {
+    emptyLabel: 'No project',
+    disabled: isOffline
+  });
 }
 
 async function submitCaptureNote() {
@@ -413,6 +497,11 @@ async function submitCaptureNote() {
     captureDraftId = generateClientNoteId();
   }
 
+  const captureProjEl = el('noteCaptureProject');
+  const captureProjectId = captureProjEl
+    ? (captureProjEl.style.display !== 'none' ? (captureProjEl.value || '') : '')
+    : selectedProjectId;
+
   const payload = {
     id: captureDraftId,
     title: title.slice(0, MAX_NOTE_TITLE_CHARS),
@@ -421,6 +510,7 @@ async function submitCaptureNote() {
     pinned: capturePinned,
     archived: false,
     workspace_id: getActiveWorkspaceId(),
+    project_id: captureProjectId,
     body: captureKind === 'text' ? rawBody.slice(0, MAX_NOTE_BODY_CHARS) : '',
     items: captureKind === 'checklist'
       ? rawBody.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, MAX_NOTE_ITEMS).map((text, idx) => ({
@@ -623,6 +713,16 @@ function syncModalUI() {
       wsSelect.value = currentWsId;
     }
   }
+  syncModalProjectSelect();
+}
+
+function syncModalProjectSelect() {
+  const projSelect = el('noteModalProject');
+  if (!projSelect || !editingNote) return;
+  populateProjectSelect(projSelect, editingNote.workspace_id || '', editingNote.project_id || '', {
+    emptyLabel: 'No project',
+    disabled: isOffline
+  });
 }
 
 function openNoteModal(note) {
@@ -658,6 +758,10 @@ async function saveAndCloseModal() {
   const wsSelect = el('noteModalWorkspace');
   if (wsSelect && wsSelect.style.display !== 'none') {
     editingNote.workspace_id = wsSelect.value || '';
+  }
+  const projSelect = el('noteModalProject');
+  if (projSelect) {
+    editingNote.project_id = projSelect.style.display !== 'none' ? (projSelect.value || '') : '';
   }
 
   const doneBtn = el('noteModalDoneBtn');
@@ -719,12 +823,24 @@ export function initNotes() {
   });
 
   el('notesCaptureExpandBtn')?.addEventListener('click', () => {
+    if (!captureDraftId) {
+      populateProjectSelect(el('noteCaptureProject'), getActiveWorkspaceId(), selectedProjectId, {
+        emptyLabel: 'No project',
+        disabled: isOffline
+      });
+    }
     el('notesCaptureBox')?.classList.add('expanded');
     el('notesCaptureTitle')?.focus();
   });
 
   el('notesCaptureNewListBtn')?.addEventListener('click', () => {
     captureKind = 'checklist';
+    if (!captureDraftId) {
+      populateProjectSelect(el('noteCaptureProject'), getActiveWorkspaceId(), selectedProjectId, {
+        emptyLabel: 'No project',
+        disabled: isOffline
+      });
+    }
     el('notesCaptureBox')?.classList.add('expanded');
     el('notesCaptureToggleKind')?.setAttribute('aria-pressed', 'true');
     const bodyEl = el('notesCaptureBody');
@@ -811,6 +927,11 @@ export function initNotes() {
   });
   el('notesRetryOfflineBtn')?.addEventListener('click', () => refreshNotes());
 
+  el('notesProjectFilter')?.addEventListener('change', (e) => {
+    selectedProjectId = e.target.value || '';
+    renderNotes();
+  });
+
   el('noteEditModal')?.addEventListener('close', () => {
     editingNote = null;
     draggedItemIndex = null;
@@ -820,6 +941,13 @@ export function initNotes() {
   el('noteModalWorkspace')?.addEventListener('change', (e) => {
     if (!editingNote) return;
     editingNote.workspace_id = e.target.value || '';
+    editingNote.project_id = '';
+    syncModalProjectSelect();
+  });
+
+  el('noteModalProject')?.addEventListener('change', (e) => {
+    if (!editingNote) return;
+    editingNote.project_id = e.target.value || '';
   });
 
   el('noteModalDoneBtn')?.addEventListener('click', () => saveAndCloseModal());
