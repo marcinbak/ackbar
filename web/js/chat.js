@@ -2031,20 +2031,34 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       </div>
     `;
 
-    card.querySelectorAll('.interactive-question-group').forEach(group => {
-      const otherRadio = group.querySelector('input[value="__other__"]');
-      const otherBox = group.querySelector('.interactive-other-box');
-      const otherInput = group.querySelector('.interactive-other-input');
-      const allInputs = group.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+    card.querySelectorAll('.interactive-question-prompt').forEach(promptEl => {
+      attachCodeBlockCopyButtons(promptEl);
+      linkifyChatFiles(promptEl, tabObj.session);
+    });
+
+    const cardBody = card.querySelector('.interactive-card-body');
+    const getQuestionGroups = () => Array.from(cardBody?.children || [])
+      .filter(node => node.classList?.contains('interactive-question-group'));
+    const getOptionsList = (group) => Array.from(group.children || [])
+      .find(node => node.classList?.contains('interactive-options-list'))
+      || group.querySelector('.interactive-options-list');
+
+    getQuestionGroups().forEach(group => {
+      const optionsList = getOptionsList(group);
+      if (!optionsList) return;
+      const otherRadio = optionsList.querySelector('input[value="__other__"]');
+      const otherBox = optionsList.querySelector('.interactive-other-box');
+      const otherInput = optionsList.querySelector('.interactive-other-input');
+      const allInputs = optionsList.querySelectorAll('input[type="radio"], input[type="checkbox"]');
 
       allInputs.forEach(inp => {
         inp.addEventListener('change', () => {
           if (card.classList.contains('answered')) return;
-          if (otherRadio.checked) {
-            otherBox.style.display = 'block';
-            otherInput.focus();
+          if (otherRadio && otherRadio.checked) {
+            if (otherBox) otherBox.style.display = 'block';
+            if (otherInput) otherInput.focus();
           } else {
-            otherBox.style.display = 'none';
+            if (otherBox) otherBox.style.display = 'none';
           }
         });
       });
@@ -2056,8 +2070,10 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       btnSubmit.disabled = true;
       btnDismiss.disabled = true;
       card.classList.add('answered');
-      card.querySelectorAll('.interactive-question-group').forEach(group => {
-        group.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
+      getQuestionGroups().forEach(group => {
+        const optionsList = getOptionsList(group);
+        if (!optionsList) return;
+        optionsList.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
           inp.disabled = true;
           if (inp.classList.contains('interactive-other-input')) {
             inp.readOnly = true;
@@ -2070,12 +2086,15 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
     btnSubmit.addEventListener('click', async () => {
       if (card.classList.contains('answered')) return;
       const answers = [];
-      card.querySelectorAll('.interactive-question-group').forEach(group => {
-        const checked = group.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked');
+      getQuestionGroups().forEach(group => {
+        const optionsList = getOptionsList(group);
+        if (!optionsList) return;
+        const checked = optionsList.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked');
         const vals = [];
         checked.forEach(c => {
           if (c.value === '__other__') {
-            const txt = group.querySelector('.interactive-other-input').value.trim();
+            const otherInput = optionsList.querySelector('.interactive-other-input');
+            const txt = otherInput ? otherInput.value.trim() : '';
             if (txt) vals.push(txt);
           } else {
             vals.push(c.value);

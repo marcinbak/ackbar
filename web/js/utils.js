@@ -57,20 +57,26 @@ configureMarked();
 function ensureExternalLinksTargetBlank(html) {
   if (!html || typeof html !== 'string') return html || '';
   return html.replace(/<a\b([^>]*)>/gi, (match, attrs) => {
-    const hrefMatch = attrs.match(/href\s*=\s*["']([^"']*)["']/i);
-    const href = hrefMatch ? hrefMatch[1] : '';
+    const hrefMatch = attrs.match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
     const normalizedHref = href.replace(/[\x00-\x20\s]+/g, '');
-    if (!href || href.startsWith('#') || href.startsWith('file://') || /^(?:javascript|vbscript|data):/i.test(normalizedHref)) {
+    if (
+      !href ||
+      href.startsWith('#') ||
+      href.startsWith('file://') ||
+      href.startsWith('conversation://') ||
+      /^(?:javascript|vbscript|data):/i.test(normalizedHref)
+    ) {
       return match;
     }
     let newAttrs = attrs;
-    if (/target\s*=/i.test(newAttrs)) {
-      newAttrs = newAttrs.replace(/target\s*=\s*["'][^"']*["']/i, 'target="_blank"');
+    if (/(?:^|\s)target(?:\s*=|(?=\s|$))/i.test(newAttrs)) {
+      newAttrs = newAttrs.replace(/(^|\s)target(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|$)/gi, '$1target="_blank"');
     } else {
       newAttrs += ' target="_blank"';
     }
-    if (/rel\s*=/i.test(newAttrs)) {
-      newAttrs = newAttrs.replace(/rel\s*=\s*["'][^"']*["']/i, 'rel="noopener noreferrer"');
+    if (/(?:^|\s)rel(?:\s*=|(?=\s|$))/i.test(newAttrs)) {
+      newAttrs = newAttrs.replace(/(^|\s)rel(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|$)/gi, '$1rel="noopener noreferrer"');
     } else {
       newAttrs += ' rel="noopener noreferrer"';
     }
@@ -80,13 +86,25 @@ function ensureExternalLinksTargetBlank(html) {
 
 function sanitizeRenderedMarkdownHtml(html) {
   if (!html || typeof html !== 'string') return '';
-  const dangerousTags = 'script, iframe, object, embed, base, meta, link, style, form, animate, set, animatemotion, animatetransform';
+  const dangerousTags = 'script, iframe, object, embed, base, meta, link, style, form, animate, set, animatemotion, animatetransform, noscript, template, plaintext, noembed, noframes, xmp, textarea, select, button, option, optgroup, fieldset';
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const tpl = document.createElement('template');
     if (tpl && tpl.content && typeof tpl.content.querySelectorAll === 'function') {
       tpl.innerHTML = html;
       tpl.content.querySelectorAll(dangerousTags).forEach(node => node.remove());
       tpl.content.querySelectorAll('*').forEach(node => {
+        const tagName = (node.tagName || '').toLowerCase();
+        if (tagName === 'input') {
+          const typeAttr = (node.getAttribute('type') || '').trim().toLowerCase();
+          if (typeAttr !== 'checkbox' || !node.hasAttribute('disabled')) {
+            node.remove();
+            return;
+          }
+          node.removeAttribute('name');
+          node.removeAttribute('value');
+          node.removeAttribute('id');
+          node.removeAttribute('class');
+        }
         if (!node.attributes) return;
         for (const attr of Array.from(node.attributes)) {
           const name = attr.name.toLowerCase();
@@ -110,21 +128,51 @@ function sanitizeRenderedMarkdownHtml(html) {
             }
           }
         }
+        if (tagName === 'a' && typeof node.getAttribute === 'function') {
+          const href = (node.getAttribute('href') || '').trim();
+          const normalizedHref = href.replace(/[\x00-\x20\s]+/g, '');
+          if (
+            href &&
+            !href.startsWith('#') &&
+            !href.startsWith('file://') &&
+            !href.startsWith('conversation://') &&
+            !/^(?:javascript|vbscript|data):/i.test(normalizedHref)
+          ) {
+            node.setAttribute('target', '_blank');
+            node.setAttribute('rel', 'noopener noreferrer');
+          }
+        }
       });
       return tpl.innerHTML;
     }
   }
-  const dangerousTagList = 'script|iframe|object|embed|base|meta|link|style|form|animate|set|animatemotion|animatetransform';
-  const tagBlockRegex = new RegExp(`<(?:${dangerousTagList})\\b[\\s\\S]*?<\\/(?:${dangerousTagList})>`, 'gi');
+  const dangerousTagList = 'script|iframe|object|embed|base|meta|link|style|form|animate|set|animatemotion|animatetransform|noscript|template|plaintext|noembed|noframes|xmp|textarea|select|button|option|optgroup|fieldset';
+  const tagBlockRegex = new RegExp(`<(?:${dangerousTagList})\\b[\\s\\S]*?<\\/(?:${dangerousTagList})\\s*>`, 'gi');
   const tagSelfRegex = new RegExp(`<(?:${dangerousTagList})\\b[^>]*\\/?>`, 'gi');
+  const tagCloseRegex = new RegExp(`<\\/(?:${dangerousTagList})\\b[^>]*>`, 'gi');
   let sanitized = html
     .replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   let prev;
   do {
     prev = sanitized;
-    sanitized = sanitized.replace(tagBlockRegex, '').replace(tagSelfRegex, '');
+    sanitized = sanitized
+      .replace(tagBlockRegex, '')
+      .replace(tagSelfRegex, '')
+      .replace(tagCloseRegex, '');
   } while (sanitized !== prev);
+
+  sanitized = sanitized.replace(/<input\b([^>]*)>/gi, (match, attrs) => {
+    const isCheckbox = /\btype\s*=\s*(?:"checkbox"|'checkbox'|checkbox)(?=[\s/>]|$)/i.test(attrs);
+    const isDisabled = /(?:^|\s)disabled(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+))?(?=[\s/>]|$)/i.test(attrs);
+    if (!isCheckbox || !isDisabled) {
+      return '';
+    }
+    const cleanedAttrs = attrs
+      .replace(/\s+(?:name|value|id|class)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
+      .replace(/\s+(?:name|value|id|class)(?=\s|\/|$)/gi, '');
+    return `<input${cleanedAttrs}>`;
+  });
 
   sanitized = sanitized.replace(/\s+(href|xlink:href|action|formaction)\s*=\s*(?:(["'])([\s\S]*?)\2|([^\s>]+))/gi, (match, attrName, quote, quotedVal, unquotedVal) => {
     const rawVal = quote ? quotedVal : unquotedVal;
@@ -151,7 +199,7 @@ function sanitizeRenderedMarkdownHtml(html) {
     }
     return match;
   });
-  return sanitized;
+  return ensureExternalLinksTargetBlank(sanitized);
 }
 
 function renderSlideContent(slideMd) {
