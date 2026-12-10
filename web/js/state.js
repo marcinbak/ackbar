@@ -300,6 +300,7 @@ export const el = {
   cmItemTranscript: document.getElementById('cmItemTranscript'),
   cmItemViewChat: document.getElementById('cmItemViewChat'),
   cmItemViewTerminal: document.getElementById('cmItemViewTerminal'),
+  cmItemRename: document.getElementById('cmItemRename'),
   cmItemCopyName: document.getElementById('cmItemCopyName'),
   cmItemCopyPath: document.getElementById('cmItemCopyPath'),
   cmItemHandover: document.getElementById('cmItemHandover'),

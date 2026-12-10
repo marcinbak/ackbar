@@ -1367,7 +1367,7 @@ function renderOverflowMenu() {
     const item = document.createElement('div');
     item.className = 'overflow-item';
     const icon = tab.type === 'doc' ? '📄' : (tab.type === 'details' ? 'ℹ' : getStateEmoji(tab.session));
-    item.innerHTML = `<span>${icon} ${tab.session.name || tab.session.agent}</span>`;
+    item.innerHTML = `<span>${icon} ${escapeHtml(tab.session.name || tab.session.agent)}</span>`;
     item.addEventListener('click', (e) => {
       if (e.button === 0) {
         activateTab(tabId);
