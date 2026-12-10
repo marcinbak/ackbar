@@ -62,6 +62,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final FocusNode _promptFocusNode = FocusNode();
   bool _showJumpToBottom = false;
   bool _syncingDraft = false;
+  String _lastTranscriptSignature = '';
   late final HeadlessChatStreamController _streamController;
 
   @override
@@ -110,10 +111,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  String _computeTranscriptScrollSignature() {
+    final msgs = _streamController.transcriptData?.messages ?? const [];
+    final pending = _streamController.pendingUserMessage;
+    if (msgs.isEmpty && pending == null) return '';
+    final last = msgs.isNotEmpty ? msgs.last : null;
+    return '${msgs.length}|${last?.turnId ?? ''}|${last?.content.length ?? 0}|'
+        '${last?.thinking?.length ?? 0}|${last?.toolCalls.length ?? 0}|'
+        '${pending?.turnId ?? ''}|${pending?.content.length ?? 0}';
+  }
+
   void _onStreamUpdated() {
     if (!mounted) return;
+    final nextSig = _computeTranscriptScrollSignature();
+    final contentChanged = nextSig != _lastTranscriptSignature;
+    _lastTranscriptSignature = nextSig;
     setState(() {});
-    if (!_showJumpToBottom) _scrollToBottom();
+    if (contentChanged && nextSig.isNotEmpty && !_showJumpToBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_showJumpToBottom) _scrollToBottom();
+      });
+    }
   }
 
   void _handleSessionRotated(Session nextSession, String? notice) {

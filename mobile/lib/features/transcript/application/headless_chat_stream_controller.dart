@@ -834,6 +834,20 @@ class HeadlessChatStreamController extends ChangeNotifier {
         );
   }
 
+  bool _subagentsMatch(List<SubagentInfo> a, List<SubagentInfo> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].name != b[i].name ||
+          a[i].role != b[i].role ||
+          a[i].prompt != b[i].prompt ||
+          a[i].state != b[i].state) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> loadSubagents() async {
     final epoch = _sessionEpoch;
     try {
@@ -843,7 +857,9 @@ class HeadlessChatStreamController extends ChangeNotifier {
         authToken: _host.authToken,
       );
       if (epoch != _sessionEpoch) return;
-      _runningSubagents = list.where((s) => s.isRunning).toList();
+      final next = list.where((s) => s.isRunning).toList();
+      if (_subagentsMatch(_runningSubagents, next)) return;
+      _runningSubagents = next;
       notifyListeners();
     } catch (_) {}
   }
