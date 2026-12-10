@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -581,6 +582,98 @@ void main() {
       expect(agents.length, equals(2));
       expect(agents[0]['agent'], equals('claude-code'));
       expect(agents[1]['agent'], equals('antigravity'));
+    });
+
+    test('uploadFile sends multipart POST to /v1/uploads and parses response',
+        () async {
+      final tmpDir = Directory.systemTemp.createTempSync('ackbar_upload_test_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final sampleFile = File('${tmpDir.path}/photo.heic')
+        ..writeAsBytesSync(const [1, 2, 3, 4]);
+
+      Uri? capturedUri;
+      String? capturedMethod;
+      String? capturedAuth;
+      String? capturedToken;
+      String? capturedContentType;
+      List<int>? capturedBodyBytes;
+
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        capturedUri = request.url;
+        capturedMethod = request.method;
+        capturedAuth = request.headers['Authorization'];
+        capturedToken = request.headers['X-Ackbar-Token'];
+        capturedContentType =
+            request.headers['Content-Type'] ?? request.headers['content-type'];
+        capturedBodyBytes =
+            await bodyStream.fold<List<int>>(<int>[], (a, b) => [...a, ...b]);
+        final body = jsonEncode({
+          'status': 'ok',
+          'path': '/tmp/ackbar-uploads/photo_2026.heic',
+          'filename': 'photo_2026.heic',
+          'size': 4,
+          'host': 'local',
+        });
+        return http.StreamedResponse(Stream.value(utf8.encode(body)), 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final res = await api.uploadFile(
+        'http://127.0.0.1:7777/',
+        filePath: sampleFile.path,
+        fileName: 'IMG_001.heic',
+        sessionId: 'claude-code:local:s1',
+        authToken: 'secret-token',
+      );
+
+      expect(capturedMethod, equals('POST'));
+      expect(capturedUri?.path, equals('/v1/uploads'));
+      expect(capturedUri?.queryParameters['host'], equals('local'));
+      expect(capturedUri?.queryParameters['session_id'],
+          equals('claude-code:local:s1'));
+      expect(capturedAuth, equals('Bearer secret-token'));
+      expect(capturedToken, equals('secret-token'));
+      expect(capturedContentType, contains('multipart/form-data'));
+      final rawBody = utf8.decode(capturedBodyBytes!, allowMalformed: true);
+      expect(rawBody, contains('name="file"'));
+      expect(rawBody, contains('filename="IMG_001.heic"'));
+      expect(res['path'], equals('/tmp/ackbar-uploads/photo_2026.heic'));
+      expect(res['filename'], equals('photo_2026.heic'));
+      expect(res['size'], equals(4));
+    });
+
+    test('uploadFile passes explicit host and throws ApiHttpException on error',
+        () async {
+      final tmpDir = Directory.systemTemp.createTempSync('ackbar_upload_err_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final sampleFile = File('${tmpDir.path}/bad.bin')
+        ..writeAsBytesSync(const [9, 8]);
+
+      Uri? capturedUri;
+      final mockClient = MockClient.streaming((request, _) async {
+        capturedUri = request.url;
+        return http.StreamedResponse(
+          Stream.value(utf8.encode("Invalid file extension '.bin'")),
+          400,
+        );
+      });
+
+      final api = ApiClient(client: mockClient);
+      await expectLater(
+        () => api.uploadFile(
+          'http://127.0.0.1:7777',
+          filePath: sampleFile.path,
+          host: 'Legion',
+        ),
+        throwsA(
+          isA<ApiHttpException>()
+              .having((e) => e.statusCode, 'statusCode', 400)
+              .having((e) => e.message, 'message',
+                  contains("Invalid file extension '.bin'")),
+        ),
+      );
+      expect(capturedUri?.queryParameters['host'], equals('Legion'));
+      expect(capturedUri?.queryParameters.containsKey('session_id'), isFalse);
     });
 
     test('dispose cleans up resources safely', () {

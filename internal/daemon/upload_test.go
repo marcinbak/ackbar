@@ -340,3 +340,53 @@ func TestPruneOldUploads(t *testing.T) {
 		t.Errorf("Expected new file to remain, but it was deleted")
 	}
 }
+
+func TestHandleUploadHEICAndHEIFFiles(t *testing.T) {
+	srv := createTestServer(t)
+
+	for _, tc := range []struct {
+		name     string
+		filename string
+		partMIME string
+		wantExt  string
+	}{
+		{name: "heic by filename", filename: "IMG_0001.HEIC", partMIME: "image/heic", wantExt: ".heic"},
+		{name: "heif by filename", filename: "photo.heif", partMIME: "image/heif", wantExt: ".heif"},
+		{name: "heic by mime", filename: "blob", partMIME: "image/heic", wantExt: ".heic"},
+		{name: "heif by mime", filename: "blob", partMIME: "image/heif", wantExt: ".heif"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			w := multipart.NewWriter(&b)
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, tc.filename))
+			h.Set("Content-Type", tc.partMIME)
+			fw, err := w.CreatePart(h)
+			if err != nil {
+				t.Fatalf("CreatePart error: %v", err)
+			}
+			_, _ = fw.Write([]byte("ftypheic"))
+			w.Close()
+
+			req := httptest.NewRequest("POST", "/v1/uploads?host=local", &b)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			rec := httptest.NewRecorder()
+
+			srv.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Expected 200 OK for %s, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+			var res UploadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+				t.Fatalf("Failed to parse JSON: %v", err)
+			}
+			defer os.Remove(res.Path)
+			if !strings.HasSuffix(res.Filename, tc.wantExt) {
+				t.Errorf("Expected extension %q, got filename %q", tc.wantExt, res.Filename)
+			}
+			if !strings.HasSuffix(res.Path, tc.wantExt) {
+				t.Errorf("Expected extension %q, got path %q", tc.wantExt, res.Path)
+			}
+		})
+	}
+}

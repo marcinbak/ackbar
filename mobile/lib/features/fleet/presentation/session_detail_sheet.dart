@@ -23,9 +23,9 @@ class SessionDetailSheet extends ConsumerWidget {
   static Future<void> show(BuildContext context, Session session) {
     return AdaptiveSideSheet.show(
       context,
-      builder: (ctx) => ResponsiveBreakpoints.isTablet(ctx)
-          ? SingleChildScrollView(child: SessionDetailSheet(session: session))
-          : SessionDetailSheet(session: session),
+      builder: (ctx) => SingleChildScrollView(
+        child: SessionDetailSheet(session: session),
+      ),
     );
   }
 

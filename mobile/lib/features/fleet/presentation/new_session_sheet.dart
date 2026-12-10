@@ -4,6 +4,7 @@ import '../../../core/models/host.dart';
 import '../../../core/models/session.dart';
 import '../../../core/models/workspace.dart';
 import '../../../core/providers/fleet_providers.dart';
+import '../../../core/providers/spawn_preferences_provider.dart';
 import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
@@ -70,19 +71,24 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
 
   String _selectedAgent = 'claude-code';
   String _selectedHost = 'local';
-  String _engineType = 'tmux';
+  String _engineType = 'headless';
   String? _selectedWorkspaceId;
   String? _selectedProjectId;
   String? _selectedSubprojectId;
   bool _hierarchyInitialized = false;
+  bool _defaultsInitialized = false;
+  String? _lastDefaultsWorkspaceId;
+  bool _agentManuallySelected = false;
+  bool _engineManuallySelected = false;
+  bool _hostManuallySelected = false;
   bool _showAdvanced = false;
   bool _isLaunching = false;
   String? _errorMessage;
 
-  bool get _supportsHeadless =>
-      _selectedAgent == 'claude-code' ||
-      _selectedAgent == 'antigravity' ||
-      _selectedAgent == 'grok';
+  bool _supportsHeadlessFor(String agent) =>
+      agent == 'claude-code' || agent == 'antigravity' || agent == 'grok';
+
+  bool get _supportsHeadless => _supportsHeadlessFor(_selectedAgent);
 
   static const List<Map<String, String>> _defaultAgents = [
     {
@@ -167,6 +173,79 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
       (_selectedProjectId?.isNotEmpty ?? false) ||
       (_selectedSubprojectId?.isNotEmpty ?? false);
 
+  List<Map<String, String>> _resolveActiveAgents(
+    AsyncValue<List<Map<String, dynamic>>> discoveryAsync,
+  ) {
+    if (discoveryAsync.hasValue &&
+        discoveryAsync.value != null &&
+        discoveryAsync.value!.isNotEmpty) {
+      final installedRaw =
+          discoveryAsync.value!.where((d) => d['installed'] == true).toList();
+      final installedMap = <String, Map<String, String>>{};
+      for (final raw in installedRaw) {
+        final id = raw['agent']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        final defaultMatch = _defaultAgents.firstWhere(
+          (a) => a['id'] == id,
+          orElse: () => {
+            'id': id,
+            'name': raw['display_name']?.toString() ?? id,
+            'desc': 'Agent Engine',
+          },
+        );
+        installedMap[id] = defaultMatch;
+      }
+      return installedMap.values.toList();
+    }
+    return _defaultAgents;
+  }
+
+  void _applyResolvedDefaults({
+    required SpawnPreferencesState prefs,
+    required Workspace? workspace,
+    required List<HostRecord> hosts,
+    required List<String> availableAgents,
+  }) {
+    final wsId = workspace?.id;
+    if (!_hostManuallySelected) {
+      _selectedHost = prefs.resolveDefaultHost(
+        workspaceId: wsId,
+        prefillHost: widget.prefillHost,
+        availableHosts: hosts.map((h) => h.name).toList(),
+      );
+    }
+    if (!_agentManuallySelected && availableAgents.isNotEmpty) {
+      _selectedAgent = prefs.resolveDefaultAgent(
+        workspaceId: wsId,
+        workspaceDefaultAgent: workspace?.defaultAgent,
+        availableAgents: availableAgents,
+      );
+    }
+    if (!_engineManuallySelected) {
+      _engineType = prefs.resolveDefaultEngine(
+        workspaceId: wsId,
+        supportsHeadless: _supportsHeadless,
+      );
+    } else if (!_supportsHeadless && _engineType == 'headless') {
+      _engineType = 'tmux';
+    }
+  }
+
+  void _selectAgentManually(String agentId) {
+    setState(() {
+      _agentManuallySelected = true;
+      _selectedAgent = agentId;
+      if (!_supportsHeadless && _engineType == 'headless') {
+        _engineType = 'tmux';
+      } else if (!_engineManuallySelected) {
+        _engineType = ref.read(spawnPreferencesProvider).resolveDefaultEngine(
+              workspaceId: _selectedWorkspaceId,
+              supportsHeadless: _supportsHeadless,
+            );
+      }
+    });
+  }
+
   void _onLaunch() async {
     final cwd = _cwdController.text.trim();
     final title = _titleController.text.trim();
@@ -219,6 +298,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
         workspaceId: sel.ws?.id,
         projectId: sel.proj?.id,
         subprojectId: sel.sub?.id,
+        accountId: sel.ws?.agentAccounts[_selectedAgent],
         engineType: _engineType,
       );
     } catch (_) {
@@ -229,6 +309,12 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
 
     if (result != null) {
       setState(() => _isLaunching = false);
+      ref.read(spawnPreferencesProvider.notifier).recordSpawn(
+            workspaceId: sel.ws?.id,
+            host: _selectedHost,
+            agent: _selectedAgent,
+            engineType: _supportsHeadless ? _engineType : '',
+          );
 
       Session? spawnedSession;
       if (result['session'] is Map<String, dynamic>) {
@@ -327,6 +413,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
     final knownPaths = ref.watch(knownProjectPathsProvider);
     final workspaces = ref.watch(workspacesProvider);
     final activeWorkspace = ref.watch(activeWorkspaceProvider);
+    final spawnPrefs = ref.watch(spawnPreferencesProvider);
 
     if (!_hierarchyInitialized && workspaces.isNotEmpty) {
       final resolved = resolveWorkspaceHierarchyTarget(
@@ -354,6 +441,21 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
     _selectedProjectId = selectedProj?.id;
     _selectedSubprojectId = selectedSub?.id;
 
+    if (!_defaultsInitialized || _lastDefaultsWorkspaceId != selectedWs?.id) {
+      final preHostDiscovery =
+          ref.read(hostAgentDiscoveryProvider(_selectedHost));
+      final initialAgents =
+          _resolveActiveAgents(preHostDiscovery).map((a) => a['id']!).toList();
+      _applyResolvedDefaults(
+        prefs: spawnPrefs,
+        workspace: selectedWs,
+        hosts: hosts,
+        availableAgents: initialAgents,
+      );
+      _defaultsInitialized = true;
+      _lastDefaultsWorkspaceId = selectedWs?.id;
+    }
+
     // Ensure selected host is valid and normalized case-insensitively before watching discovery
     if (hosts.isNotEmpty) {
       final target = _selectedHost.toLowerCase();
@@ -367,45 +469,102 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
       }
     }
 
+    ref.listen<SpawnPreferencesState>(spawnPreferencesProvider, (prev, next) {
+      if (!mounted || prev == next) return;
+      final disc = ref.read(hostAgentDiscoveryProvider(_selectedHost));
+      final agents = _resolveActiveAgents(disc).map((a) => a['id']!).toList();
+      final ws = _resolveCurrentSelection(ref.read(workspacesProvider)).ws;
+      setState(() {
+        _applyResolvedDefaults(
+          prefs: next,
+          workspace: ws,
+          hosts: ref.read(hostsListProvider),
+          availableAgents: agents,
+        );
+      });
+    });
+
+    ref.listen<List<HostRecord>>(hostsListProvider, (prev, next) {
+      if (!mounted || _hostManuallySelected || next.isEmpty) return;
+      final ws = _resolveCurrentSelection(ref.read(workspacesProvider)).ws;
+      final prefs = ref.read(spawnPreferencesProvider);
+      final resolvedHost = prefs.resolveDefaultHost(
+        workspaceId: ws?.id,
+        prefillHost: widget.prefillHost,
+        availableHosts: next.map((h) => h.name).toList(),
+      );
+      if (resolvedHost != _selectedHost) {
+        setState(() {
+          _selectedHost = resolvedHost;
+        });
+      }
+    });
+
+    ref.listen<AsyncValue<List<Map<String, dynamic>>>>(
+      hostAgentDiscoveryProvider(_selectedHost),
+      (prev, next) {
+        if (!mounted || next.isLoading || !next.hasValue) return;
+        final agents = _resolveActiveAgents(next).map((a) => a['id']!).toList();
+        if (agents.isEmpty) return;
+        final ws = _resolveCurrentSelection(ref.read(workspacesProvider)).ws;
+        final prefs = ref.read(spawnPreferencesProvider);
+        setState(() {
+          if (!_agentManuallySelected) {
+            _selectedAgent = prefs.resolveDefaultAgent(
+              workspaceId: ws?.id,
+              workspaceDefaultAgent: ws?.defaultAgent,
+              availableAgents: agents,
+            );
+          } else if (!agents.contains(_selectedAgent)) {
+            _selectedAgent =
+                agents.contains('claude-code') ? 'claude-code' : agents.first;
+          }
+          if (!_engineManuallySelected) {
+            _engineType = prefs.resolveDefaultEngine(
+              workspaceId: ws?.id,
+              supportsHeadless: _supportsHeadless,
+            );
+          } else if (!_supportsHeadless && _engineType == 'headless') {
+            _engineType = 'tmux';
+          }
+        });
+      },
+    );
+
     final discoveryAsync = ref.watch(hostAgentDiscoveryProvider(_selectedHost));
 
     // Determine available installed agents on _selectedHost
-    List<Map<String, String>> activeAgents = _defaultAgents;
+    final activeAgents = _resolveActiveAgents(discoveryAsync);
     final isDetectingAgents = discoveryAsync.isLoading;
-
-    if (discoveryAsync.hasValue &&
-        discoveryAsync.value != null &&
-        discoveryAsync.value!.isNotEmpty) {
-      final installedRaw =
-          discoveryAsync.value!.where((d) => d['installed'] == true).toList();
-      final installedMap = <String, Map<String, String>>{};
-      for (final raw in installedRaw) {
-        final id = raw['agent']?.toString() ?? '';
-        if (id.isEmpty) continue;
-        final defaultMatch = _defaultAgents.firstWhere(
-          (a) => a['id'] == id,
-          orElse: () => {
-            'id': id,
-            'name': raw['display_name']?.toString() ?? id,
-            'desc': 'Agent Engine',
-          },
-        );
-        installedMap[id] = defaultMatch;
-      }
-      activeAgents = installedMap.values.toList();
-    }
 
     // Auto-adjust selected agent if current selection is not installed on this host
     if (!isDetectingAgents &&
         activeAgents.isNotEmpty &&
         !activeAgents.any((a) => a['id'] == _selectedAgent)) {
-      final nextAgent = activeAgents.any((a) => a['id'] == 'claude-code')
-          ? 'claude-code'
-          : activeAgents.first['id']!;
+      final availableIds = activeAgents.map((a) => a['id']!).toList();
+      final nextAgent = !_agentManuallySelected
+          ? spawnPrefs.resolveDefaultAgent(
+              workspaceId: selectedWs?.id,
+              workspaceDefaultAgent: selectedWs?.defaultAgent,
+              availableAgents: availableIds,
+            )
+          : (availableIds.contains('claude-code')
+              ? 'claude-code'
+              : availableIds.first);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _selectedAgent != nextAgent) {
           setState(() {
             _selectedAgent = nextAgent;
+            if (!_engineManuallySelected) {
+              _engineType =
+                  ref.read(spawnPreferencesProvider).resolveDefaultEngine(
+                        workspaceId: _selectedWorkspaceId,
+                        supportsHeadless: _supportsHeadlessFor(nextAgent),
+                      );
+            } else if (!_supportsHeadlessFor(nextAgent) &&
+                _engineType == 'headless') {
+              _engineType = 'tmux';
+            }
           });
         }
       });
@@ -535,7 +694,12 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                         );
                       }).toList(),
                       onChanged: (val) {
-                        if (val != null) setState(() => _selectedHost = val);
+                        if (val != null) {
+                          setState(() {
+                            _hostManuallySelected = true;
+                            _selectedHost = val;
+                          });
+                        }
                       },
                     ),
                   ),
@@ -657,15 +821,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                         return SizedBox(
                           width: itemWidth,
                           child: InkWell(
-                            onTap: () {
-                              setState(() {
-                                _selectedAgent = ag['id']!;
-                                if (!_supportsHeadless &&
-                                    _engineType == 'headless') {
-                                  _engineType = 'tmux';
-                                }
-                              });
-                            },
+                            onTap: () => _selectAgentManually(ag['id']!),
                             borderRadius: AppSpacing.roundedMd,
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 150),
@@ -722,15 +878,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 3.0),
                         child: InkWell(
-                          onTap: () {
-                            setState(() {
-                              _selectedAgent = ag['id']!;
-                              if (!_supportsHeadless &&
-                                  _engineType == 'headless') {
-                                _engineType = 'tmux';
-                              }
-                            });
-                          },
+                          onTap: () => _selectAgentManually(ag['id']!),
                           borderRadius: AppSpacing.roundedMd,
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 150),
@@ -822,6 +970,15 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                           _selectedSubprojectId = null;
                           _groupController.clear();
                           _errorMessage = null;
+                          final nextSel = _resolveCurrentSelection(workspaces);
+                          _lastDefaultsWorkspaceId = nextSel.ws?.id;
+                          _applyResolvedDefaults(
+                            prefs: ref.read(spawnPreferencesProvider),
+                            workspace: nextSel.ws,
+                            hosts: hosts,
+                            availableAgents:
+                                activeAgents.map((a) => a['id']!).toList(),
+                          );
                         });
                       },
                     ),
@@ -939,7 +1096,10 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                 children: [
                   Expanded(
                     child: InkWell(
-                      onTap: () => setState(() => _engineType = 'tmux'),
+                      onTap: () => setState(() {
+                        _engineManuallySelected = true;
+                        _engineType = 'tmux';
+                      }),
                       borderRadius: AppSpacing.roundedMd,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -987,7 +1147,10 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
                       opacity: _supportsHeadless ? 1.0 : 0.4,
                       child: InkWell(
                         onTap: _supportsHeadless
-                            ? () => setState(() => _engineType = 'headless')
+                            ? () => setState(() {
+                                  _engineManuallySelected = true;
+                                  _engineType = 'headless';
+                                })
                             : null,
                         borderRadius: AppSpacing.roundedMd,
                         child: Container(

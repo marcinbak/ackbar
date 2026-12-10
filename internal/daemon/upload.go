@@ -31,6 +31,8 @@ var allowedExtensions = map[string]bool{
 	".gif":  true,
 	".bmp":  true,
 	".svg":  true,
+	".heic": true,
+	".heif": true,
 	// Documents & Text
 	".pdf":  true,
 	".txt":  true,
@@ -234,6 +236,10 @@ func mimeToExt(mime string) string {
 		return ".bmp"
 	case "image/svg+xml":
 		return ".svg"
+	case "image/heic":
+		return ".heic"
+	case "image/heif":
+		return ".heif"
 	case "application/pdf":
 		return ".pdf"
 	case "text/plain":

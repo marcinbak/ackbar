@@ -208,3 +208,22 @@ func TestInstallHooksLocalBinPreference(t *testing.T) {
 		t.Fatalf("expected %q in profile hooks.json, err=%v got:\n%s", wantCmd, err, string(profData))
 	}
 }
+
+func TestNormalizeModelIDNeon(t *testing.T) {
+	p := New()
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "Gemini 4 Neon (XHigh)", want: "gemini-4-neon-xhigh"},
+		{raw: "Gemini 4 Neon (High)", want: "gemini-4-neon-high"},
+		{raw: "Gemini 4 Neon (Medium)", want: "gemini-4-neon-medium"},
+		{raw: "Gemini 4 Neon (Low)", want: "gemini-4-neon-low"},
+		{raw: "gemini-4-neon-medium", want: "gemini-4-neon-medium"},
+	}
+	for _, tc := range cases {
+		if got := p.NormalizeModelID(tc.raw); got != tc.want {
+			t.Errorf("NormalizeModelID(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

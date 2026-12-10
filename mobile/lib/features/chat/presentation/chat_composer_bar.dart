@@ -13,6 +13,43 @@ import '../../transcript/presentation/headless_command_cards.dart';
 import '../../transcript/presentation/speech_companion_bar.dart';
 import '../../transcript/presentation/transcript_turn_bubble.dart';
 
+class PendingChatAttachment {
+  final String id;
+  final String filename;
+  final String? remotePath;
+  final bool isUploading;
+  final String? error;
+
+  const PendingChatAttachment({
+    required this.id,
+    required this.filename,
+    this.remotePath,
+    this.isUploading = false,
+    this.error,
+  });
+
+  bool get isReady =>
+      !isUploading &&
+      error == null &&
+      remotePath != null &&
+      remotePath!.isNotEmpty;
+
+  PendingChatAttachment copyWith({
+    String? remotePath,
+    bool? isUploading,
+    String? error,
+    bool clearError = false,
+  }) {
+    return PendingChatAttachment(
+      id: id,
+      filename: filename,
+      remotePath: remotePath ?? this.remotePath,
+      isUploading: isUploading ?? this.isUploading,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
 class ChatComposerBar extends ConsumerWidget {
   final Session session;
   final bool isWorking;
@@ -20,6 +57,9 @@ class ChatComposerBar extends ConsumerWidget {
   final FocusNode promptFocusNode;
   final VoidCallback onSend, onCancel;
   final bool? isCompact;
+  final List<PendingChatAttachment> pendingAttachments;
+  final VoidCallback? onAttachPressed;
+  final ValueChanged<String>? onRemoveAttachment;
 
   const ChatComposerBar({
     super.key,
@@ -30,6 +70,9 @@ class ChatComposerBar extends ConsumerWidget {
     required this.onSend,
     required this.onCancel,
     this.isCompact,
+    this.pendingAttachments = const [],
+    this.onAttachPressed,
+    this.onRemoveAttachment,
   });
 
   @override
@@ -62,9 +105,97 @@ class ChatComposerBar extends ConsumerWidget {
                     ref.read(audioCompanionServiceProvider.notifier).clearChips,
               ),
             ),
+          if (pendingAttachments.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: pendingAttachments.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (context, index) {
+                    final att = pendingAttachments[index];
+                    final hasError = att.error != null;
+                    return Container(
+                      key: ValueKey('pending_attachment_${att.id}'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.terminalBlack,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: hasError
+                              ? AppColors.statusCoral
+                              : AppColors.outlineSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (att.isUploading)
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                                color: AppColors.infoCyan,
+                              ),
+                            )
+                          else if (hasError)
+                            const Icon(Icons.error_outline_rounded,
+                                size: 14, color: AppColors.statusCoral)
+                          else
+                            const Icon(Icons.insert_drive_file_rounded,
+                                size: 14, color: AppColors.infoCyan),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 150),
+                            child: Text(
+                              att.filename,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.codeXs.copyWith(
+                                color: hasError
+                                    ? AppColors.statusCoral
+                                    : AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (onRemoveAttachment != null) ...[
+                            const SizedBox(width: 4),
+                            InkWell(
+                              key: ValueKey('remove_attachment_${att.id}'),
+                              onTap: () => onRemoveAttachment!(att.id),
+                              borderRadius: BorderRadius.circular(10),
+                              child: const Padding(
+                                padding: EdgeInsets.all(2),
+                                child: Icon(Icons.close_rounded,
+                                    size: 14, color: AppColors.textMuted),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
+              if (onAttachPressed != null) ...[
+                IconButton(
+                  key: const ValueKey('chat_attach_button'),
+                  icon: const Icon(Icons.attach_file_rounded,
+                      size: 20, color: AppColors.textSecondary),
+                  tooltip: 'Attach photo or file',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onAttachPressed,
+                ),
+                const SizedBox(width: 4),
+              ],
               Expanded(
                 child: Container(
                   decoration: BoxDecoration(
@@ -104,6 +235,10 @@ class ChatComposerBar extends ConsumerWidget {
                 valueListenable: promptController,
                 builder: (context, value, _) {
                   final hasText = value.text.trim().isNotEmpty;
+                  final hasReadyAttachments =
+                      pendingAttachments.any((a) => a.isReady);
+                  final hasUploadingAttachments =
+                      pendingAttachments.any((a) => a.isUploading);
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -114,15 +249,20 @@ class ChatComposerBar extends ConsumerWidget {
                           tooltip: 'Cancel turn',
                           onPressed: onCancel,
                         ),
-                      if (!isWorking || hasText)
+                      if (!isWorking || hasText || hasReadyAttachments)
                         IconButton(
-                          icon: const Icon(Icons.arrow_upward_rounded,
-                              size: 22, color: AppColors.infoCyan),
+                          icon: Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 22,
+                            color: hasUploadingAttachments
+                                ? AppColors.textMuted
+                                : AppColors.infoCyan,
+                          ),
                           style: IconButton.styleFrom(
                               backgroundColor: AppColors.surfaceHighlight,
                               shape: const CircleBorder()),
                           tooltip: 'Send prompt',
-                          onPressed: onSend,
+                          onPressed: hasUploadingAttachments ? null : onSend,
                         ),
                     ],
                   );

@@ -443,5 +443,120 @@ void main() {
       );
       expect(defaultChip.selected, isTrue);
     });
+
+    testWidgets(
+        'phone bottom sheet respects safe area, caps at 88% height, shrinks when small, pins close button, and dismisses on swipe down',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+      addTearDown(tester.view.reset);
+
+      final api = ApiClient(client: FakeConfigHttpClient());
+      final claudeSession = Session(
+        id: 's-phone-1',
+        agent: 'claude-code',
+        host: 'local',
+        nativeId: 'n-p1',
+        cwd: '/work',
+        state: SessionState.idle,
+        startedAt: DateTime.now(),
+        lastEventAt: DateTime.now(),
+        engineType: 'headless',
+        extraDirs: const [
+          '/tmp/one',
+          '/tmp/two',
+          '/tmp/three',
+          '/tmp/four',
+          '/tmp/five',
+          '/tmp/six',
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () => HeadlessConfigSheet.show(ctx, claudeSession),
+                  child: const Text('OPEN CONFIG'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN CONFIG'));
+      await tester.pumpAndSettle();
+
+      final sheetFinder = find.byKey(const ValueKey('headless_config_sheet'));
+      final handleFinder =
+          find.byKey(const ValueKey('headless_config_drag_handle'));
+      final closeFinder =
+          find.byKey(const ValueKey('headless_config_close_btn'));
+      expect(sheetFinder, findsOneWidget);
+      expect(handleFinder, findsOneWidget);
+      expect(closeFinder, findsOneWidget);
+
+      final sheetRect = tester.getRect(sheetFinder);
+      expect(sheetRect.top, greaterThanOrEqualTo(59));
+      expect(sheetRect.height, lessThanOrEqualTo(844 * 0.88 + 0.5));
+
+      // Header & close button stay outside the scroll view.
+      expect(
+        find.ancestor(
+          of: closeFinder,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsNothing,
+      );
+
+      // Swipe down on the drag handle to dismiss.
+      await tester.drag(handleFinder, const Offset(0, 420));
+      await tester.pumpAndSettle();
+      expect(sheetFinder, findsNothing);
+
+      // Re-open with compact antigravity content on a tall phone screen to verify shrink-to-content.
+      tester.view.physicalSize = const Size(390, 1400);
+      addTearDown(tester.view.reset);
+      final agySession = Session(
+        id: 's-phone-agy',
+        agent: 'antigravity',
+        host: 'local',
+        nativeId: 'n-agy',
+        cwd: '/work',
+        state: SessionState.idle,
+        startedAt: DateTime.now(),
+        lastEventAt: DateTime.now(),
+        engineType: 'headless',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () => HeadlessConfigSheet.show(ctx, agySession),
+                  child: const Text('OPEN AGY CONFIG'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN AGY CONFIG'));
+      await tester.pumpAndSettle();
+
+      final compactRect = tester.getRect(sheetFinder);
+      expect(compactRect.height, lessThan(1400 * 0.70));
+
+      await tester.tap(closeFinder);
+      await tester.pumpAndSettle();
+      expect(sheetFinder, findsNothing);
+    });
   });
 }
