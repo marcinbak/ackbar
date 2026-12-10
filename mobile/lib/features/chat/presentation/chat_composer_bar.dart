@@ -398,20 +398,22 @@ class ChatTurnListView extends StatelessWidget {
         );
       },
     );
-    if (!showJumpToBottom || onJumpToBottom == null) return list;
+    // Keep ListView in a stable Stack slot so toggling the FAB never unmounts
+    // the scrollable and resets its scroll offset to 0.
     return Stack(
       children: [
         list,
-        Positioned(
-          right: 16,
-          bottom: 16,
-          child: FloatingActionButton.small(
-            backgroundColor: AppColors.surfaceHighlight,
-            onPressed: onJumpToBottom,
-            child: const Icon(Icons.keyboard_arrow_down_rounded,
-                color: AppColors.infoCyan),
+        if (showJumpToBottom && onJumpToBottom != null)
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: FloatingActionButton.small(
+              backgroundColor: AppColors.surfaceHighlight,
+              onPressed: onJumpToBottom,
+              child: const Icon(Icons.keyboard_arrow_down_rounded,
+                  color: AppColors.infoCyan),
+            ),
           ),
-        ),
       ],
     );
   }

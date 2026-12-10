@@ -95,7 +95,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final TextEditingController _promptController = TextEditingController();
   final FocusNode _promptFocusNode = FocusNode();
   bool _showJumpToBottom = false;
+  bool _isAutoScrolling = false;
+  int _autoScrollGeneration = 0;
   bool _syncingDraft = false;
+  String _lastTranscriptSignature = '';
   late final HeadlessChatStreamController _streamController;
 
   @override
@@ -138,6 +141,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _activeSession.id != widget.session.id) {
       _activeSession = widget.session;
       _pendingAttachments.clear();
+      _showJumpToBottom = false;
+      _lastTranscriptSignature = '';
       _restoreDraft();
       final h = SessionHostResolver.resolveHostRecord(
           ref.read(hostsListProvider), _activeSession.host);
@@ -145,10 +150,38 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  String _computeTranscriptScrollSignature() {
+    final msgs = _streamController.transcriptData?.messages ?? const [];
+    final pending = _streamController.pendingUserMessage;
+    if (msgs.isEmpty && pending == null) return '';
+    final last = msgs.isNotEmpty ? msgs.last : null;
+    final checklistSig = last == null
+        ? ''
+        : '${last.checklistCleared}|${last.checklist.length}|'
+            '${last.checklist.map((c) => '${c.status.name}:${c.displayLabel}').join(',')}';
+    return '${msgs.length}|${last?.turnId ?? ''}|${last?.content.length ?? 0}|'
+        '${last?.thinking?.length ?? 0}|${last?.toolCalls.length ?? 0}|'
+        '$checklistSig|${pending?.turnId ?? ''}|${pending?.content.length ?? 0}';
+  }
+
   void _onStreamUpdated() {
     if (!mounted) return;
+    final nextSig = _computeTranscriptScrollSignature();
+    final wasEmpty = _lastTranscriptSignature.isEmpty;
+    final contentChanged = nextSig != _lastTranscriptSignature;
+    _lastTranscriptSignature = nextSig;
+    if (nextSig.isEmpty) _showJumpToBottom = false;
     setState(() {});
-    if (!_showJumpToBottom) _scrollToBottom();
+    if (contentChanged && nextSig.isNotEmpty && !_showJumpToBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _showJumpToBottom) return;
+        if (wasEmpty) {
+          _jumpToBottomAndSettle();
+        } else {
+          _scrollToBottom();
+        }
+      });
+    }
   }
 
   void _handleSessionRotated(Session nextSession, String? notice) {
@@ -157,6 +190,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _activeSession = nextSession;
       _pendingAttachments.clear();
+      _showJumpToBottom = false;
+      _lastTranscriptSignature = '';
       _ephemeralCards.add(HeadlessEphemeralCardEntry(
         id: 'rot_${DateTime.now().millisecondsSinceEpoch}',
         kind: 'status',
@@ -235,7 +270,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _onScroll() {
-    if (!_scrollController.hasClients) return;
+    if (!_scrollController.hasClients || _isAutoScrolling) return;
     final pos = _scrollController.position;
     final away = (pos.maxScrollExtent - pos.pixels) > 300;
     if (away != _showJumpToBottom) setState(() => _showJumpToBottom = away);
@@ -251,13 +286,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<({String url, String? authToken})> _resolveHostRecord() =>
       _resolveHost().then((r) => (url: r.url, authToken: r.authToken));
 
+  void _jumpToBottomAndSettle({int remainingPasses = 2}) {
+    if (!mounted || _showJumpToBottom || !_scrollController.hasClients) return;
+    final prevMax = _scrollController.position.maxScrollExtent;
+    _scrollToBottom(animate: false);
+    if (remainingPasses > 1) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _showJumpToBottom || !_scrollController.hasClients) {
+          return;
+        }
+        if ((_scrollController.position.maxScrollExtent - prevMax).abs() > 1) {
+          _jumpToBottomAndSettle(remainingPasses: remainingPasses - 1);
+        }
+      });
+    }
+  }
+
   void _scrollToBottom({bool animate = true}) {
     if (!_scrollController.hasClients) return;
     final target = _scrollController.position.maxScrollExtent;
-    animate
-        ? _scrollController.animateTo(target,
+    if (!animate) {
+      _isAutoScrolling = true;
+      _scrollController.jumpTo(target);
+      _isAutoScrolling = false;
+      return;
+    }
+    final gen = ++_autoScrollGeneration;
+    _isAutoScrolling = true;
+    _scrollController
+        .animateTo(target,
             duration: const Duration(milliseconds: 250), curve: Curves.easeOut)
-        : _scrollController.jumpTo(target);
+        .whenComplete(() {
+      if (gen == _autoScrollGeneration) {
+        _isAutoScrolling = false;
+        if (mounted) _onScroll();
+      }
+    });
   }
 
   void _removeAttachment(String id) {
