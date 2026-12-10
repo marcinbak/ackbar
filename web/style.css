@@ -3655,7 +3655,8 @@ body.page-hidden *::after {
 }
 
 .markdown-body pre.has-code-header,
-.chat-msg-body pre.has-code-header {
+.chat-msg-body pre.has-code-header,
+.interactive-question-prompt pre.has-code-header {
   padding: 0;
   overflow: hidden;
   display: flex;
@@ -3671,6 +3672,7 @@ body.page-hidden *::after {
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+  white-space: normal;
   user-select: none !important;
   -webkit-user-select: none !important;
 }
@@ -3716,7 +3718,8 @@ body.page-hidden *::after {
 }
 
 .chat-msg-body pre:hover .btn-copy-code,
-.markdown-body pre:hover .btn-copy-code {
+.markdown-body pre:hover .btn-copy-code,
+.interactive-question-prompt pre:hover .btn-copy-code {
   opacity: 1;
 }
 
@@ -3751,7 +3754,8 @@ body.page-hidden *::after {
 }
 
 .markdown-body pre.has-code-header > code,
-.chat-msg-body pre.has-code-header > code {
+.chat-msg-body pre.has-code-header > code,
+.interactive-question-prompt pre.has-code-header > code {
   display: block;
   padding: 12px 14px;
   overflow-x: auto;

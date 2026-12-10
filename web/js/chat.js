@@ -2036,7 +2036,9 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       linkifyChatFiles(promptEl, tabObj.session);
     });
 
-    const cardBody = card.querySelector('.interactive-card-body');
+    const cardBody = Array.from(card.children || [])
+      .find(n => n.classList?.contains('interactive-card-body'))
+      || card.querySelector('.interactive-card-body');
     const getQuestionGroups = () => Array.from(cardBody?.children || [])
       .filter(node => node.classList?.contains('interactive-question-group'));
     const getOptionsList = (group) => Array.from(group.children || [])
@@ -2064,8 +2066,11 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       });
     });
 
-    const btnSubmit = card.querySelector('.btn-submit-question');
-    const btnDismiss = card.querySelector('.btn-dismiss-question');
+    const cardActions = Array.from(card.children || [])
+      .find(n => n.classList?.contains('interactive-card-actions'))
+      || card.querySelector('.interactive-card-actions');
+    const btnSubmit = cardActions.querySelector('.btn-submit-question');
+    const btnDismiss = cardActions.querySelector('.btn-dismiss-question');
     const lockQuestionCard = (badgeHtml) => {
       btnSubmit.disabled = true;
       btnDismiss.disabled = true;
@@ -2080,7 +2085,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
           }
         });
       });
-      card.querySelector('.interactive-card-actions').innerHTML = badgeHtml;
+      cardActions.innerHTML = badgeHtml;
     };
 
     btnSubmit.addEventListener('click', async () => {

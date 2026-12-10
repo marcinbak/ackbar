@@ -6565,7 +6565,17 @@ test('sanitizeRenderedMarkdownHtml and ensureExternalLinksTargetBlank strip mXSS
   assert.ok(cleanedTask.includes('disabled'), 'Disabled attribute must remain');
   assert.equal(/\b(name|value|id|class)\s*=/.test(cleanedTask), false, `Must strip name/value/id/class from preserved checkbox: ${cleanedTask}`);
 
-  // 3. External links with unquoted rel/target/href get target="_blank" and rel="noopener noreferrer"
+  // 2b. Adjacent and slash-delimited attributes never merge or leak name/value, and "disabled" inside title does not bypass stripping
+  for (const compactCheckbox of [
+    '<input type="checkbox" disabled name="q_0"value="Hijack">',
+    '<input type="checkbox" disabled/name="q_0"/value="Hijack">'
+  ]) {
+    const cleanedCompact = sanitizeRenderedMarkdownHtml(compactCheckbox);
+    assert.equal(cleanedCompact, '<input type="checkbox" disabled>');
+  }
+  assert.equal(sanitizeRenderedMarkdownHtml('<input type="checkbox" title="foo disabled">'), '');
+
+  // 3. External links with unquoted rel/target/href get target="_blank" and rel="noopener noreferrer", while preserving quoted attribute text
   const unquotedRel = ensureExternalLinksTargetBlank('<a href="https://evil.example" rel=opener>link</a>');
   assert.ok(unquotedRel.includes('target="_blank"'), `Expected target="_blank", got: ${unquotedRel}`);
   assert.ok(unquotedRel.includes('rel="noopener noreferrer"'), `Expected rel="noopener noreferrer", got: ${unquotedRel}`);
@@ -6575,6 +6585,45 @@ test('sanitizeRenderedMarkdownHtml and ensureExternalLinksTargetBlank strip mXSS
   assert.ok(unquotedAll.includes('target="_blank"'));
   assert.ok(unquotedAll.includes('rel="noopener noreferrer"'));
   assert.equal(unquotedAll.includes('_self'), false);
+
+  const slashDelimited = ensureExternalLinksTargetBlank('<a href="https://evil.example"/rel=opener/target=_self>link</a>');
+  assert.ok(slashDelimited.includes('target="_blank"'));
+  assert.ok(slashDelimited.includes('rel="noopener noreferrer"'));
+  assert.equal(slashDelimited.includes('rel=opener'), false);
+  assert.equal(slashDelimited.includes('_self'), false);
+
+  const quotedTargetTitle = ensureExternalLinksTargetBlank('<a href="https://example.com" title="our target market" data-rel="keep rel">docs</a>');
+  assert.ok(quotedTargetTitle.includes('title="our target market"'), `Must preserve title intact: ${quotedTargetTitle}`);
+  assert.ok(quotedTargetTitle.includes('data-rel="keep rel"'), `Must preserve data-rel intact: ${quotedTargetTitle}`);
+  assert.ok(quotedTargetTitle.includes('target="_blank"'));
+  assert.ok(quotedTargetTitle.includes('rel="noopener noreferrer"'));
+
+  // renderMarkdown skips regex ensureExternalLinksTargetBlank when DOM <template> sanitizer is available
+  const prevMarked = globalThis.window.marked;
+  const origParse = prevMarked.parse;
+  const origCreateEl = globalThis.document.createElement;
+  try {
+    prevMarked.parse = () => '<a href="https://example.com" title="our target market">docs</a>';
+    let domPassedRawHtml = '';
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'template') {
+        const fakeTpl = {
+          _html: '',
+          content: { querySelectorAll: () => [] },
+          get innerHTML() { return this._html; },
+          set innerHTML(v) { this._html = v; domPassedRawHtml = v; }
+        };
+        return fakeTpl;
+      }
+      return origCreateEl(tag);
+    };
+    const mdOut = renderMarkdown('[docs](https://example.com)');
+    assert.equal(domPassedRawHtml, '<a href="https://example.com" title="our target market">docs</a>');
+    assert.equal(mdOut, '<a href="https://example.com" title="our target market">docs</a>');
+  } finally {
+    prevMarked.parse = origParse;
+    globalThis.document.createElement = origCreateEl;
+  }
 
   // 4. DOM <template> branch strips noscript/form tags, strips active inputs, scrubs preserved disabled checkbox attrs, and enforces external <a> target/rel
   const origCreateElement = globalThis.document.createElement;
@@ -6664,6 +6713,7 @@ test('renderInteractiveBlockCard scopes option queries against prompt HTML tampe
       '<noscript><img src=x onerror=alert(1)></noscript>' +
       '<input type="checkbox" checked value="Hijack">' +
       '<div class="interactive-options-list"><span class="spoof">Spoof</span></div>' +
+      '<div class="interactive-card-actions"><span class="spoof-actions">Spoof</span></div>' +
       '<pre><code class="language-js">console.log(1);</code></pre>'
     );
 
@@ -6702,15 +6752,18 @@ test('renderInteractiveBlockCard scopes option queries against prompt HTML tampe
     const filePill = promptEl.querySelector('.chat-file-pill');
     assert.ok(filePill, 'Inline file path in question prompt must be linkified to .chat-file-pill');
 
-    // Selecting real option + submitting uses real .interactive-options-list, not spoofed div inside prompt
+    // Selecting real option + submitting uses real .interactive-options-list and direct-child .interactive-card-actions, not spoofed divs inside prompt
     const abortRadio = card.querySelector('input[value="Abort"]');
     abortRadio.click();
-    card.querySelector('.btn-submit-question').click();
+    const realActions = Array.from(card.children).find(n => n.classList.contains('interactive-card-actions'));
+    realActions.querySelector('.btn-submit-question').click();
     await new Promise(r => setTimeout(r, 10));
 
     assert.equal(reqBodies.length, 1);
     assert.equal(reqBodies[0].action, 'answer');
     assert.equal(reqBodies[0].answer, 'Abort');
+    assert.ok(realActions.innerHTML.includes('Answered: Abort'));
+    assert.ok(promptEl.querySelector('.spoof-actions'), 'Spoofed .interactive-card-actions inside prompt must not be targeted or overwritten');
   } finally {
     prevMarked.parse = origParse;
     globalThis.window.marked = prevMarked;
