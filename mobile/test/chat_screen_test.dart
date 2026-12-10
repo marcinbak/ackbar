@@ -483,5 +483,75 @@ void main() {
           .complete(http.Response(jsonEncode({'status': 'running'}), 200));
       await tester.pump(const Duration(milliseconds: 200));
     });
+
+    testWidgets(
+        'scrolling across jump-to-bottom threshold preserves offset and reaches latest message',
+        (tester) async {
+      final longMessages = List.generate(
+        30,
+        (i) => {
+          'role': i.isEven ? 'user' : 'assistant',
+          'content':
+              'Message #$i ${List.filled(18, 'scroll content line').join(' ')}',
+          'timestamp':
+              '2026-03-28T12:00:${(i % 60).toString().padLeft(2, '0')}Z',
+        },
+      );
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'claude-code:local:sess-headless-1',
+              'native_id': 'sess-headless-1',
+              'agent': 'claude-code',
+              'title': 'Headless Test Session',
+              'cwd': '/workspace/ackbar',
+              'messages': longMessages,
+              'markdown': '',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final sse = MockSSEClient();
+      final session = _makeHeadlessSession(state: SessionState.idle);
+
+      await tester.pumpWidget(_wrapChatScreen(session, api: api, sse: sse));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final listFinder = find.byType(ListView);
+      expect(listFinder, findsOneWidget);
+      final controller = tester.widget<ListView>(listFinder).controller!;
+      expect(controller.hasClients, isTrue);
+      expect(controller.position.maxScrollExtent, greaterThan(600));
+
+      // Jump to mid-conversation (> 300px away from bottom) to trigger FAB.
+      controller.jumpTo(controller.position.maxScrollExtent - 500);
+      await tester.pump();
+      expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
+      expect(controller.offset, greaterThan(0));
+
+      // Scroll down across the 300px threshold toward the latest message.
+      final targetNearBottom = controller.position.maxScrollExtent - 100;
+      controller.jumpTo(targetNearBottom);
+      await tester.pump();
+
+      // Must hide FAB without unmounting ListView or resetting scroll offset to 0.
+      expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsNothing);
+      expect(controller.offset, greaterThanOrEqualTo(targetNearBottom - 1));
+
+      // Reaching the very bottom displays the latest message.
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pump();
+      expect(find.textContaining('Message #29'), findsOneWidget);
+    });
   });
 }
