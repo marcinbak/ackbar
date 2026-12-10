@@ -265,6 +265,7 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **`details.js`**: Right Inspector Pane (`#inspectorPanel`) controller (`openInspectorPane`, `closeInspectorPane`, `refitActiveTerminal`), session details view (`openSessionDetailsTab`), markdown plan/doc viewer (`openDocViewerTab`), and rich transcript viewer (`openTranscriptViewerTab`).
 * **`palette.js`**: Command palette fuzzy search (`Cmd+K` / `Ctrl+K`) and workspace-aware dispatcher launcher.
 * **`context-menu.js`**: Context menus for sessions, groups, tabs, notes, and chat files.
+* **[`session-rename.js`](../web/js/session-rename.js)**: Sidebar tree session rename modal (`showRenameSessionModal`) and optimistic `action=rename` update (`renameSession`) with rollback.
 * **[`theme.js`](../web/js/theme.js):** Theme preset registry (`THEMES`), `applyTheme`, `resolveThemeId`, `getActiveThemeId`, and `localStorage` / `<meta name="theme-color">` sync.
 * **`modals.js`:** Modals for workspace-scoped sessions, projects/subprojects, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
 * **`workspaces.js`**: Active workspace switcher, hierarchy target resolution, and session spawn payload builder.
