@@ -963,25 +963,16 @@ void main() {
               }),
               activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
             ],
-            child: MaterialApp(
-              theme: AppTheme.darkTheme,
+            child: const MaterialApp(
               home: Scaffold(
-                body: Builder(
-                  builder: (ctx) => ElevatedButton(
-                    onPressed: () => NewSessionSheet.show(
-                      ctx,
-                      prefillCwd: '/work/proj',
-                      initialWorkspaceId: 'ws_work',
-                    ),
-                    child: const Text('OPEN CODEX SHEET'),
-                  ),
+                body: NewSessionSheet(
+                  prefillCwd: '/work/proj',
+                  initialWorkspaceId: 'ws_work',
                 ),
               ),
             ),
           ),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('OPEN CODEX SHEET'));
         await tester.pumpAndSettle();
       }
 
