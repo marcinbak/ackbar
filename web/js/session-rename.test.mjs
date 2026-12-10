@@ -49,8 +49,8 @@ function createModalHarness() {
     }
   };
 
-  function showModal(title, bodyHtml, footerHtml) {
-    shown = { title, bodyHtml, footerHtml };
+  function showModal(title, bodyHtml, footerHtml, options = {}) {
+    shown = { title, bodyHtml, footerHtml, options };
     elements.clear();
 
     const input = createFakeElement('input', 'mRenameSessionInput');
@@ -79,12 +79,26 @@ function createModalHarness() {
 
   function hideModal() {
     hideCalls += 1;
+    if (shown?.options?.onClose) {
+      const cb = shown.options.onClose;
+      shown.options.onClose = null;
+      cb();
+    }
+  }
+
+  function triggerOnClose() {
+    if (shown?.options?.onClose) {
+      const cb = shown.options.onClose;
+      shown.options.onClose = null;
+      cb();
+    }
   }
 
   return {
     doc,
     showModal,
     hideModal,
+    triggerOnClose,
     getShown: () => shown,
     getHideCalls: () => hideCalls,
     el: (id) => elements.get(id)
@@ -359,4 +373,102 @@ test('in-flight double-submit prevention blocks concurrent rename requests', asy
   resolveFetch({ ok: true });
   await firstClick;
   assert.equal(harness.getHideCalls(), 1);
+});
+
+test('renameSession syncs and reverts cloned state.sessions entries when replaced mid-flight', async () => {
+  const original = { id: 'claude-code:local:clone1', name: 'Original Name', custom_title: 'Original Custom' };
+  let currentSessions = [{ ...original }];
+  let treeRenders = 0;
+  let badgeUpdates = 0;
+
+  const result = await renameSession(original, 'Optimistic Name', {
+    getSessionBaseUrl: () => '',
+    getSessions: () => currentSessions,
+    renderTree: () => { treeRenders += 1; },
+    updateOpenTabBadges: () => { badgeUpdates += 1; },
+    fetchSessions: async () => {},
+    fetch: async () => {
+      assert.equal(original.name, 'Optimistic Name');
+      assert.equal(currentSessions[0].name, 'Optimistic Name');
+      assert.equal(currentSessions[0].custom_title, 'Optimistic Name');
+
+      // Simulate SSE applySessionUpdateBatch / deduplicateSessions cloning state.sessions mid-flight
+      currentSessions = [{ ...currentSessions[0] }];
+      return { ok: false, status: 500, text: async () => 'rename failed' };
+    }
+  });
+
+  assert.deepEqual(result, { ok: false, error: 'rename failed' });
+  assert.equal(original.name, 'Original Name');
+  assert.equal(original.custom_title, 'Original Custom');
+  assert.equal(currentSessions[0].name, 'Original Name');
+  assert.equal(currentSessions[0].custom_title, 'Original Custom');
+  assert.equal(treeRenders, 2);
+  assert.equal(badgeUpdates, 2);
+});
+
+test('showRenameSessionModal does not hide newly opened modal or touch DOM if closed while in flight', async () => {
+  const harness = createModalHarness();
+  let resolveFetch;
+  const session = { id: 'claude-code:local:close-guard', name: 'Initial' };
+
+  showRenameSessionModal(session, {
+    showModal: harness.showModal,
+    hideModal: harness.hideModal,
+    document: harness.doc,
+    getSessionBaseUrl: () => '',
+    renderTree: () => {},
+    updateOpenTabBadges: () => {},
+    fetchSessions: async () => {},
+    fetch: () => new Promise((resolve) => {
+      resolveFetch = resolve;
+    })
+  });
+
+  const input = harness.el('mRenameSessionInput');
+  const submitBtn = harness.el('mBtnRenameSubmit');
+  input.value = 'Renamed While Closing';
+
+  const pendingSubmit = submitBtn.click();
+  // Simulate user closing modal / another modal replacing it via onClose before request settles
+  harness.triggerOnClose();
+
+  resolveFetch({ ok: true });
+  await pendingSubmit;
+  assert.equal(harness.getHideCalls(), 0);
+
+  // Also verify failed settlement after onClose does not mutate DOM or focus input
+  const harnessErr = createModalHarness();
+  let rejectFetch;
+  const sessionErr = { id: 'claude-code:local:close-guard-err', name: 'Initial' };
+
+  showRenameSessionModal(sessionErr, {
+    showModal: harnessErr.showModal,
+    hideModal: harnessErr.hideModal,
+    document: harnessErr.doc,
+    getSessionBaseUrl: () => '',
+    renderTree: () => {},
+    updateOpenTabBadges: () => {},
+    fetchSessions: async () => {},
+    fetch: () => new Promise((_, reject) => {
+      rejectFetch = reject;
+    })
+  });
+
+  const inputErr = harnessErr.el('mRenameSessionInput');
+  const submitBtnErr = harnessErr.el('mBtnRenameSubmit');
+  const errorEl = harnessErr.el('mRenameSessionError');
+  inputErr.value = 'Renamed Fail While Closing';
+  inputErr.focused = false;
+
+  const pendingErr = submitBtnErr.click();
+  harnessErr.triggerOnClose();
+
+  rejectFetch(new Error('network boom'));
+  await pendingErr;
+  assert.equal(harnessErr.getHideCalls(), 0);
+  assert.equal(errorEl.style.display, 'none');
+  assert.equal(errorEl.textContent, '');
+  assert.equal(submitBtnErr.disabled, true);
+  assert.equal(inputErr.focused, false);
 });

@@ -1,8 +1,23 @@
+import { state } from './state.js';
 import { showModal, hideModal } from './modals.js';
 import { escapeHtml, getSessionBaseUrl } from './utils.js';
 import { renderTree } from './tree.js';
 import { updateOpenTabsState } from './tabs.js';
 import { fetchSessions } from './api.js';
+
+function applySessionTitle(session, getSessions, name, customTitle) {
+  session.name = name;
+  session.custom_title = customTitle;
+  const list = typeof getSessions === 'function' ? getSessions() : null;
+  if (Array.isArray(list)) {
+    for (const entry of list) {
+      if (entry && entry !== session && entry.id === session.id) {
+        entry.name = name;
+        entry.custom_title = customTitle;
+      }
+    }
+  }
+}
 
 export async function renameSession(session, newName, deps = {}) {
   const trimmed = typeof newName === 'string' ? newName.trim() : String(newName ?? '').trim();
@@ -18,14 +33,14 @@ export async function renameSession(session, newName, deps = {}) {
   // tabs.js exports updateOpenTabsState; honor deps.updateOpenTabBadges for callers/tests.
   const refreshTabs = deps.updateOpenTabBadges || deps.updateOpenTabsState || updateOpenTabsState;
   const reloadSessions = deps.fetchSessions || fetchSessions;
+  const getSessions = deps.getSessions || (() => state.sessions);
   const fetchFn = deps.fetch || globalThis.fetch;
 
   const baseUrl = (typeof resolveBaseUrl === 'function' ? resolveBaseUrl(session.id, session) : '') || '';
   const prevName = session.name;
   const prevCustomTitle = session.custom_title;
 
-  session.name = trimmed;
-  session.custom_title = trimmed;
+  applySessionTitle(session, getSessions, trimmed, trimmed);
   if (typeof refreshTree === 'function') refreshTree();
   if (typeof refreshTabs === 'function') refreshTabs();
 
@@ -53,8 +68,7 @@ export async function renameSession(session, newName, deps = {}) {
     }
     return { ok: true, name: trimmed };
   } catch (err) {
-    session.name = prevName;
-    session.custom_title = prevCustomTitle;
+    applySessionTitle(session, getSessions, prevName, prevCustomTitle);
     if (typeof refreshTree === 'function') refreshTree();
     if (typeof refreshTabs === 'function') refreshTabs();
     return { ok: false, error: (err && err.message) ? err.message : 'Failed to rename session.' };
@@ -73,7 +87,12 @@ export function showRenameSessionModal(session, deps = {}) {
   const bodyHtml = `<div class="form-group"><label for="mRenameSessionInput">Session Name</label><input type="text" id="mRenameSessionInput" value="${escapeHtmlFn(currentName)}" autocomplete="off" /><div id="mRenameSessionError" style="color: var(--accent-red); font-size: 12px; margin-top: 6px; display: none;"></div></div>`;
   const footerHtml = `<button class="btn btn-secondary" id="mBtnRenameCancel">Cancel</button><button class="btn btn-primary" id="mBtnRenameSubmit">Rename</button>`;
 
-  showModalFn('✏️ Rename Session', bodyHtml, footerHtml);
+  let closed = false;
+  showModalFn('✏️ Rename Session', bodyHtml, footerHtml, {
+    onClose: () => {
+      closed = true;
+    }
+  });
 
   const input = doc?.getElementById('mRenameSessionInput');
   const errorEl = doc?.getElementById('mRenameSessionError');
@@ -95,7 +114,7 @@ export function showRenameSessionModal(session, deps = {}) {
   };
 
   const handleSubmit = async () => {
-    if (inFlight) return;
+    if (inFlight || closed) return;
     const trimmed = String(input?.value ?? '').trim();
     if (!trimmed) {
       setError('Session name cannot be empty.');
@@ -116,6 +135,7 @@ export function showRenameSessionModal(session, deps = {}) {
 
     const result = await renameSession(session, trimmed, deps);
     inFlight = false;
+    if (closed) return;
 
     if (result.ok) {
       hideModalFn();

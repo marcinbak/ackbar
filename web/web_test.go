@@ -980,3 +980,22 @@ func TestSessionHistorySpeedup_Web(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRenameContextMenu_Web(t *testing.T) {
+	embeddedFS := web.GetFS()
+
+	for _, path := range []string{"index.html", "js/state.js", "js/app.js"} {
+		f, err := embeddedFS.Open(path)
+		if err != nil {
+			t.Fatalf("failed to open %s: %v", path, err)
+		}
+		b, err := io.ReadAll(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", path, err)
+		}
+		if !strings.Contains(string(b), "cmItemRename") {
+			t.Errorf("expected %s to contain %q", path, "cmItemRename")
+		}
+	}
+}
