@@ -6424,6 +6424,121 @@ test('fetchOlderTranscriptPage requires window_start on NDJSON and protects isLo
   }
 });
 
+test('renderInteractiveBlockCard deduplicates question title and formats Markdown prompts', () => {
+  const makeTab = (id) => ({
+    id,
+    chatMessagesEl: Object.assign(new MockElement('div'), { className: 'chat-messages-container' }),
+    session: { id: `claude-code:local:${id}`, agent: 'claude-code', state: 2 }
+  });
+
+  // 1a. Single-question array where blocked.question mirrors questions[0].question
+  const tabSingleArr = makeTab('tab-q-dedup-single-arr');
+  renderInteractiveBlockCard(tabSingleArr, {
+    kind: 'question',
+    question: 'Which database engine should we use?',
+    questions: [{
+      header: 'Storage',
+      question: 'Which database engine should we use?',
+      options: ['SQLite', 'Postgres']
+    }]
+  });
+  const card1a = tabSingleArr.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card1a.querySelector('.interactive-card-badge').textContent, '❓ Question');
+  assert.equal(card1a.querySelector('.interactive-card-title').textContent, 'Input Required');
+  const prompts1a = card1a.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts1a.length, 1);
+  assert.ok(prompts1a[0].textContent.includes('Which database engine should we use?'));
+  assert.equal(card1a.querySelector('.interactive-card-title').textContent.includes('Which database engine'), false);
+
+  // 1b. Legacy fallback where questions array is omitted and only blocked.question is set
+  const tabSingleFallback = makeTab('tab-q-dedup-single-fallback');
+  renderInteractiveBlockCard(tabSingleFallback, {
+    kind: 'question',
+    question: 'Deploy to staging now?',
+    options: ['Yes', 'No']
+  });
+  const card1b = tabSingleFallback.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card1b.querySelector('.interactive-card-badge').textContent, '❓ Question');
+  assert.equal(card1b.querySelector('.interactive-card-title').textContent, 'Input Required');
+  const prompts1b = card1b.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts1b.length, 1);
+  assert.ok(prompts1b[0].textContent.includes('Deploy to staging now?'));
+
+  // 2. Multi-question card where blocked.question matches questions[0].question
+  const tabMultiMirror = makeTab('tab-q-dedup-multi-mirror');
+  renderInteractiveBlockCard(tabMultiMirror, {
+    kind: 'question',
+    question: 'Pick a primary region?',
+    questions: [
+      { header: 'Region', question: 'Pick a primary region?', options: ['us-east', 'eu-west'] },
+      { header: 'Retention', question: 'Log retention window?', options: ['7d', '30d'] }
+    ]
+  });
+  const card2 = tabMultiMirror.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card2.querySelector('.interactive-card-badge').textContent, '❓ Questions');
+  assert.equal(card2.querySelector('.interactive-card-title').textContent, '2 Questions');
+  const prompts2 = card2.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts2.length, 2);
+  assert.ok(prompts2[0].textContent.includes('Pick a primary region?'));
+  assert.ok(prompts2[1].textContent.includes('Log retention window?'));
+  assert.equal(card2.querySelector('.interactive-card-title').textContent.includes('Pick a primary region'), false);
+
+  // 3. Distinct blocked.question summary title preserved in .interactive-card-title
+  const tabDistinctTitle = makeTab('tab-q-distinct-title');
+  renderInteractiveBlockCard(tabDistinctTitle, {
+    kind: 'question',
+    question: 'Release Configuration',
+    questions: [
+      { question: 'Choose release channel', options: ['Canary', 'Stable'] },
+      { question: 'Notify Slack channel?', options: ['Yes', 'No'] }
+    ]
+  });
+  const card3 = tabDistinctTitle.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card3.querySelector('.interactive-card-badge').textContent, '❓ Questions');
+  assert.equal(card3.querySelector('.interactive-card-title').textContent, 'Release Configuration');
+  assert.equal(card3.querySelectorAll('.interactive-question-prompt').length, 2);
+
+  // 4. Multi-line / Markdown prompt renders via renderMarkdown and handles marked fallback safely
+  const prevMarked = globalThis.window.marked;
+  const origParse = prevMarked.parse;
+  try {
+    prevMarked.parse = (md) => {
+      assert.ok(md.includes('**Target**'));
+      assert.ok(md.includes('\n- `api`'));
+      return '<p>Select <strong>Target</strong>:<br></p><ul><li><code>api</code></li><li><a href="https://example.com">docs</a></li></ul>';
+    };
+    const tabMd = makeTab('tab-q-markdown');
+    renderInteractiveBlockCard(tabMd, {
+      kind: 'question',
+      question: 'Select **Target**:\n- `api`\n- [docs](https://example.com)',
+      questions: [{
+        question: 'Select **Target**:\n- `api`\n- [docs](https://example.com)',
+        options: ['api', 'web']
+      }]
+    });
+    const promptMd = tabMd.chatMessagesEl.querySelector('.interactive-question-prompt');
+    assert.ok(promptMd.innerHTML.includes('<strong>Target</strong>'));
+    assert.ok(promptMd.innerHTML.includes('<br>'));
+    assert.ok(promptMd.innerHTML.includes('<ul><li><code>api</code></li>'));
+    assert.ok(promptMd.innerHTML.includes('target="_blank"'));
+    assert.equal(tabMd.chatMessagesEl.querySelector('.interactive-card-title').textContent, 'Input Required');
+
+    // Fallback when window.marked is unavailable escapes HTML inside <pre>
+    globalThis.window.marked = null;
+    const tabNoMarked = makeTab('tab-q-no-marked');
+    renderInteractiveBlockCard(tabNoMarked, {
+      kind: 'question',
+      question: 'Line 1\nLine 2 <script>alert(1)</script>',
+      options: ['OK']
+    });
+    const promptNoMarked = tabNoMarked.chatMessagesEl.querySelector('.interactive-question-prompt');
+    assert.equal(promptNoMarked.innerHTML, '<pre>Line 1\nLine 2 &lt;script&gt;alert(1)&lt;/script&gt;</pre>');
+  } finally {
+    prevMarked.parse = origParse;
+    globalThis.window.marked = prevMarked;
+  }
+});
+
 
 
 

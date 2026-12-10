@@ -1982,6 +1982,12 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
           options: blocked.options || [],
           multi_select: false
         }];
+    const rawHeader = (blocked.question || '').trim();
+    const firstQ = (questions[0]?.question || '').trim();
+    const cardBadge = questions.length > 1 ? '❓ Questions' : '❓ Question';
+    const cardTitle = (rawHeader && rawHeader !== firstQ)
+      ? rawHeader
+      : (questions.length > 1 ? `${questions.length} Questions` : 'Input Required');
 
     let questionsHtml = '';
     questions.forEach((q, qIdx) => {
@@ -1991,7 +1997,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       questionsHtml += `
         <div class="interactive-question-group" data-q-idx="${qIdx}">
           ${q.header ? `<div class="interactive-question-header">${escapeHtml(q.header)}</div>` : ''}
-          <div class="interactive-question-prompt">${escapeHtml(q.question)}</div>
+          <div class="interactive-question-prompt">${renderMarkdown(q.question || '')}</div>
           <div class="interactive-options-list">
             ${opts.map((opt, oIdx) => `
               <label class="interactive-option-label">
@@ -2013,8 +2019,8 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
 
     card.innerHTML = `
       <div class="interactive-card-header">
-        <span class="interactive-card-badge">❓ Question</span>
-        <span class="interactive-card-title">${escapeHtml(blocked.question || 'Input Required')}</span>
+        <span class="interactive-card-badge">${cardBadge}</span>
+        <span class="interactive-card-title">${escapeHtml(cardTitle)}</span>
       </div>
       <div class="interactive-card-body">
         ${questionsHtml}

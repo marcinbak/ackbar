@@ -5658,8 +5658,91 @@ body.page-hidden *::after {
 
 .interactive-question-prompt {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
+  line-height: 1.55;
   color: #f1f5f9;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.interactive-question-prompt p {
+  margin: 0 0 8px 0;
+}
+
+.interactive-question-prompt ul,
+.interactive-question-prompt ol {
+  margin: 0 0 8px 0;
+  padding-left: 20px;
+}
+
+.interactive-question-prompt li {
+  margin-bottom: 3px;
+}
+
+.interactive-question-prompt li:last-child {
+  margin-bottom: 0;
+}
+
+.interactive-question-prompt strong,
+.interactive-question-prompt b {
+  font-weight: 600;
+  color: var(--text-bright, #f8fafc);
+}
+
+.interactive-question-prompt a {
+  color: #60a5fa;
+  text-decoration: underline;
+}
+
+.interactive-question-prompt code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-inline-code, #7dd3fc);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.interactive-question-prompt pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.interactive-question-prompt pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.interactive-question-prompt blockquote {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent-blue, #3b82f6);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 0 4px 4px 0;
+  color: var(--text-muted, #94a3b8);
+}
+
+.interactive-question-prompt blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.interactive-question-prompt > :first-child {
+  margin-top: 0;
+}
+
+.interactive-question-prompt > :last-child {
+  margin-bottom: 0;
 }
 
 .interactive-options-list {
@@ -8206,6 +8289,37 @@ button.task-project-tag:hover,
 :root[data-theme="paper-light"] .interactive-card-title,
 :root[data-theme="paper-light"] .interactive-question-prompt {
   color: var(--text-bright);
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt strong,
+:root[data-theme="paper-light"] .interactive-question-prompt b {
+  color: var(--text-bright);
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt a {
+  color: var(--accent-blue);
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt code {
+  background: var(--bg-inline-code);
+  color: var(--text-inline-code);
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt pre {
+  background: var(--bg-code);
+  border-color: var(--border-color);
+  color: var(--text-main);
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt pre code {
+  background: transparent;
+  color: inherit;
+}
+
+:root[data-theme="paper-light"] .interactive-question-prompt blockquote {
+  background: rgba(0, 0, 0, 0.03);
+  border-left-color: var(--accent-blue);
+  color: var(--text-muted);
 }
 
 :root[data-theme="paper-light"] .interactive-card-badge {
