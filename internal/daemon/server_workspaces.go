@@ -428,6 +428,7 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 			wsID = existing.WorkspaceID
 		}
 		s.broadcastWorkspacesUpdated(wsID, "project_delete")
+		s.broadcastNotesChanged("", "project_delete")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 

@@ -87,6 +87,20 @@ test('filterAndSortNotes filters by workspaceId when provided', () => {
   assert.deepEqual(allActive.map(n => n.id), ['2', '3', '1']);
 });
 
+test('filterAndSortNotes filters by projectId when provided', () => {
+  const sample = [
+    { id: '1', title: 'Ackbar note', workspace_id: 'ws_personal', project_id: 'prj_ackbar', pinned: false, archived: false, updated_at: '2026-12-05T01:00:00Z' },
+    { id: '2', title: 'Other note', workspace_id: 'ws_personal', project_id: 'prj_other', pinned: false, archived: false, updated_at: '2026-12-05T02:00:00Z' },
+    { id: '3', title: 'Unscoped note', workspace_id: 'ws_personal', project_id: '', pinned: false, archived: false, updated_at: '2026-12-05T03:00:00Z' }
+  ];
+
+  const ackbar = filterAndSortNotes(sample, { workspaceId: 'ws_personal', projectId: 'prj_ackbar' });
+  assert.deepEqual(ackbar.map(n => n.id), ['1']);
+
+  const all = filterAndSortNotes(sample, { workspaceId: 'ws_personal', projectId: '' });
+  assert.deepEqual(all.map(n => n.id), ['3', '2', '1']);
+});
+
 class MiniClassList {
   constructor(el) {
     this.el = el;
@@ -243,6 +257,7 @@ class MiniElement {
   showModal() {
     this.open = true;
   }
+  focus() {}
   close() {
     this.open = false;
     this.dispatchEvent({ type: 'close' });
@@ -268,6 +283,14 @@ const domIds = [
   'notesOthersGrid',
   'notesActiveCount',
   'notesArchivedCount',
+  'notesProjectFilter',
+  'notesCaptureBox',
+  'notesCaptureExpandBtn',
+  'notesCaptureNewListBtn',
+  'notesCaptureTitle',
+  'notesCaptureBody',
+  'noteCaptureProject',
+  'notesCaptureSaveBtn',
   'notesEmptyTitle',
   'notesEmptyDesc',
   'notesEmptyActionBtn',
@@ -280,6 +303,8 @@ const domIds = [
   'noteModalKindBtn',
   'noteModalArchiveBtn',
   'noteModalWorkspace',
+  'noteModalProject',
+  'noteModalDoneBtn',
   'noteModalDeleteBtn'
 ];
 
@@ -323,7 +348,7 @@ const {
   showNoteContextMenu,
   hideNoteContextMenu
 } = await import('./context-menu.js');
-const { initNotes, refreshNotes, setNotesOffline } = await import('./notes.js');
+const { initNotes, refreshNotes, renderNotes, setNotesOffline } = await import('./notes.js');
 
 initNotes();
 
@@ -505,6 +530,214 @@ test('note card right-click deletes note, guards offline, and closes open modal 
     assert.equal(domById.get('notesErrorText').textContent, 'server exploded');
     assert.equal(othersGrid.children.length, 1);
   } finally {
+    setNotesOffline(false);
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('notes project badge, toolbar filter, capture bar default, and modal workspace-change reset', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevWorkspaces = state.workspaces;
+  const prevActiveWs = state.activeWorkspaceId;
+  const savedPayloads = [];
+  let notesFixture = [
+    {
+      id: 'n-p1',
+      title: 'Ackbar Note',
+      body: 'body 1',
+      kind: 'text',
+      workspace_id: 'ws_personal',
+      project_id: 'prj_ackbar',
+      pinned: false,
+      archived: false,
+      updated_at: '2026-12-09T02:00:00Z'
+    },
+    {
+      id: 'n-p2',
+      title: 'General Note',
+      body: 'body 2',
+      kind: 'text',
+      workspace_id: 'ws_personal',
+      project_id: '',
+      pinned: false,
+      archived: false,
+      updated_at: '2026-12-09T01:00:00Z'
+    }
+  ];
+
+  state.workspaces = [
+    {
+      id: 'ws_personal',
+      name: 'Personal',
+      projects: [
+        { id: 'prj_ackbar', workspace_id: 'ws_personal', name: 'Ackbar' },
+        { id: 'prj_tools', workspace_id: 'ws_personal', name: 'Tools' }
+      ]
+    },
+    {
+      id: 'ws_empty',
+      name: 'EmptyWS',
+      projects: []
+    },
+    {
+      id: 'ws_work',
+      name: 'Work',
+      projects: [
+        { id: 'prj_ngl', workspace_id: 'ws_work', name: 'NGL' }
+      ]
+    }
+  ];
+  state.activeWorkspaceId = 'ws_personal';
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if ((opts.method || 'GET') === 'POST') {
+      const payload = JSON.parse(opts.body);
+      savedPayloads.push(payload);
+      const saved = { ...payload, updated_at: '2026-12-09T03:00:00Z' };
+      const idx = notesFixture.findIndex(n => n.id === saved.id);
+      if (idx >= 0) notesFixture[idx] = saved;
+      else notesFixture.unshift(saved);
+      return { ok: true, json: async () => saved };
+    }
+    return { ok: true, json: async () => notesFixture };
+  };
+
+  try {
+    setNotesOffline(false);
+    await refreshNotes();
+
+    const filterSel = domById.get('notesProjectFilter');
+    assert.equal(filterSel.style.display, '');
+    assert.deepEqual(filterSel.children.map(o => `${o.value}:${o.textContent}`), [
+      ':All projects',
+      'prj_ackbar:Ackbar',
+      'prj_tools:Tools'
+    ]);
+
+    // Badge rendered with textContent inside .note-card-foot
+    const othersGrid = domById.get('notesOthersGrid');
+    assert.equal(othersGrid.children.length, 2);
+    const ackbarCard = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Ackbar Note');
+    const foot = ackbarCard.children.find(c => c.className === 'note-card-foot');
+    const projBadge = foot.children.find(c => c.className === 'note-card-project');
+    assert.ok(projBadge);
+    assert.equal(projBadge.textContent, 'Ackbar');
+
+    // Selecting project filter updates visible notes and capture bar default
+    filterSel.value = 'prj_ackbar';
+    filterSel.dispatchEvent({ type: 'change' });
+    assert.equal(othersGrid.children.length, 1);
+    assert.equal(domById.get('notesActiveCount').textContent, '1');
+    const captureProj = domById.get('noteCaptureProject');
+    assert.equal(captureProj.value, 'prj_ackbar');
+
+    // Capture note submits active project_id
+    domById.get('notesCaptureTitle').value = 'Captured';
+    domById.get('notesCaptureBody').value = 'New note body';
+    await domById.get('notesCaptureSaveBtn').click();
+    assert.equal(savedPayloads.length, 1);
+    assert.equal(savedPayloads[0].workspace_id, 'ws_personal');
+    assert.equal(savedPayloads[0].project_id, 'prj_ackbar');
+
+    // Modal populates project for selected workspace and resets on workspace change
+    const cardToEdit = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Ackbar Note');
+    await cardToEdit.click();
+    const modalWs = domById.get('noteModalWorkspace');
+    const modalProj = domById.get('noteModalProject');
+    assert.equal(modalWs.value, 'ws_personal');
+    assert.equal(modalProj.value, 'prj_ackbar');
+
+    modalWs.value = 'ws_work';
+    modalWs.dispatchEvent({ type: 'change' });
+    assert.equal(modalProj.value, '');
+    assert.deepEqual(modalProj.children.map(o => o.value), ['', 'prj_ngl']);
+
+    modalProj.value = 'prj_ngl';
+    modalProj.dispatchEvent({ type: 'change' });
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[1].workspace_id, 'ws_work');
+    assert.equal(savedPayloads[1].project_id, 'prj_ngl');
+
+    // Switching active workspace hides project filter when no projects and resets filter
+    state.activeWorkspaceId = 'ws_empty';
+    renderNotes();
+    assert.equal(filterSel.style.display, 'none');
+    assert.equal(captureProj.style.display, 'none');
+
+    state.activeWorkspaceId = 'ws_personal';
+    renderNotes();
+    assert.equal(filterSel.value, '');
+    assert.equal(othersGrid.children.length, 2);
+
+    // Expanded capture bar preserves explicit "No project" ("") across renderNotes()
+    filterSel.value = 'prj_ackbar';
+    filterSel.dispatchEvent({ type: 'change' });
+    await domById.get('notesCaptureExpandBtn').click();
+    assert.equal(captureProj.value, 'prj_ackbar');
+    captureProj.value = '';
+    renderNotes();
+    assert.equal(captureProj.value, '');
+    domById.get('notesCaptureBox').classList.remove('expanded');
+
+    // Hidden #noteModalProject when state.workspaces failed to load does not wipe editingNote.project_id
+    filterSel.value = '';
+    filterSel.dispatchEvent({ type: 'change' });
+    state.workspaces = [];
+    renderNotes();
+    const capturedCard = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Captured');
+    await capturedCard.click();
+    assert.equal(modalProj.style.display, 'none');
+    domById.get('noteModalTitle').value = 'Edited Offline WS';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[2].title, 'Edited Offline WS');
+    assert.equal(savedPayloads[2].project_id, 'prj_ackbar');
+
+    // Loaded workspace with projects: [] clears stale deleted project_id on save
+    notesFixture.push({
+      id: 'n-stale-empty-ws',
+      title: 'Stale In Empty WS',
+      body: 'body',
+      kind: 'text',
+      workspace_id: 'ws_empty',
+      project_id: 'prj_deleted',
+      pinned: false,
+      archived: false,
+      updated_at: '2026-12-09T04:00:00Z'
+    });
+    state.workspaces = [
+      { id: 'ws_empty', name: 'EmptyWS', projects: [] }
+    ];
+    state.activeWorkspaceId = 'ws_empty';
+    renderNotes();
+    const staleCard = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Stale In Empty WS');
+    await staleCard.click();
+    assert.equal(modalProj.style.display, 'none');
+    domById.get('noteModalTitle').value = 'Cleared Stale Project';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[3].title, 'Cleared Stale Project');
+    assert.equal(savedPayloads[3].project_id, '');
+
+    // Opening modal when state.workspaces is [] then loading workspaces before Done preserves valid project_id
+    state.workspaces = [];
+    state.activeWorkspaceId = 'ws_personal';
+    renderNotes();
+    const capturedCardLateLoad = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Edited Offline WS');
+    await capturedCardLateLoad.click();
+    assert.equal(modalProj.style.display, 'none');
+    state.workspaces = [
+      {
+        id: 'ws_personal',
+        name: 'Personal',
+        projects: [{ id: 'prj_ackbar', workspace_id: 'ws_personal', name: 'Ackbar' }]
+      }
+    ];
+    domById.get('noteModalTitle').value = 'Edited After Late WS Load';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[4].title, 'Edited After Late WS Load');
+    assert.equal(savedPayloads[4].project_id, 'prj_ackbar');
+  } finally {
+    state.workspaces = prevWorkspaces;
+    state.activeWorkspaceId = prevActiveWs;
     setNotesOffline(false);
     globalThis.fetch = prevFetch;
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/note.dart';
+import '../../../core/models/workspace.dart';
 import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -37,6 +38,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
   late bool _pinned;
   late bool _archived;
   late String _workspaceId;
+  late String _projectId;
   late List<NoteChecklistItem> _items;
   bool _showCompleted = false;
 
@@ -51,6 +53,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
     _pinned = n.pinned;
     _archived = n.archived;
     _workspaceId = n.workspaceId;
+    _projectId = n.projectId;
     _items = List<NoteChecklistItem>.from(n.items);
   }
 
@@ -114,6 +117,16 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
       return;
     }
 
+    final workspaces = ref.read(workspacesProvider);
+    final selectedWorkspace = workspaces
+        .cast<Workspace?>()
+        .firstWhere((w) => w?.id == _workspaceId, orElse: () => null);
+    final effectiveProjectId = selectedWorkspace == null
+        ? _projectId
+        : (selectedWorkspace.projects.any((p) => p.id == _projectId)
+            ? _projectId
+            : '');
+
     final result = widget.initialNote.copyWith(
       title: title,
       kind: _kind,
@@ -123,6 +136,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
       pinned: _pinned,
       archived: overrideArchived ?? _archived,
       workspaceId: _workspaceId,
+      projectId: effectiveProjectId,
       updatedAt: DateTime.now().toUtc(),
     );
     Navigator.of(context).pop(NoteEditorResult(savedNote: result));
@@ -138,6 +152,15 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
     final workspaces = ref.watch(workspacesProvider);
     final selectedWorkspaceId =
         workspaces.any((w) => w.id == _workspaceId) ? _workspaceId : null;
+    final selectedWorkspace = selectedWorkspaceId == null
+        ? null
+        : workspaces.cast<Workspace?>().firstWhere(
+              (w) => w?.id == selectedWorkspaceId,
+              orElse: () => null,
+            );
+    final projects = selectedWorkspace?.projects ?? const <WorkspaceProject>[];
+    final selectedProjectId =
+        projects.any((p) => p.id == _projectId) ? _projectId : '';
 
     return Scaffold(
       backgroundColor: bg,
@@ -159,8 +182,9 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
             ? const []
             : [
                 IconButton(
-                  icon:
-                      Icon(_pinned ? Icons.push_pin : Icons.push_pin_outlined),
+                  icon: Icon(
+                    _pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                  ),
                   color: _pinned ? AppColors.infoCyan : AppColors.textSecondary,
                   tooltip: _pinned ? 'Unpin' : 'Pin',
                   onPressed: () => setState(() => _pinned = !_pinned),
@@ -304,76 +328,183 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: const BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: AppColors.outlineSubtle),
-                ),
+                border: Border(top: BorderSide(color: AppColors.outlineSubtle)),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (workspaces.isNotEmpty) ...[
-                    Row(
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Icon(
-                          Icons.workspaces_outline,
-                          size: 16,
-                          color: AppColors.textMuted,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'Workspace',
-                          style: TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Container(
-                          height: 30,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceHighlight,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppColors.outlineSubtle),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              key: const Key('note_editor_workspace_dropdown'),
-                              value: selectedWorkspaceId,
-                              hint: const Text('Unassigned'),
-                              isDense: true,
-                              dropdownColor: AppColors.surfaceHighlight,
-                              style: AppTypography.codeXs.copyWith(
-                                color: AppColors.textPrimary,
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.workspaces_outline,
+                              size: 16,
+                              color: AppColors.textMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'Workspace',
+                              style: TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
-                              items: workspaces
-                                  .map(
-                                    (ws) => DropdownMenuItem<String>(
-                                      value: ws.id,
-                                      child: ConstrainedBox(
-                                        constraints:
-                                            const BoxConstraints(maxWidth: 160),
-                                        child: Text(
-                                          ws.name,
-                                          overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(width: 10),
+                            Container(
+                              height: 30,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceHighlight,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: AppColors.outlineSubtle,
+                                ),
+                              ),
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  key: const Key(
+                                    'note_editor_workspace_dropdown',
+                                  ),
+                                  value: selectedWorkspaceId,
+                                  hint: const Text('Unassigned'),
+                                  isDense: true,
+                                  dropdownColor: AppColors.surfaceHighlight,
+                                  style: AppTypography.codeXs.copyWith(
+                                    color: AppColors.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  items: workspaces
+                                      .map(
+                                        (ws) => DropdownMenuItem<String>(
+                                          value: ws.id,
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 160,
+                                            ),
+                                            child: Text(
+                                              ws.name,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                  onChanged: widget.readOnly
+                                      ? null
+                                      : (nextId) {
+                                          if (nextId != null) {
+                                            setState(() {
+                                              _workspaceId = nextId;
+                                              final nextWs = workspaces
+                                                  .cast<Workspace?>()
+                                                  .firstWhere(
+                                                    (w) => w?.id == nextId,
+                                                    orElse: () => null,
+                                                  );
+                                              final belongs =
+                                                  nextWs?.projects.any(
+                                                        (p) =>
+                                                            p.id == _projectId,
+                                                      ) ??
+                                                      false;
+                                              if (!belongs) {
+                                                _projectId = '';
+                                              }
+                                            });
+                                          }
+                                        },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (projects.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.folder_outlined,
+                                size: 16,
+                                color: AppColors.textMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text(
+                                'Project',
+                                style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Container(
+                                height: 30,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceHighlight,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: AppColors.outlineSubtle,
+                                  ),
+                                ),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    key: const Key(
+                                      'note_editor_project_dropdown',
+                                    ),
+                                    value: selectedProjectId,
+                                    isDense: true,
+                                    dropdownColor: AppColors.surfaceHighlight,
+                                    style: AppTypography.codeXs.copyWith(
+                                      color: AppColors.textPrimary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    items: [
+                                      const DropdownMenuItem<String>(
+                                        value: '',
+                                        child: Text('No project'),
+                                      ),
+                                      ...projects.map(
+                                        (p) => DropdownMenuItem<String>(
+                                          value: p.id,
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 160,
+                                            ),
+                                            child: Text(
+                                              p.name,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: widget.readOnly
-                                  ? null
-                                  : (nextId) {
-                                      if (nextId != null) {
-                                        setState(() => _workspaceId = nextId);
-                                      }
-                                    },
-                            ),
+                                    ],
+                                    onChanged: widget.readOnly
+                                        ? null
+                                        : (nextId) {
+                                            if (nextId != null) {
+                                              setState(
+                                                () => _projectId = nextId,
+                                              );
+                                            }
+                                          },
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
                       ],
                     ),
                     const SizedBox(height: 10),

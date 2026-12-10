@@ -37,7 +37,8 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 		}
 		includeArchived := r.URL.Query().Get("include_archived") == "true"
 		workspaceID := strings.TrimSpace(r.URL.Query().Get("workspace_id"))
-		notes, err := s.db.ListNotes(includeArchived, workspaceID)
+		projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+		notes, err := s.db.ListNotes(includeArchived, workspaceID, projectID)
 		if err != nil {
 			http.Error(w, "Failed to list notes: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -58,6 +59,22 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 		}
 		note.UpdatedAt = time.Now().UTC()
 		note.DeletedAt = nil
+		var proj *Project
+		if note.ProjectID != "" {
+			var err error
+			proj, err = s.db.GetProject(note.ProjectID)
+			if err != nil {
+				http.Error(w, "Failed to verify project: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if proj == nil {
+				http.Error(w, "project not found", http.StatusBadRequest)
+				return
+			}
+			if note.WorkspaceID == "" {
+				note.WorkspaceID = proj.WorkspaceID
+			}
+		}
 		if existing, err := s.db.GetNote(note.ID); err == nil && existing != nil {
 			note.CreatedAt = existing.CreatedAt
 			if note.WorkspaceID == "" && existing.WorkspaceID != "" {
@@ -66,6 +83,10 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 		}
 		if note.WorkspaceID == "" {
 			note.WorkspaceID = s.db.ResolveDefaultNoteWorkspaceID()
+		}
+		if proj != nil && note.WorkspaceID != "" && proj.WorkspaceID != note.WorkspaceID {
+			http.Error(w, "project does not belong to workspace", http.StatusBadRequest)
+			return
 		}
 		if note.WorkspaceID != "" {
 			ws, err := s.db.GetWorkspace(note.WorkspaceID)

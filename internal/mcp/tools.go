@@ -772,6 +772,53 @@ func GetRegisteredTools() []Tool {
 				Required: []string{"session_id", "action"},
 			},
 		},
+		{
+			Name:        "create_note",
+			Description: "Creates a note in Ackbar Notes. ONLY call this tool when the user explicitly asks to create or save a note. Never create notes proactively, automatically, or as a side effect of other tasks.",
+			InputSchema: ToolInputSchema{
+				Type: "object",
+				Properties: map[string]PropertyDef{
+					"title": {
+						Type:        "string",
+						Description: "Optional note title (max 200 chars).",
+					},
+					"body": {
+						Type:        "string",
+						Description: "Optional plain-text note body when kind is 'text' (max 20,000 chars).",
+					},
+					"kind": {
+						Type:        "string",
+						Description: "Optional note kind; defaults to 'text'.",
+						Enum:        []string{"text", "checklist"},
+					},
+					"items": {
+						Type:        "array",
+						Description: "Optional checklist items when kind is 'checklist' (strings or {text, checked} objects; max 200 items).",
+					},
+					"color": {
+						Type:        "string",
+						Description: "Optional color tint.",
+						Enum:        []string{"", "blue", "cyan", "green", "yellow", "orange", "red"},
+					},
+					"pinned": {
+						Type:        "boolean",
+						Description: "Optional pin flag; defaults to false.",
+					},
+					"workspace_id": {
+						Type:        "string",
+						Description: "Optional workspace ID. Derived automatically from project_id or project_node_path when provided.",
+					},
+					"project_id": {
+						Type:        "string",
+						Description: "Optional Ackbar project ID to associate the note with.",
+					},
+					"project_node_path": {
+						Type:        "string",
+						Description: "Optional project path (e.g. 'Personal/Ackbar' or project name 'Ackbar'). Resolved to workspace_id and project_id via list_workspaces.",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -822,6 +869,8 @@ func ExecuteTool(ctx context.Context, client *DaemonClient, name string, args ma
 		return executeSpawnSession(ctx, client, args)
 	case "control_session":
 		return executeControlSession(ctx, client, args)
+	case "create_note":
+		return executeCreateNote(ctx, client, args)
 	default:
 		return &CallToolResult{
 			IsError: true,
@@ -2240,5 +2289,254 @@ func executeControlSession(ctx context.Context, client *DaemonClient, args map[s
 	data, _ := json.MarshalIndent(res, "", "  ")
 	return &CallToolResult{
 		Content: []ToolContent{{Type: "text", Text: fmt.Sprintf("Action '%s' completed:\n%s", action, string(data))}},
+	}, nil
+}
+
+func parseNoteChecklistItems(raw any) ([]map[string]any, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var slice []any
+	switch typed := raw.(type) {
+	case []any:
+		slice = typed
+	case []string:
+		for _, s := range typed {
+			slice = append(slice, s)
+		}
+	case []map[string]any:
+		for _, m := range typed {
+			slice = append(slice, m)
+		}
+	default:
+		return nil, fmt.Errorf("items must be an array")
+	}
+
+	out := make([]map[string]any, 0, len(slice))
+	for _, elem := range slice {
+		if elem == nil {
+			continue
+		}
+		switch v := elem.(type) {
+		case string:
+			txt := strings.TrimSpace(v)
+			if txt != "" {
+				out = append(out, map[string]any{
+					"text":    txt,
+					"checked": false,
+					"order":   len(out),
+				})
+			}
+		case map[string]any:
+			txt := getString(v, "text")
+			checked, _ := getBool(v, "checked")
+			if txt != "" {
+				out = append(out, map[string]any{
+					"text":    txt,
+					"checked": checked,
+					"order":   len(out),
+				})
+			}
+		default:
+			return nil, fmt.Errorf("checklist items must be strings or {text, checked} objects")
+		}
+	}
+	return out, nil
+}
+
+type noteProjectMatch struct {
+	wsID     string
+	wsName   string
+	projID   string
+	projName string
+}
+
+func resolveProjectNodePath(workspaces []map[string]any, rawPath, scopedWorkspaceID string) (string, string, string) {
+	cleaned := strings.Trim(strings.TrimSpace(rawPath), "/")
+	if cleaned == "" {
+		return "", "", "project_node_path cannot be empty"
+	}
+	rawParts := strings.Split(cleaned, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return "", "", fmt.Sprintf("invalid project_node_path %q; run list_workspaces to inspect available workspaces and projects", rawPath)
+		}
+		parts = append(parts, trimmed)
+	}
+
+	if len(parts) == 2 || len(parts) == 3 {
+		wsPart, projPart := parts[0], parts[1]
+		for _, ws := range workspaces {
+			wsID := getString(ws, "id")
+			wsName := getString(ws, "name")
+			if !strings.EqualFold(wsName, wsPart) {
+				continue
+			}
+			projects, _ := ws["projects"].([]any)
+			for _, pItem := range projects {
+				proj, ok := pItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				projID := getString(proj, "id")
+				projName := getString(proj, "name")
+				if !strings.EqualFold(projName, projPart) {
+					continue
+				}
+				if len(parts) == 3 {
+					subPart := parts[2]
+					subs, _ := proj["subprojects"].([]any)
+					subMatched := false
+					for _, sItem := range subs {
+						sub, ok := sItem.(map[string]any)
+						if !ok {
+							continue
+						}
+						if strings.EqualFold(getString(sub, "name"), subPart) {
+							subMatched = true
+							break
+						}
+					}
+					if !subMatched {
+						continue
+					}
+				}
+				if scopedWorkspaceID != "" && scopedWorkspaceID != wsID {
+					return "", "", fmt.Sprintf("project_node_path %q belongs to workspace %q (%s), which mismatches workspace_id %q", rawPath, wsID, wsName, scopedWorkspaceID)
+				}
+				return wsID, projID, ""
+			}
+		}
+		return "", "", fmt.Sprintf("project %q not found; run list_workspaces to inspect available workspaces and projects", rawPath)
+	}
+
+	if len(parts) == 1 {
+		targetProj := parts[0]
+		var matches []noteProjectMatch
+		for _, ws := range workspaces {
+			wsID := getString(ws, "id")
+			wsName := getString(ws, "name")
+			if scopedWorkspaceID != "" && wsID != scopedWorkspaceID {
+				continue
+			}
+			projects, _ := ws["projects"].([]any)
+			for _, pItem := range projects {
+				proj, ok := pItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				projID := getString(proj, "id")
+				projName := getString(proj, "name")
+				if strings.EqualFold(projName, targetProj) {
+					matches = append(matches, noteProjectMatch{
+						wsID:     wsID,
+						wsName:   wsName,
+						projID:   projID,
+						projName: projName,
+					})
+				}
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0].wsID, matches[0].projID, ""
+		}
+		if len(matches) > 1 {
+			labels := make([]string, 0, len(matches))
+			for _, m := range matches {
+				labels = append(labels, fmt.Sprintf("%s/%s (workspace_id: %s, project_id: %s)", m.wsName, m.projName, m.wsID, m.projID))
+			}
+			return "", "", fmt.Sprintf("project %q matches multiple workspaces (%s); pass workspace_id or a Workspace/Project path", targetProj, strings.Join(labels, "; "))
+		}
+	}
+
+	return "", "", fmt.Sprintf("project %q not found; run list_workspaces to inspect available workspaces and projects", rawPath)
+}
+
+func executeCreateNote(ctx context.Context, client *DaemonClient, args map[string]any) (*CallToolResult, error) {
+	title := getString(args, "title")
+	var body string
+	if rawBody, ok := args["body"].(string); ok {
+		body = rawBody
+	} else {
+		body = getString(args, "body")
+	}
+
+	kind := strings.ToLower(getString(args, "kind"))
+	if kind != "" && kind != "text" && kind != "checklist" {
+		return formatError("invalid kind: must be 'text' or 'checklist'"), nil
+	}
+
+	items, err := parseNoteChecklistItems(args["items"])
+	if err != nil {
+		return formatError(err.Error()), nil
+	}
+
+	if kind == "" {
+		if len(items) > 0 {
+			kind = "checklist"
+		} else {
+			kind = "text"
+		}
+	}
+
+	if kind == "text" {
+		if title == "" && strings.TrimSpace(body) == "" {
+			return formatError("title or non-empty body is required when kind is 'text'"), nil
+		}
+	} else {
+		if title == "" && len(items) == 0 {
+			return formatError("title or non-empty items is required when kind is 'checklist'"), nil
+		}
+	}
+
+	color := strings.ToLower(getString(args, "color"))
+	pinned, _ := getBool(args, "pinned")
+	workspaceID := getString(args, "workspace_id")
+	projectID := getString(args, "project_id")
+	projectNodePath := getString(args, "project_node_path")
+
+	if projectNodePath != "" && projectID == "" {
+		var workspaces []map[string]any
+		if err := client.doRequest(ctx, http.MethodGet, "/v1/workspaces?include_tree=true", nil, &workspaces); err != nil {
+			return formatError(fmt.Sprintf("Failed to resolve project_node_path: %v", err)), nil
+		}
+		resolvedWS, resolvedProj, errMsg := resolveProjectNodePath(workspaces, projectNodePath, workspaceID)
+		if errMsg != "" {
+			return formatError(errMsg), nil
+		}
+		projectID = resolvedProj
+		if workspaceID == "" {
+			workspaceID = resolvedWS
+		}
+	}
+
+	payload := map[string]any{
+		"title":  title,
+		"kind":   kind,
+		"color":  color,
+		"pinned": pinned,
+	}
+	if kind == "text" {
+		payload["body"] = body
+	} else {
+		payload["items"] = items
+	}
+	if workspaceID != "" {
+		payload["workspace_id"] = workspaceID
+	}
+	if projectID != "" {
+		payload["project_id"] = projectID
+	}
+
+	var createdNote map[string]any
+	if err := client.doRequest(ctx, http.MethodPost, "/v1/notes", payload, &createdNote); err != nil {
+		return formatError(fmt.Sprintf("Failed to create note: %v", err)), nil
+	}
+
+	data, _ := json.MarshalIndent(createdNote, "", "  ")
+	return &CallToolResult{
+		Content: []ToolContent{{Type: "text", Text: string(data)}},
 	}, nil
 }

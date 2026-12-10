@@ -41,6 +41,7 @@ Ackbar's Work & Fleet Overview Dashboard manages the lifecycle of tasks across f
 | **`list_retros`** | Supervisor / Reporting / Worker | `since?`, `until?`, `node_path?`, `repo?`, `host?`, `agent?`, `task_id?`, `limit?` | Queries compact retrospective summaries and structured `RetroMetrics` without raw `content_md` payload. |
 | **`merge_pull_request`** | Task Worker | `task_id!`, `method?` | Executes 1-click squash & merge via daemon (`N14`) and unlocks any dependent sequential repo workstreams. |
 | **`get_standup_report`** | Supervisor / Reporting | `group?`, `days?` | Generates project-grouped Markdown and conversational audio briefing text. |
+| **`create_note`** | Notes (Explicit Only) | `title?`, `body?`, `kind?`, `items?`, `color?`, `pinned?`, `workspace_id?`, `project_id?`, `project_node_path?` | Creates a note only on explicit user request; resolves `project_node_path` via `list_workspaces`. |
 
 ---
 
@@ -53,6 +54,7 @@ The skill is embedded into the Ackbar binary (`internal/skills/ackbar-tasks/SKIL
 2. **Ambient Discovery:** Call `get_current_task` at session startup to bind context to the task.
 3. **Deliverables Discipline:** Whenever generating architectural plans, generative HTML UI prototypes, or retrospectives, call `attach_deliverable`.
 4. **Discovered Work Capture:** When noticing an unprompted bug or refactor opportunity, call `propose_task` instead of derailing current work.
+5. **Explicit-Only Note Creation:** Call `create_note` only when the user explicitly asks to create or save a note.
 
 ---
 
