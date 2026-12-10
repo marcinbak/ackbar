@@ -1982,6 +1982,12 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
           options: blocked.options || [],
           multi_select: false
         }];
+    const rawHeader = (blocked.question || '').trim();
+    const firstQ = (questions[0]?.question || '').trim();
+    const cardBadge = questions.length > 1 ? '❓ Questions' : '❓ Question';
+    const cardTitle = (rawHeader && rawHeader !== firstQ)
+      ? rawHeader
+      : (questions.length > 1 ? `${questions.length} Questions` : 'Input Required');
 
     let questionsHtml = '';
     questions.forEach((q, qIdx) => {
@@ -1991,7 +1997,7 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       questionsHtml += `
         <div class="interactive-question-group" data-q-idx="${qIdx}">
           ${q.header ? `<div class="interactive-question-header">${escapeHtml(q.header)}</div>` : ''}
-          <div class="interactive-question-prompt">${escapeHtml(q.question)}</div>
+          <div class="interactive-question-prompt">${renderMarkdown(q.question || '')}</div>
           <div class="interactive-options-list">
             ${opts.map((opt, oIdx) => `
               <label class="interactive-option-label">
@@ -2013,8 +2019,8 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
 
     card.innerHTML = `
       <div class="interactive-card-header">
-        <span class="interactive-card-badge">❓ Question</span>
-        <span class="interactive-card-title">${escapeHtml(blocked.question || 'Input Required')}</span>
+        <span class="interactive-card-badge">${cardBadge}</span>
+        <span class="interactive-card-title">${escapeHtml(cardTitle)}</span>
       </div>
       <div class="interactive-card-body">
         ${questionsHtml}
@@ -2025,51 +2031,75 @@ function renderInteractiveBlockCard(tabObj, blocked, toolName) {
       </div>
     `;
 
-    card.querySelectorAll('.interactive-question-group').forEach(group => {
-      const otherRadio = group.querySelector('input[value="__other__"]');
-      const otherBox = group.querySelector('.interactive-other-box');
-      const otherInput = group.querySelector('.interactive-other-input');
-      const allInputs = group.querySelectorAll('input[type="radio"], input[type="checkbox"]');
+    card.querySelectorAll('.interactive-question-prompt').forEach(promptEl => {
+      attachCodeBlockCopyButtons(promptEl);
+      linkifyChatFiles(promptEl, tabObj.session);
+    });
+
+    const cardBody = Array.from(card.children || [])
+      .find(n => n.classList?.contains('interactive-card-body'))
+      || card.querySelector('.interactive-card-body');
+    const getQuestionGroups = () => Array.from(cardBody?.children || [])
+      .filter(node => node.classList?.contains('interactive-question-group'));
+    const getOptionsList = (group) => Array.from(group.children || [])
+      .find(node => node.classList?.contains('interactive-options-list'))
+      || group.querySelector('.interactive-options-list');
+
+    getQuestionGroups().forEach(group => {
+      const optionsList = getOptionsList(group);
+      if (!optionsList) return;
+      const otherRadio = optionsList.querySelector('input[value="__other__"]');
+      const otherBox = optionsList.querySelector('.interactive-other-box');
+      const otherInput = optionsList.querySelector('.interactive-other-input');
+      const allInputs = optionsList.querySelectorAll('input[type="radio"], input[type="checkbox"]');
 
       allInputs.forEach(inp => {
         inp.addEventListener('change', () => {
           if (card.classList.contains('answered')) return;
-          if (otherRadio.checked) {
-            otherBox.style.display = 'block';
-            otherInput.focus();
+          if (otherRadio && otherRadio.checked) {
+            if (otherBox) otherBox.style.display = 'block';
+            if (otherInput) otherInput.focus();
           } else {
-            otherBox.style.display = 'none';
+            if (otherBox) otherBox.style.display = 'none';
           }
         });
       });
     });
 
-    const btnSubmit = card.querySelector('.btn-submit-question');
-    const btnDismiss = card.querySelector('.btn-dismiss-question');
+    const cardActions = Array.from(card.children || [])
+      .find(n => n.classList?.contains('interactive-card-actions'))
+      || card.querySelector('.interactive-card-actions');
+    const btnSubmit = cardActions.querySelector('.btn-submit-question');
+    const btnDismiss = cardActions.querySelector('.btn-dismiss-question');
     const lockQuestionCard = (badgeHtml) => {
       btnSubmit.disabled = true;
       btnDismiss.disabled = true;
       card.classList.add('answered');
-      card.querySelectorAll('.interactive-question-group').forEach(group => {
-        group.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
+      getQuestionGroups().forEach(group => {
+        const optionsList = getOptionsList(group);
+        if (!optionsList) return;
+        optionsList.querySelectorAll('input[type="radio"], input[type="checkbox"], .interactive-other-input').forEach(inp => {
           inp.disabled = true;
           if (inp.classList.contains('interactive-other-input')) {
             inp.readOnly = true;
           }
         });
       });
-      card.querySelector('.interactive-card-actions').innerHTML = badgeHtml;
+      cardActions.innerHTML = badgeHtml;
     };
 
     btnSubmit.addEventListener('click', async () => {
       if (card.classList.contains('answered')) return;
       const answers = [];
-      card.querySelectorAll('.interactive-question-group').forEach(group => {
-        const checked = group.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked');
+      getQuestionGroups().forEach(group => {
+        const optionsList = getOptionsList(group);
+        if (!optionsList) return;
+        const checked = optionsList.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked');
         const vals = [];
         checked.forEach(c => {
           if (c.value === '__other__') {
-            const txt = group.querySelector('.interactive-other-input').value.trim();
+            const otherInput = optionsList.querySelector('.interactive-other-input');
+            const txt = otherInput ? otherInput.value.trim() : '';
             if (txt) vals.push(txt);
           } else {
             vals.push(c.value);

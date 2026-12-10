@@ -54,39 +54,124 @@ function configureMarked() {
 }
 configureMarked();
 
+function parseHtmlTagAttributes(attrs) {
+  const tokens = [];
+  let i = 0;
+  const len = attrs.length;
+  let trailingSlash = false;
+
+  while (i < len) {
+    let sawSlash = false;
+    while (i < len && /[\s/]/.test(attrs[i])) {
+      if (attrs[i] === '/') sawSlash = true;
+      i++;
+    }
+    if (i >= len) {
+      trailingSlash = sawSlash;
+      break;
+    }
+
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(attrs[i])) {
+      i++;
+    }
+    const rawName = attrs.slice(nameStart, i);
+    if (!rawName) break;
+
+    let j = i;
+    while (j < len && /\s/.test(attrs[j])) {
+      j++;
+    }
+
+    let hasValue = false;
+    let value = '';
+    let tokenEnd = i;
+
+    if (j < len && attrs[j] === '=') {
+      hasValue = true;
+      j++;
+      while (j < len && /\s/.test(attrs[j])) {
+        j++;
+      }
+      if (j < len && (attrs[j] === '"' || attrs[j] === "'")) {
+        const quote = attrs[j];
+        j++;
+        const valStart = j;
+        while (j < len && attrs[j] !== quote) {
+          j++;
+        }
+        value = attrs.slice(valStart, j);
+        if (j < len && attrs[j] === quote) {
+          j++;
+        }
+        tokenEnd = j;
+      } else {
+        const valStart = j;
+        while (j < len && !/[\s>]/.test(attrs[j])) {
+          j++;
+        }
+        value = attrs.slice(valStart, j);
+        tokenEnd = j;
+      }
+    }
+
+    tokens.push({
+      name: rawName.toLowerCase(),
+      value,
+      hasValue,
+      raw: attrs.slice(nameStart, tokenEnd)
+    });
+    i = tokenEnd;
+  }
+
+  return { tokens, trailingSlash };
+}
+
 function ensureExternalLinksTargetBlank(html) {
   if (!html || typeof html !== 'string') return html || '';
-  return html.replace(/<a\b([^>]*)>/gi, (match, attrs) => {
-    const hrefMatch = attrs.match(/href\s*=\s*["']([^"']*)["']/i);
-    const href = hrefMatch ? hrefMatch[1] : '';
+  return html.replace(/<a\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (match, attrs) => {
+    const parsed = parseHtmlTagAttributes(attrs);
+    const hrefToken = parsed.tokens.find(t => t.name === 'href');
+    const href = hrefToken ? hrefToken.value.trim() : '';
     const normalizedHref = href.replace(/[\x00-\x20\s]+/g, '');
-    if (!href || href.startsWith('#') || href.startsWith('file://') || /^(?:javascript|vbscript|data):/i.test(normalizedHref)) {
+    if (
+      !href ||
+      href.startsWith('#') ||
+      href.startsWith('file://') ||
+      href.startsWith('conversation://') ||
+      /^(?:javascript|vbscript|data):/i.test(normalizedHref)
+    ) {
       return match;
     }
-    let newAttrs = attrs;
-    if (/target\s*=/i.test(newAttrs)) {
-      newAttrs = newAttrs.replace(/target\s*=\s*["'][^"']*["']/i, 'target="_blank"');
-    } else {
-      newAttrs += ' target="_blank"';
-    }
-    if (/rel\s*=/i.test(newAttrs)) {
-      newAttrs = newAttrs.replace(/rel\s*=\s*["'][^"']*["']/i, 'rel="noopener noreferrer"');
-    } else {
-      newAttrs += ' rel="noopener noreferrer"';
-    }
-    return `<a${newAttrs}>`;
+    const keptAttrs = parsed.tokens
+      .filter(t => t.name !== 'target' && t.name !== 'rel')
+      .map(t => t.raw);
+    keptAttrs.push('target="_blank"', 'rel="noopener noreferrer"');
+    return `<a ${keptAttrs.join(' ')}${parsed.trailingSlash ? ' /' : ''}>`;
   });
 }
 
 function sanitizeRenderedMarkdownHtml(html) {
   if (!html || typeof html !== 'string') return '';
-  const dangerousTags = 'script, iframe, object, embed, base, meta, link, style, form, animate, set, animatemotion, animatetransform';
+  const dangerousTags = 'script, iframe, object, embed, base, meta, link, style, form, animate, set, animatemotion, animatetransform, noscript, template, plaintext, noembed, noframes, xmp, textarea, select, button, option, optgroup, fieldset';
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const tpl = document.createElement('template');
     if (tpl && tpl.content && typeof tpl.content.querySelectorAll === 'function') {
       tpl.innerHTML = html;
       tpl.content.querySelectorAll(dangerousTags).forEach(node => node.remove());
       tpl.content.querySelectorAll('*').forEach(node => {
+        const tagName = (node.tagName || '').toLowerCase();
+        if (tagName === 'input') {
+          const typeAttr = (node.getAttribute('type') || '').trim().toLowerCase();
+          if (typeAttr !== 'checkbox' || !node.hasAttribute('disabled')) {
+            node.remove();
+            return;
+          }
+          node.removeAttribute('name');
+          node.removeAttribute('value');
+          node.removeAttribute('id');
+          node.removeAttribute('class');
+        }
         if (!node.attributes) return;
         for (const attr of Array.from(node.attributes)) {
           const name = attr.name.toLowerCase();
@@ -110,21 +195,54 @@ function sanitizeRenderedMarkdownHtml(html) {
             }
           }
         }
+        if (tagName === 'a' && typeof node.getAttribute === 'function') {
+          const href = (node.getAttribute('href') || '').trim();
+          const normalizedHref = href.replace(/[\x00-\x20\s]+/g, '');
+          if (
+            href &&
+            !href.startsWith('#') &&
+            !href.startsWith('file://') &&
+            !href.startsWith('conversation://') &&
+            !/^(?:javascript|vbscript|data):/i.test(normalizedHref)
+          ) {
+            node.setAttribute('target', '_blank');
+            node.setAttribute('rel', 'noopener noreferrer');
+          }
+        }
       });
       return tpl.innerHTML;
     }
   }
-  const dangerousTagList = 'script|iframe|object|embed|base|meta|link|style|form|animate|set|animatemotion|animatetransform';
-  const tagBlockRegex = new RegExp(`<(?:${dangerousTagList})\\b[\\s\\S]*?<\\/(?:${dangerousTagList})>`, 'gi');
+  const dangerousTagList = 'script|iframe|object|embed|base|meta|link|style|form|animate|set|animatemotion|animatetransform|noscript|template|plaintext|noembed|noframes|xmp|textarea|select|button|option|optgroup|fieldset';
+  const tagBlockRegex = new RegExp(`<(?:${dangerousTagList})\\b[\\s\\S]*?<\\/(?:${dangerousTagList})\\s*>`, 'gi');
   const tagSelfRegex = new RegExp(`<(?:${dangerousTagList})\\b[^>]*\\/?>`, 'gi');
+  const tagCloseRegex = new RegExp(`<\\/(?:${dangerousTagList})\\b[^>]*>`, 'gi');
   let sanitized = html
     .replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   let prev;
   do {
     prev = sanitized;
-    sanitized = sanitized.replace(tagBlockRegex, '').replace(tagSelfRegex, '');
+    sanitized = sanitized
+      .replace(tagBlockRegex, '')
+      .replace(tagSelfRegex, '')
+      .replace(tagCloseRegex, '');
   } while (sanitized !== prev);
+
+  sanitized = sanitized.replace(/<input\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (match, attrs) => {
+    const parsed = parseHtmlTagAttributes(attrs);
+    const typeToken = parsed.tokens.find(t => t.name === 'type');
+    const isCheckbox = Boolean(typeToken && typeToken.value.trim().toLowerCase() === 'checkbox');
+    const isDisabled = parsed.tokens.some(t => t.name === 'disabled');
+    if (!isCheckbox || !isDisabled) {
+      return '';
+    }
+    const keptAttrs = parsed.tokens
+      .filter(t => t.name !== 'name' && t.name !== 'value' && t.name !== 'id' && t.name !== 'class')
+      .map(t => t.raw);
+    const attrStr = keptAttrs.length > 0 ? ` ${keptAttrs.join(' ')}` : '';
+    return `<input${attrStr}${parsed.trailingSlash ? ' /' : ''}>`;
+  });
 
   sanitized = sanitized.replace(/\s+(href|xlink:href|action|formaction)\s*=\s*(?:(["'])([\s\S]*?)\2|([^\s>]+))/gi, (match, attrName, quote, quotedVal, unquotedVal) => {
     const rawVal = quote ? quotedVal : unquotedVal;
@@ -151,7 +269,7 @@ function sanitizeRenderedMarkdownHtml(html) {
     }
     return match;
   });
-  return sanitized;
+  return ensureExternalLinksTargetBlank(sanitized);
 }
 
 function renderSlideContent(slideMd) {
@@ -185,8 +303,7 @@ function renderSlideContent(slideMd) {
     }
 
     const raw = window.marked.parse(masked);
-    const linked = ensureExternalLinksTargetBlank(raw);
-    const alerted = processMarkdownAlerts(linked);
+    const alerted = processMarkdownAlerts(raw);
     return wrapMarkdownTables(sanitizeRenderedMarkdownHtml(alerted));
   }
   return `<p>${escapeHtml(slideMd)}</p>`;
@@ -622,8 +739,7 @@ function renderMarkdown(content) {
   configureMarked();
   const preprocessed = preprocessMarkdownExtensions(content);
   const raw = window.marked.parse(preprocessed || '');
-  const linked = ensureExternalLinksTargetBlank(raw);
-  const alerted = processMarkdownAlerts(linked);
+  const alerted = processMarkdownAlerts(raw);
   return wrapMarkdownTables(sanitizeRenderedMarkdownHtml(alerted));
 }
 

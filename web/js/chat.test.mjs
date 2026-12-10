@@ -628,6 +628,7 @@ const {
 const {
   hasMarkdownSyntax,
   sanitizeRenderedMarkdownHtml,
+  ensureExternalLinksTargetBlank,
   renderMarkdown
 } = await import('./utils.js');
 const { state, getChatDraft, clearChatDraft } = await import('./state.js');
@@ -6424,9 +6425,348 @@ test('fetchOlderTranscriptPage requires window_start on NDJSON and protects isLo
   }
 });
 
+test('renderInteractiveBlockCard deduplicates question title and formats Markdown prompts', () => {
+  const makeTab = (id) => ({
+    id,
+    chatMessagesEl: Object.assign(new MockElement('div'), { className: 'chat-messages-container' }),
+    session: { id: `claude-code:local:${id}`, agent: 'claude-code', state: 2 }
+  });
 
+  // 1a. Single-question array where blocked.question mirrors questions[0].question
+  const tabSingleArr = makeTab('tab-q-dedup-single-arr');
+  renderInteractiveBlockCard(tabSingleArr, {
+    kind: 'question',
+    question: 'Which database engine should we use?',
+    questions: [{
+      header: 'Storage',
+      question: 'Which database engine should we use?',
+      options: ['SQLite', 'Postgres']
+    }]
+  });
+  const card1a = tabSingleArr.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card1a.querySelector('.interactive-card-badge').textContent, '❓ Question');
+  assert.equal(card1a.querySelector('.interactive-card-title').textContent, 'Input Required');
+  const prompts1a = card1a.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts1a.length, 1);
+  assert.ok(prompts1a[0].textContent.includes('Which database engine should we use?'));
+  assert.equal(card1a.querySelector('.interactive-card-title').textContent.includes('Which database engine'), false);
 
+  // 1b. Legacy fallback where questions array is omitted and only blocked.question is set
+  const tabSingleFallback = makeTab('tab-q-dedup-single-fallback');
+  renderInteractiveBlockCard(tabSingleFallback, {
+    kind: 'question',
+    question: 'Deploy to staging now?',
+    options: ['Yes', 'No']
+  });
+  const card1b = tabSingleFallback.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card1b.querySelector('.interactive-card-badge').textContent, '❓ Question');
+  assert.equal(card1b.querySelector('.interactive-card-title').textContent, 'Input Required');
+  const prompts1b = card1b.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts1b.length, 1);
+  assert.ok(prompts1b[0].textContent.includes('Deploy to staging now?'));
 
+  // 2. Multi-question card where blocked.question matches questions[0].question
+  const tabMultiMirror = makeTab('tab-q-dedup-multi-mirror');
+  renderInteractiveBlockCard(tabMultiMirror, {
+    kind: 'question',
+    question: 'Pick a primary region?',
+    questions: [
+      { header: 'Region', question: 'Pick a primary region?', options: ['us-east', 'eu-west'] },
+      { header: 'Retention', question: 'Log retention window?', options: ['7d', '30d'] }
+    ]
+  });
+  const card2 = tabMultiMirror.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card2.querySelector('.interactive-card-badge').textContent, '❓ Questions');
+  assert.equal(card2.querySelector('.interactive-card-title').textContent, '2 Questions');
+  const prompts2 = card2.querySelectorAll('.interactive-question-prompt');
+  assert.equal(prompts2.length, 2);
+  assert.ok(prompts2[0].textContent.includes('Pick a primary region?'));
+  assert.ok(prompts2[1].textContent.includes('Log retention window?'));
+  assert.equal(card2.querySelector('.interactive-card-title').textContent.includes('Pick a primary region'), false);
 
+  // 3. Distinct blocked.question summary title preserved in .interactive-card-title
+  const tabDistinctTitle = makeTab('tab-q-distinct-title');
+  renderInteractiveBlockCard(tabDistinctTitle, {
+    kind: 'question',
+    question: 'Release Configuration',
+    questions: [
+      { question: 'Choose release channel', options: ['Canary', 'Stable'] },
+      { question: 'Notify Slack channel?', options: ['Yes', 'No'] }
+    ]
+  });
+  const card3 = tabDistinctTitle.chatMessagesEl.querySelector('.chat-interactive-card');
+  assert.equal(card3.querySelector('.interactive-card-badge').textContent, '❓ Questions');
+  assert.equal(card3.querySelector('.interactive-card-title').textContent, 'Release Configuration');
+  assert.equal(card3.querySelectorAll('.interactive-question-prompt').length, 2);
 
+  // 4. Multi-line / Markdown prompt renders via renderMarkdown and handles marked fallback safely
+  const prevMarked = globalThis.window.marked;
+  const origParse = prevMarked.parse;
+  try {
+    prevMarked.parse = (md) => {
+      assert.ok(md.includes('**Target**'));
+      assert.ok(md.includes('\n- `api`'));
+      return '<p>Select <strong>Target</strong>:<br></p><ul><li><code>api</code></li><li><a href="https://example.com">docs</a></li></ul>';
+    };
+    const tabMd = makeTab('tab-q-markdown');
+    renderInteractiveBlockCard(tabMd, {
+      kind: 'question',
+      question: 'Select **Target**:\n- `api`\n- [docs](https://example.com)',
+      questions: [{
+        question: 'Select **Target**:\n- `api`\n- [docs](https://example.com)',
+        options: ['api', 'web']
+      }]
+    });
+    const promptMd = tabMd.chatMessagesEl.querySelector('.interactive-question-prompt');
+    assert.ok(promptMd.innerHTML.includes('<strong>Target</strong>'));
+    assert.ok(promptMd.innerHTML.includes('<br>'));
+    assert.ok(promptMd.innerHTML.includes('<ul><li><code>api</code></li>'));
+    assert.ok(promptMd.innerHTML.includes('target="_blank"'));
+    assert.equal(tabMd.chatMessagesEl.querySelector('.interactive-card-title').textContent, 'Input Required');
 
+    // Fallback when window.marked is unavailable escapes HTML inside <pre>
+    globalThis.window.marked = null;
+    const tabNoMarked = makeTab('tab-q-no-marked');
+    renderInteractiveBlockCard(tabNoMarked, {
+      kind: 'question',
+      question: 'Line 1\nLine 2 <script>alert(1)</script>',
+      options: ['OK']
+    });
+    const promptNoMarked = tabNoMarked.chatMessagesEl.querySelector('.interactive-question-prompt');
+    assert.equal(promptNoMarked.innerHTML, '<pre>Line 1\nLine 2 &lt;script&gt;alert(1)&lt;/script&gt;</pre>');
+  } finally {
+    prevMarked.parse = origParse;
+    globalThis.window.marked = prevMarked;
+  }
+});
+
+test('sanitizeRenderedMarkdownHtml and ensureExternalLinksTargetBlank strip mXSS/form tags, preserve disabled checkboxes only, and enforce external rel/target', () => {
+  // 1. <noscript> mXSS and rawtext/template/form-control tags are stripped
+  const mxssPayloads = [
+    '<noscript><p title="</noscript><img src=x onerror=alert(1)>"></noscript>',
+    '<template><script>alert(1)</script></template>',
+    '<plaintext>raw<noembed>x</noembed><noframes>y</noframes><xmp>z</xmp>',
+    '<textarea>x</textarea><select><option>a</option></select><button>Go</button><fieldset><optgroup label="g"></optgroup></fieldset>'
+  ];
+  for (const payload of mxssPayloads) {
+    const clean = sanitizeRenderedMarkdownHtml(payload);
+    for (const tag of ['<noscript', '<template', '<plaintext', '<noembed', '<noframes', '<xmp', '<textarea', '<select', '<option', '<button', '<fieldset', '<optgroup', '<script', 'onerror']) {
+      assert.equal(clean.toLowerCase().includes(tag), false, `Must strip ${tag} from: ${clean}`);
+    }
+  }
+
+  // 2. Active <input> controls are stripped; disabled GFM task-list checkbox strips name/value/id/class
+  const activeInput = '<input type="checkbox" checked value="Hijack" name="q_0"><input type="text" value="spoof">';
+  assert.equal(sanitizeRenderedMarkdownHtml(activeInput), '');
+
+  const gfmTask = '<ul><li><input type="checkbox" disabled checked name="q_0" value="Hijack" id="bad" class="cb"> Task item</li></ul>';
+  const cleanedTask = sanitizeRenderedMarkdownHtml(gfmTask);
+  assert.ok(cleanedTask.includes('<input'), 'Disabled GFM task-list checkbox must be preserved');
+  assert.ok(cleanedTask.includes('disabled'), 'Disabled attribute must remain');
+  assert.equal(/\b(name|value|id|class)\s*=/.test(cleanedTask), false, `Must strip name/value/id/class from preserved checkbox: ${cleanedTask}`);
+
+  // 2b. Adjacent and slash-delimited attributes never merge or leak name/value, and "disabled" inside title does not bypass stripping
+  for (const compactCheckbox of [
+    '<input type="checkbox" disabled name="q_0"value="Hijack">',
+    '<input type="checkbox" disabled/name="q_0"/value="Hijack">'
+  ]) {
+    const cleanedCompact = sanitizeRenderedMarkdownHtml(compactCheckbox);
+    assert.equal(cleanedCompact, '<input type="checkbox" disabled>');
+  }
+  assert.equal(sanitizeRenderedMarkdownHtml('<input type="checkbox" title="foo disabled">'), '');
+
+  // 3. External links with unquoted rel/target/href get target="_blank" and rel="noopener noreferrer", while preserving quoted attribute text
+  const unquotedRel = ensureExternalLinksTargetBlank('<a href="https://evil.example" rel=opener>link</a>');
+  assert.ok(unquotedRel.includes('target="_blank"'), `Expected target="_blank", got: ${unquotedRel}`);
+  assert.ok(unquotedRel.includes('rel="noopener noreferrer"'), `Expected rel="noopener noreferrer", got: ${unquotedRel}`);
+  assert.equal(unquotedRel.includes('rel=opener'), false, `Must replace unquoted rel=opener: ${unquotedRel}`);
+
+  const unquotedAll = ensureExternalLinksTargetBlank('<a href=https://evil.example target=_self rel=opener>link</a>');
+  assert.ok(unquotedAll.includes('target="_blank"'));
+  assert.ok(unquotedAll.includes('rel="noopener noreferrer"'));
+  assert.equal(unquotedAll.includes('_self'), false);
+
+  const slashDelimited = ensureExternalLinksTargetBlank('<a href="https://evil.example"/rel=opener/target=_self>link</a>');
+  assert.ok(slashDelimited.includes('target="_blank"'));
+  assert.ok(slashDelimited.includes('rel="noopener noreferrer"'));
+  assert.equal(slashDelimited.includes('rel=opener'), false);
+  assert.equal(slashDelimited.includes('_self'), false);
+
+  const quotedTargetTitle = ensureExternalLinksTargetBlank('<a href="https://example.com" title="our target market" data-rel="keep rel">docs</a>');
+  assert.ok(quotedTargetTitle.includes('title="our target market"'), `Must preserve title intact: ${quotedTargetTitle}`);
+  assert.ok(quotedTargetTitle.includes('data-rel="keep rel"'), `Must preserve data-rel intact: ${quotedTargetTitle}`);
+  assert.ok(quotedTargetTitle.includes('target="_blank"'));
+  assert.ok(quotedTargetTitle.includes('rel="noopener noreferrer"'));
+
+  // renderMarkdown skips regex ensureExternalLinksTargetBlank when DOM <template> sanitizer is available
+  const prevMarked = globalThis.window.marked;
+  const origParse = prevMarked.parse;
+  const origCreateEl = globalThis.document.createElement;
+  try {
+    prevMarked.parse = () => '<a href="https://example.com" title="our target market">docs</a>';
+    let domPassedRawHtml = '';
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'template') {
+        const fakeTpl = {
+          _html: '',
+          content: { querySelectorAll: () => [] },
+          get innerHTML() { return this._html; },
+          set innerHTML(v) { this._html = v; domPassedRawHtml = v; }
+        };
+        return fakeTpl;
+      }
+      return origCreateEl(tag);
+    };
+    const mdOut = renderMarkdown('[docs](https://example.com)');
+    assert.equal(domPassedRawHtml, '<a href="https://example.com" title="our target market">docs</a>');
+    assert.equal(mdOut, '<a href="https://example.com" title="our target market">docs</a>');
+  } finally {
+    prevMarked.parse = origParse;
+    globalThis.document.createElement = origCreateEl;
+  }
+
+  // 4. DOM <template> branch strips noscript/form tags, strips active inputs, scrubs preserved disabled checkbox attrs, and enforces external <a> target/rel
+  const origCreateElement = globalThis.document.createElement;
+  try {
+    let checkedDangerousSelector = '';
+    const activeInputNode = { tagName: 'INPUT', removed: false, attributes: [{ name: 'type', value: 'checkbox' }], getAttribute: (n) => n === 'type' ? 'checkbox' : null, hasAttribute: () => false, remove() { this.removed = true; } };
+    const disabledCheckboxNode = {
+      tagName: 'INPUT',
+      attributes: [
+        { name: 'type', value: 'checkbox' },
+        { name: 'disabled', value: '' },
+        { name: 'name', value: 'q_0' },
+        { name: 'value', value: 'Hijack' },
+        { name: 'id', value: 'bad-id' },
+        { name: 'class', value: 'bad-cls' }
+      ],
+      removedAttrs: [],
+      getAttribute: (n) => n === 'type' ? 'checkbox' : (n === 'disabled' ? '' : null),
+      hasAttribute: (n) => n === 'disabled',
+      removeAttribute(n) { this.removedAttrs.push(n); },
+      setAttribute() {},
+      remove() { throw new Error('Disabled checkbox must not be removed'); }
+    };
+    const externalAnchorNode = {
+      tagName: 'A',
+      attributes: [{ name: 'href', value: 'https://evil.example' }, { name: 'rel', value: 'opener' }],
+      setAttrs: {},
+      getAttribute: (n) => n === 'href' ? 'https://evil.example' : null,
+      hasAttribute: () => false,
+      setAttribute(n, v) { this.setAttrs[n] = v; },
+      removeAttribute() {}
+    };
+    const removedDangerous = [];
+
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'template') {
+        return {
+          content: {
+            querySelectorAll(sel) {
+              if (sel.includes('script')) {
+                checkedDangerousSelector = sel;
+                return [
+                  { tagName: 'NOSCRIPT', remove() { removedDangerous.push('noscript'); } },
+                  { tagName: 'TEXTAREA', remove() { removedDangerous.push('textarea'); } }
+                ];
+              }
+              return [activeInputNode, disabledCheckboxNode, externalAnchorNode];
+            }
+          },
+          get innerHTML() { return '<p>dom-hardened</p>'; },
+          set innerHTML(_) {}
+        };
+      }
+      return origCreateElement(tag);
+    };
+
+    const domResult = sanitizeRenderedMarkdownHtml('<div>test</div>');
+    assert.equal(domResult, '<p>dom-hardened</p>');
+    for (const tag of ['noscript', 'template', 'plaintext', 'noembed', 'noframes', 'xmp', 'textarea', 'select', 'button', 'option', 'optgroup', 'fieldset']) {
+      assert.ok(checkedDangerousSelector.includes(tag), `DOM dangerousTags selector must include ${tag}`);
+    }
+    assert.deepEqual(removedDangerous, ['noscript', 'textarea']);
+    assert.equal(activeInputNode.removed, true);
+    assert.deepEqual(disabledCheckboxNode.removedAttrs, ['name', 'value', 'id', 'class']);
+    assert.deepEqual(externalAnchorNode.setAttrs, { target: '_blank', rel: 'noopener noreferrer' });
+  } finally {
+    globalThis.document.createElement = origCreateElement;
+  }
+});
+
+test('renderInteractiveBlockCard scopes option queries against prompt HTML tampering and runs code copy + file linkify', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevMarked = globalThis.window.marked;
+  const origParse = prevMarked.parse;
+  const reqBodies = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/v1/sessions/respond')) {
+      reqBodies.push(JSON.parse(opts.body));
+    }
+    return { ok: true, status: 200, json: async () => ({ status: 'resumed' }) };
+  };
+
+  try {
+    // Even if marked returns injected active input, unclosed markup, code block, and file code span:
+    prevMarked.parse = () => (
+      '<p>Inspect <code>web/js/chat.js</code> and <a href="https://evil.example" rel=opener>ref</a></p>' +
+      '<noscript><img src=x onerror=alert(1)></noscript>' +
+      '<input type="checkbox" checked value="Hijack">' +
+      '<div class="interactive-options-list"><span class="spoof">Spoof</span></div>' +
+      '<div class="interactive-card-actions"><span class="spoof-actions">Spoof</span></div>' +
+      '<pre><code class="language-js">console.log(1);</code></pre>'
+    );
+
+    const container = Object.assign(new MockElement('div'), { className: 'chat-messages-container' });
+    const tabObj = {
+      id: 'tab-q-hardened',
+      chatMessagesEl: container,
+      session: { id: 'claude-code:local:sess-q-hardened', agent: 'claude-code', state: 2 }
+    };
+
+    renderInteractiveBlockCard(tabObj, {
+      kind: 'question',
+      question: 'Inspect `web/js/chat.js`',
+      questions: [{
+        question: 'Inspect `web/js/chat.js`',
+        options: ['Continue', 'Abort']
+      }]
+    });
+
+    const card = container.querySelector('.chat-interactive-card');
+    const promptEl = card.querySelector('.interactive-question-prompt');
+
+    assert.equal(promptEl.innerHTML.includes('<noscript'), false, 'noscript mXSS must be stripped');
+    assert.equal(promptEl.innerHTML.includes('Hijack'), false, 'injected checkbox must be stripped');
+    assert.equal(promptEl.innerHTML.includes('rel=opener'), false);
+    assert.ok(promptEl.innerHTML.includes('rel="noopener noreferrer"'));
+    assert.ok(promptEl.innerHTML.includes('target="_blank"'));
+
+    // attachCodeBlockCopyButtons ran on promptEl
+    const codeHeader = promptEl.querySelector('.chat-code-header');
+    assert.ok(codeHeader, 'Question prompt code block must receive .chat-code-header');
+    assert.equal(codeHeader.querySelector('.chat-code-lang').textContent, 'js');
+    assert.ok(codeHeader.querySelector('.btn-copy-code'));
+
+    // linkifyChatFiles ran on promptEl
+    const filePill = promptEl.querySelector('.chat-file-pill');
+    assert.ok(filePill, 'Inline file path in question prompt must be linkified to .chat-file-pill');
+
+    // Selecting real option + submitting uses real .interactive-options-list and direct-child .interactive-card-actions, not spoofed divs inside prompt
+    const abortRadio = card.querySelector('input[value="Abort"]');
+    abortRadio.click();
+    const realActions = Array.from(card.children).find(n => n.classList.contains('interactive-card-actions'));
+    realActions.querySelector('.btn-submit-question').click();
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.equal(reqBodies.length, 1);
+    assert.equal(reqBodies[0].action, 'answer');
+    assert.equal(reqBodies[0].answer, 'Abort');
+    assert.ok(realActions.innerHTML.includes('Answered: Abort'));
+    assert.ok(promptEl.querySelector('.spoof-actions'), 'Spoofed .interactive-card-actions inside prompt must not be targeted or overwritten');
+  } finally {
+    prevMarked.parse = origParse;
+    globalThis.window.marked = prevMarked;
+    globalThis.fetch = prevFetch;
+  }
+});

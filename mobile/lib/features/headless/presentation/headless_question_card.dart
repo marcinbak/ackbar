@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/models/session.dart';
@@ -256,8 +257,15 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       case BlockKind.question:
       case BlockKind.auth:
       case BlockKind.unknown:
-        return widget.blocked.question?.trim().isNotEmpty == true
-            ? widget.blocked.question!.trim()
+        final rawTitle = widget.blocked.question?.trim() ?? '';
+        final questions = _questions;
+        final firstPrompt =
+            questions.isNotEmpty ? questions.first.question.trim() : '';
+        if (rawTitle.isNotEmpty && rawTitle != firstPrompt) {
+          return rawTitle;
+        }
+        return questions.length > 1
+            ? '${questions.length} Questions'
             : 'Input Required';
     }
   }
@@ -369,6 +377,70 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
     );
   }
 
+  MarkdownStyleSheet _buildQuestionMarkdownStyleSheet(BuildContext context) {
+    final base = AppTypography.bodyMedium.copyWith(
+      color: AppColors.textPrimary,
+      height: 1.45,
+    );
+    return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+      p: base,
+      pPadding: EdgeInsets.zero,
+      strong: base.copyWith(
+        color: Colors.white,
+        fontWeight: FontWeight.w700,
+      ),
+      em: base.copyWith(
+        fontStyle: FontStyle.italic,
+      ),
+      del: base.copyWith(
+        color: AppColors.textSecondary,
+        decoration: TextDecoration.lineThrough,
+      ),
+      a: base.copyWith(
+        color: AppColors.infoCyan,
+        decoration: TextDecoration.underline,
+      ),
+      code: AppTypography.codeXs.copyWith(
+        color: AppColors.infoCyan,
+        backgroundColor: AppColors.surface,
+        fontSize: 12,
+      ),
+      codeblockPadding: const EdgeInsets.all(8),
+      codeblockDecoration: BoxDecoration(
+        color: AppColors.terminalBlack,
+        borderRadius: AppSpacing.roundedSm,
+        border: Border.all(
+          color: AppColors.outlineSubtle,
+          width: 0.8,
+        ),
+      ),
+      h1: AppTypography.titleLarge.copyWith(
+        color: AppColors.textPrimary,
+      ),
+      h2: AppTypography.titleMedium.copyWith(
+        color: AppColors.textPrimary,
+      ),
+      h3: AppTypography.titleSmall.copyWith(
+        color: AppColors.textPrimary,
+      ),
+      blockquote: AppTypography.bodySmall.copyWith(
+        color: AppColors.textSecondary,
+      ),
+      blockquotePadding:
+          const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      blockquoteDecoration: BoxDecoration(
+        border: const Border(
+          left: BorderSide(color: AppColors.infoCyan, width: 3),
+        ),
+        color: AppColors.surfaceHighlight.withValues(alpha: 0.3),
+      ),
+      listBullet: base.copyWith(
+        color: AppColors.infoCyan,
+      ),
+      blockSpacing: 6,
+    );
+  }
+
   Widget _buildSingleQuestion(int qIdx, BlockedQuestion q) {
     final selected = _selectedIndices[qIdx] ?? const <int>{};
     final isOther = _otherSelected[qIdx] == true;
@@ -392,13 +464,12 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           ),
           AppSpacing.gapH6,
         ],
-        if (_questions.length > 1 || q.question != _headerTitle()) ...[
-          Text(
-            q.question,
-            style: AppTypography.bodyMedium.copyWith(
-              color: AppColors.textPrimary,
-              fontWeight: FontWeight.w500,
-            ),
+        if (q.question.trim().isNotEmpty) ...[
+          MarkdownBody(
+            data: q.question,
+            selectable: true,
+            softLineBreak: true,
+            styleSheet: _buildQuestionMarkdownStyleSheet(context),
           ),
           AppSpacing.gapH8,
         ],

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -450,6 +451,196 @@ void main() {
       expect(dismissBtnAfter.onPressed, isNull);
       expect(find.text('Dismissed'), findsOneWidget);
     });
+
+    testWidgets(
+        'single-question card deduplicates header to Input Required and renders MarkdownBody with softLineBreak',
+        (tester) async {
+      final api = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      const prompt = 'Choose **database** engine?';
+      final blocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Waiting',
+        since: DateTime.utc(2026, 12, 4),
+        question: prompt,
+        questions: const [
+          BlockedQuestion(
+            question: prompt,
+            options: ['SQLite', 'Postgres'],
+          ),
+        ],
+      );
+      final sess =
+          _makeBlockedSession(kind: BlockKind.question, blocked: blocked);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(session: sess, blocked: blocked),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Input Required'), findsOneWidget);
+      expect(find.text(prompt), findsNothing);
+      expect(find.textContaining('**'), findsNothing);
+
+      final mdFinder = find.byType(MarkdownBody);
+      expect(mdFinder, findsOneWidget);
+      final md = tester.widget<MarkdownBody>(mdFinder);
+      expect(md.data, prompt);
+      expect(md.softLineBreak, isTrue);
+      expect(md.selectable, isTrue);
+      expect(
+        find.textContaining('database', findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'multi-question card deduplicates first question to count header and keeps distinct summary headers',
+        (tester) async {
+      final api = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      final mirroredBlocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Need decisions',
+        since: DateTime.utc(2026, 12, 4),
+        question: 'Select primary region',
+        questions: const [
+          BlockedQuestion(
+            header: 'Region',
+            question: 'Select primary region',
+            options: ['us-east', 'eu-west'],
+          ),
+          BlockedQuestion(
+            header: 'Replica',
+            question: 'Enable read replica?',
+            options: ['Yes', 'No'],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.question, blocked: mirroredBlocked),
+                blocked: mirroredBlocked,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 Questions'), findsOneWidget);
+      expect(find.byType(MarkdownBody), findsNWidgets(2));
+      expect(
+        find.text('Select primary region', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Enable read replica?', findRichText: true),
+        findsOneWidget,
+      );
+
+      // Distinct summary title continues to display in header
+      final distinctBlocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Need decisions',
+        since: DateTime.utc(2026, 12, 4),
+        question: 'Cluster Topology',
+        questions: mirroredBlocked.questions,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.question, blocked: distinctBlocked),
+                blocked: distinctBlocked,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cluster Topology'), findsOneWidget);
+      expect(find.text('2 Questions'), findsNothing);
+    });
+
+    testWidgets(
+        'multi-line Markdown question renders via MarkdownBody without collapsing lines',
+        (tester) async {
+      final api = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      const multilinePrompt =
+          'Configure **runtime**:\nFirst line\nSecond line\n- `alpha`\n- `beta`\n\n> Keep timeout under 30s';
+      final blocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Waiting',
+        since: DateTime.utc(2026, 12, 4),
+        question: multilinePrompt,
+        options: const ['Proceed'],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [apiClientProvider.overrideWithValue(api)],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.question, blocked: blocked),
+                blocked: blocked,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Input Required'), findsOneWidget);
+      final mdFinder = find.byType(MarkdownBody);
+      expect(mdFinder, findsOneWidget);
+      final md = tester.widget<MarkdownBody>(mdFinder);
+      expect(md.data, multilinePrompt);
+      expect(md.softLineBreak, isTrue);
+
+      final renderedPlain = tester
+          .widgetList<SelectableText>(
+            find.descendant(
+              of: mdFinder,
+              matching: find.byType(SelectableText),
+            ),
+          )
+          .map((st) => st.textSpan?.toPlainText() ?? st.data ?? '')
+          .join('\n');
+      expect(renderedPlain, contains('First line\nSecond line'));
+      expect(renderedPlain, contains('alpha'));
+      expect(renderedPlain, contains('beta'));
+      expect(renderedPlain, contains('Keep timeout under 30s'));
+      expect(renderedPlain, isNot(contains('**')));
+    });
   });
 
   group('ChatScreen Blocked Question Hydration Tests', () {
@@ -574,8 +765,10 @@ void main() {
 
       // Retry submit -> succeeds with preserved selection ('Postgres') and forwards request_id
       failRespond = false;
-      await tester
-          .tap(find.byKey(const ValueKey('headless_question_submit_btn')));
+      final retrySubmitFinder =
+          find.byKey(const ValueKey('headless_question_submit_btn'));
+      await tester.ensureVisible(retrySubmitFinder);
+      await tester.tap(retrySubmitFinder);
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pump();
 
