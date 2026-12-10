@@ -811,5 +811,85 @@ void main() {
       expect(promptSendCount, equals(1));
       expect(sentPrompts.single, equals('Retry message'));
     });
+
+    testWidgets(
+        'hidden failed attachment does not block sending after session transitions from headless to tmux',
+        (tester) async {
+      final tmpDir = Directory.systemTemp.createTempSync('ackbar_chat_tmux_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final camFile = File('${tmpDir.path}/snap.jpg')
+        ..writeAsBytesSync(const [5, 6]);
+
+      final sentPrompts = <String>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'claude-code:local:sess-headless-1',
+              'native_id': 'sess-headless-1',
+              'agent': 'claude-code',
+              'title': 'Headless Test Session',
+              'cwd': '/workspace/ackbar',
+              'messages': [],
+              'markdown': '',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (request.url.path == '/v1/uploads') {
+          return http.Response('Upload rejected', 400);
+        }
+        if (request.url.path == '/v1/sessions/prompt') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          sentPrompts.add(decoded['prompt']?.toString() ?? '');
+          return http.Response(jsonEncode({'status': 'running'}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final sse = MockSSEClient();
+      final session = _makeHeadlessSession(state: SessionState.idle);
+
+      await tester.pumpWidget(_wrapChatScreen(
+        session,
+        api: api,
+        sse: sse,
+        attachmentPicker: _FakeChatAttachmentPicker(
+          cameraResult: (path: camFile.path, name: 'snap.jpg'),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await tester.tap(find.byKey(const ValueKey('chat_attach_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('attach_option_camera')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntilUploadSettles(tester);
+      await tester.pump();
+      expect(find.text('snap.jpg'), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChatScreen)),
+      );
+      container.read(fleetSessionsProvider.notifier).upsertSession(
+            session.copyWith(engineType: 'tmux', tmuxName: 'ackbar-tmux'),
+          );
+      await tester.pump();
+      expect(find.text('snap.jpg'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'Tmux prompt');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(sentPrompts, equals(['Tmux prompt']));
+    });
   });
 }

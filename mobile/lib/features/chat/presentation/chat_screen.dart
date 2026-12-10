@@ -392,8 +392,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _sendPrompt() async {
-    if (_pendingAttachments.any((a) => a.isUploading)) return;
-    if (_pendingAttachments.any((a) => a.error != null)) {
+    final currentSession = _resolveLiveSession();
+    final activeAttachments = currentSession.isHeadless
+        ? _pendingAttachments
+        : const <PendingChatAttachment>[];
+    if (activeAttachments.any((a) => a.isUploading)) return;
+    if (activeAttachments.any((a) => a.error != null)) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(const SnackBar(
@@ -403,15 +407,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     final text = _promptController.text.trim();
-    final readyAttachments =
-        _pendingAttachments.where((a) => a.isReady).toList();
+    final readyAttachments = activeAttachments.where((a) => a.isReady).toList();
     if (text.isEmpty && readyAttachments.isEmpty) return;
 
     final isSlashOrShell = readyAttachments.isEmpty &&
         (text.startsWith('/') || text.startsWith('!'));
     if (_streamController.isSending && !isSlashOrShell) return;
 
-    final currentSession = _resolveLiveSession();
     if (isSlashOrShell) {
       final host = SessionHostResolver.resolveHostRecord(
           ref.read(hostsListProvider), currentSession.host);
@@ -449,10 +451,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : 'Please inspect the attached file(s).\n\n$attachInstructions';
     }
 
-    final previousAttachments =
-        List<PendingChatAttachment>.from(_pendingAttachments);
+    final previousAttachments = currentSession.isHeadless
+        ? List<PendingChatAttachment>.from(_pendingAttachments)
+        : const <PendingChatAttachment>[];
     _promptController.clear();
-    if (_pendingAttachments.isNotEmpty) {
+    if (currentSession.isHeadless && _pendingAttachments.isNotEmpty) {
       setState(() => _pendingAttachments.clear());
     }
     _streamController.updateSession(currentSession);
