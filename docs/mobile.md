@@ -68,8 +68,8 @@ It communicates with local and remote `ackbard` daemons over standard HTTP/REST,
 * **Session Controls Sheet (`SessionDetailSheet`):** Compact `⋯` or long-press opens mode-matched launch (**`Open Chat`** / **`Open Terminal`**), **`Transcript`**, **`Restart`**, and **`Terminate`**.
 * **Unread State Indicator:** A glowing pulse indicator highlights `BLOCKED` or `IDLE` sessions. Card tap clears unread state via `POST /v1/sessions/mark-read`.
 * **Live Search & Filter:** Real-time fuzzy filtering by session title, agent, or group.
-* **New Agent Session Creation (`NewSessionSheet`):** Selects Workspace, Project, and Subproject across 4 agents, keeping custom `Working Directory` in Advanced.
-* **Managed Spawn Transport (`ApiClient.spawnSession`, `WorkspaceSubproject`):** Parses `subpath`, forwards hierarchy IDs, omits empty `cwd`, and sets a 135s clone timeout.
+* **New Agent Session Creation ([`new_session_sheet.dart`](../mobile/lib/features/fleet/presentation/new_session_sheet.dart)):** Resolves workspace, learned (`ackbar_spawn_preferences_v1`), and `headless` defaults via [`spawn_preferences_provider.dart`](../mobile/lib/core/providers/spawn_preferences_provider.dart).
+* **Managed Spawn Transport (`ApiClient.spawnSession`, `WorkspaceSubproject`):** Parses `subpath`, forwards hierarchy IDs and `accountId`, omits empty `cwd`, sets 135s clone timeout.
 
 ---
 
@@ -89,7 +89,7 @@ The **Attention** tab provides a zero-latency inbox for agent sessions waiting o
 ### 💬 3. Native Chat Mode (ChatScreen)
 Tap any headless session card or **Open Chat** to enter the dedicated interactive chat view ([`chat_screen.dart`](../mobile/lib/features/chat/presentation/chat_screen.dart)), providing full headless chat engine parity across `claude-code`, `antigravity`, and `grok`:
 
-* **Interactive Chat Composer (`ChatComposerBar`):** Dedicated prompt composer ([`chat_composer_bar.dart`](../mobile/lib/features/chat/presentation/chat_composer_bar.dart)) supporting multiline input, action buttons, prompt skills passthrough, and send trigger.
+* **Interactive Chat Composer ([`chat_composer_bar.dart`](../mobile/lib/features/chat/presentation/chat_composer_bar.dart)):** Supports multiline prompts, skills passthrough, and headless photo/file uploads (`POST /v1/uploads`).
 * **Header Actions:** Controls Antigravity Live Voice, Auto-Read TTS, Mic STT, Take-the-Wheel PTY promotion, and View Transcript.
 * **Live SSE Streaming:** `HeadlessChatStreamController` streams deltas from `/v1/sessions/chat/stream`. Resumes turns via monotonic spool cursors with idempotent prompt retries.
 * **Shared Message Bubbles (`TranscriptTurnBubble`):** Elevated user bubbles and agent cards with Markdown and copy actions ([`transcript_turn_bubble.dart`](../mobile/lib/features/transcript/presentation/transcript_turn_bubble.dart)).
@@ -152,6 +152,7 @@ Tap **View Transcript** from Chat or Terminal, or tap **Transcript** in `Session
 * **Flutter SDK:** 3.19 or newer (`flutter doctor`).
 * **Xcode:** (for iOS deployment) with an active Development Team selected in `ios/Runner.xcodeproj`.
 * **Android Studio / SDK:** (for Android deployment).
+* **Permissions:** iOS [`Info.plist`](../mobile/ios/Runner/Info.plist) declares `NSPhotoLibraryUsageDescription` and `NSCameraUsageDescription`; Android [`AndroidManifest.xml`](../mobile/android/app/src/main/AndroidManifest.xml) declares `CAMERA`.
 
 ### Running in Local Dev Mode
 ```bash
@@ -165,7 +166,7 @@ flutter run
 cd mobile
 flutter test
 ```
-*Executes all 336 unit and widget tests covering models, providers, `SessionNavigator`, `ChatScreen`, `TranscriptScreen`, streaming, fleet cards, and tablet layouts.*
+*Executes unit and widget tests covering models, providers, `SessionNavigator`, `ChatScreen`, `TranscriptScreen`, streaming, fleet cards, and tablet layouts.*
 
 ### Installing to iOS Device
 ```bash
@@ -217,7 +218,7 @@ In **Phase 5**, the Flutter Mobile App (`mobile/lib/`) was upgraded to complete 
 5. **Headless Session & Command Parity (`features/headless/`, `features/chat/` & `features/transcript/`):**
    * **`HeadlessAuthCard`:** Renders on `BlockKind.auth` in `AttentionScreen`, `ChatScreen`, and `TranscriptScreen`. Launches external browser via native `dev.ackbar.app/launcher` HTTPS channel (`MainActivity.kt`, `AppDelegate.swift`) with clipboard fallback. Supports collapsible remote `callback_url` paste, retry, terminal attach, and dismiss.
    * **`HeadlessQuestionCard` ([`headless_question_card.dart`](../mobile/lib/features/headless/presentation/headless_question_card.dart)):** Renders non-auth `Blocked` states (`question`, `approval`, `permission`, `rateLimit`) with **`[Dismiss]`** on questions, forwarding `request_id` via `respondToSessionWithResult`.
-   * **`HeadlessConfigPillBar` & `HeadlessConfigSheet`:** Displays model override or resolved default (`resolvedModel`), effort (Claude Code & Grok), mode, and context. Model selector shows `Default (<Model>)` and resets override; seeds defaults via `Session.defaultModelsForAgent` and resolves host via `SessionHostResolver.resolveHostRecord`. Additional directories (`extra_dirs`) are locked as read-only after session creation for Grok because `grok -r` rejects `--add-dir`.
+   * **`HeadlessConfigPillBar` & [`HeadlessConfigSheet`](../mobile/lib/features/headless/presentation/headless_config_sheet.dart):** Displays model (`resolvedModel`), effort, mode, and context with pinned drag-handle header; seeds defaults via [`Session.defaultModelsForAgent`](../mobile/lib/core/models/session.dart) (including `gemini-4-neon-*`) and locks Grok `extra_dirs` post-spawn.
    * **Resolved Effort Display:** `HeadlessConfigPillBar`, `HeadlessConfigSheet` (`default (<resolved>)`), `/effort`, and `/context`/`/cost` cards display `effort` or `resolvedEffort`.
    * **Composer Autocomplete & Command Dispatcher:** `HeadlessAutocompleteStrip` completes `/`, `/model <query>`, and `@`. `HeadlessCommandDispatcher` runs slash/shell commands mid-turn; `/model` and `/context` render `Default (<Model>)`.
 
@@ -265,6 +266,6 @@ Adaptive Tablet Mode optimizes touchscreen Chromebooks and tablets (`effectiveSh
 | **Rotation & Drafts** | [`tablet_workspace_provider.dart`](../mobile/lib/core/providers/tablet_workspace_provider.dart) & [`session_navigator.dart`](../mobile/lib/core/navigation/session_navigator.dart) | Preserves live `ChatScreen`/`TerminalScreen` state across rotation via `GlobalObjectKey`; stores per-session prompt drafts and jumps cross-tab taps to Fleet. |
 | **Work Board Kanban** | [`tablet_work_board_kanban.dart`](../mobile/lib/features/tasks/presentation/tablet_work_board_kanban.dart) | Renders 4-column task pillars at `>= 960 dp` and horizontally scrollable 2-column pillars at `< 960 dp`. |
 | **Attention Split View** | [`tablet_attention_view.dart`](../mobile/lib/features/attention/presentation/tablet_attention_view.dart) & [`tablet_attention_detail_pane.dart`](../mobile/lib/features/attention/presentation/tablet_attention_detail_pane.dart) | Splits at `>= 720 dp` into a `320 dp` segmented queue list and centered `640 dp` detail card with `TerminalAccessoryBar`. |
-| **Right Side Sheets** | [`adaptive_side_sheet.dart`](../mobile/lib/core/widgets/adaptive_side_sheet.dart) | Opens `TranscriptScreen`, `DeliverableMarkdownModal`, `PlanDiffViewerModal` (`600 dp`), and `HeadlessConfigSheet`, `SessionDetailSheet`, `NewSessionSheet` (`580 dp`) right-anchored. |
+| **Right Side Sheets** | [`adaptive_side_sheet.dart`](../mobile/lib/core/widgets/adaptive_side_sheet.dart) | Opens `TranscriptScreen`, `DeliverableMarkdownModal`, `PlanDiffViewerModal` (`600 dp`), and `HeadlessConfigSheet`, `SessionDetailSheet`, `NewSessionSheet` (`580 dp`) right-anchored on tablet; applies `useSafeArea`, `enableDrag`, and `0.88` max-height on phone. |
 | **2-Column Card Grids** | [`adaptive_card_grid.dart`](../mobile/lib/core/widgets/adaptive_card_grid.dart) | Renders [`hosts_screen.dart`](../mobile/lib/features/hosts/presentation/hosts_screen.dart) and [`plans_screen.dart`](../mobile/lib/features/plans/presentation/plans_screen.dart) cards in 2-column grids (`maxWidth: 1120 dp`) at `>= 840 dp`. |
 | **Keyboard Compaction** | [`chat_session_app_bar.dart`](../mobile/lib/features/chat/presentation/chat_session_app_bar.dart) & [`chat_composer_bar.dart`](../mobile/lib/features/chat/presentation/chat_composer_bar.dart) | Shrinks AppBar to `40 dp` and hides pill/footer bars when remaining height `< 480 dp`, keeping `320 dp` tree fixed. |
