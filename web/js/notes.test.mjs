@@ -691,6 +691,31 @@ test('notes project badge, toolbar filter, capture bar default, and modal worksp
     await domById.get('noteModalDoneBtn').click();
     assert.equal(savedPayloads[2].title, 'Edited Offline WS');
     assert.equal(savedPayloads[2].project_id, 'prj_ackbar');
+
+    // Loaded workspace with projects: [] clears stale deleted project_id on save
+    notesFixture.push({
+      id: 'n-stale-empty-ws',
+      title: 'Stale In Empty WS',
+      body: 'body',
+      kind: 'text',
+      workspace_id: 'ws_empty',
+      project_id: 'prj_deleted',
+      pinned: false,
+      archived: false,
+      updated_at: '2026-12-09T04:00:00Z'
+    });
+    state.workspaces = [
+      { id: 'ws_empty', name: 'EmptyWS', projects: [] }
+    ];
+    state.activeWorkspaceId = 'ws_empty';
+    renderNotes();
+    const staleCard = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Stale In Empty WS');
+    await staleCard.click();
+    assert.equal(modalProj.style.display, 'none');
+    domById.get('noteModalTitle').value = 'Cleared Stale Project';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[3].title, 'Cleared Stale Project');
+    assert.equal(savedPayloads[3].project_id, '');
   } finally {
     state.workspaces = prevWorkspaces;
     state.activeWorkspaceId = prevActiveWs;
