@@ -716,6 +716,25 @@ test('notes project badge, toolbar filter, capture bar default, and modal worksp
     await domById.get('noteModalDoneBtn').click();
     assert.equal(savedPayloads[3].title, 'Cleared Stale Project');
     assert.equal(savedPayloads[3].project_id, '');
+
+    // Opening modal when state.workspaces is [] then loading workspaces before Done preserves valid project_id
+    state.workspaces = [];
+    state.activeWorkspaceId = 'ws_personal';
+    renderNotes();
+    const capturedCardLateLoad = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Edited Offline WS');
+    await capturedCardLateLoad.click();
+    assert.equal(modalProj.style.display, 'none');
+    state.workspaces = [
+      {
+        id: 'ws_personal',
+        name: 'Personal',
+        projects: [{ id: 'prj_ackbar', workspace_id: 'ws_personal', name: 'Ackbar' }]
+      }
+    ];
+    domById.get('noteModalTitle').value = 'Edited After Late WS Load';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[4].title, 'Edited After Late WS Load');
+    assert.equal(savedPayloads[4].project_id, 'prj_ackbar');
   } finally {
     state.workspaces = prevWorkspaces;
     state.activeWorkspaceId = prevActiveWs;

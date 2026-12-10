@@ -767,7 +767,10 @@ async function saveAndCloseModal() {
   const projSelect = el('noteModalProject');
   if (projSelect && projSelect.style.display !== 'none') {
     editingNote.project_id = projSelect.value || '';
-  } else if ((Array.isArray(state.workspaces) ? state.workspaces : []).some(w => w && w.id === editingNote.workspace_id)) {
+  } else if (
+    (Array.isArray(state.workspaces) ? state.workspaces : []).some(w => w && w.id === editingNote.workspace_id)
+    && !listProjectsForWorkspace(editingNote.workspace_id).some(p => p.id === editingNote.project_id)
+  ) {
     editingNote.project_id = '';
   }
 
