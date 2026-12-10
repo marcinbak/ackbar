@@ -97,16 +97,43 @@ func TestCreateNoteMCP_RegistrationAndExecution(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("empty content validation error", func(t *testing.T) {
-		res, err := ExecuteTool(ctx, client, "create_note", map[string]any{
-			"title": "   ",
-			"body":  "",
-			"items": []any{},
-		})
-		if err != nil {
-			t.Fatalf("unexpected Go error: %v", err)
+		cases := []struct {
+			name string
+			args map[string]any
+		}{
+			{
+				name: "all empty",
+				args: map[string]any{
+					"title": "   ",
+					"body":  "",
+					"items": []any{},
+				},
+			},
+			{
+				name: "text kind with items only",
+				args: map[string]any{
+					"kind":  "text",
+					"items": []any{"x"},
+				},
+			},
+			{
+				name: "checklist kind with body only",
+				args: map[string]any{
+					"kind": "checklist",
+					"body": "x",
+				},
+			},
 		}
-		if !res.IsError {
-			t.Fatalf("expected error for empty content, got %+v", res)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res, err := ExecuteTool(ctx, client, "create_note", tc.args)
+				if err != nil {
+					t.Fatalf("unexpected Go error: %v", err)
+				}
+				if !res.IsError {
+					t.Fatalf("expected error for %s, got %+v", tc.name, res)
+				}
+			})
 		}
 	})
 

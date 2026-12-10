@@ -718,4 +718,104 @@ void main() {
       expect(find.text('Ackbar'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'NoteEditorScreen clears missing projectId when workspace loaded and preserves when unloaded',
+    (tester) async {
+      final now = DateTime.utc(2026, 12, 5, 2, 0, 0);
+      final loadedWorkspaces = const [
+        Workspace(
+          id: 'ws_personal',
+          name: 'Personal',
+          projects: [
+            WorkspaceProject(
+              id: 'prj_ackbar',
+              workspaceId: 'ws_personal',
+              name: 'Ackbar',
+            ),
+          ],
+        ),
+      ];
+      NoteEditorResult? poppedLoaded;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspacesProvider.overrideWith(
+              (ref) =>
+                  _FakeWorkspacesNotifier(ApiClient(), ref, loadedWorkspaces),
+            ),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  poppedLoaded =
+                      await Navigator.of(context).push<NoteEditorResult>(
+                    MaterialPageRoute(
+                      builder: (_) => NoteEditorScreen(
+                        initialNote: Note(
+                          id: 'n-stale-proj',
+                          title: 'Stale',
+                          workspaceId: 'ws_personal',
+                          projectId: 'prj_deleted',
+                          createdAt: now,
+                          updatedAt: now,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('OpenLoaded'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OpenLoaded'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(poppedLoaded?.savedNote?.projectId, '');
+
+      NoteEditorResult? poppedUnloaded;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspacesProvider.overrideWith(
+              (ref) => _FakeWorkspacesNotifier(ApiClient(), ref, const []),
+            ),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  poppedUnloaded =
+                      await Navigator.of(context).push<NoteEditorResult>(
+                    MaterialPageRoute(
+                      builder: (_) => NoteEditorScreen(
+                        initialNote: Note(
+                          id: 'n-unloaded-proj',
+                          title: 'Unloaded',
+                          workspaceId: 'ws_personal',
+                          projectId: 'prj_ackbar',
+                          createdAt: now,
+                          updatedAt: now,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('OpenUnloaded'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OpenUnloaded'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(poppedUnloaded?.savedNote?.projectId, 'prj_ackbar');
+    },
+  );
 }

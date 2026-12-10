@@ -117,6 +117,16 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
       return;
     }
 
+    final workspaces = ref.read(workspacesProvider);
+    final selectedWorkspace = workspaces
+        .cast<Workspace?>()
+        .firstWhere((w) => w?.id == _workspaceId, orElse: () => null);
+    final effectiveProjectId = selectedWorkspace == null
+        ? _projectId
+        : (selectedWorkspace.projects.any((p) => p.id == _projectId)
+            ? _projectId
+            : '');
+
     final result = widget.initialNote.copyWith(
       title: title,
       kind: _kind,
@@ -126,7 +136,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen> {
       pinned: _pinned,
       archived: overrideArchived ?? _archived,
       workspaceId: _workspaceId,
-      projectId: _projectId,
+      projectId: effectiveProjectId,
       updatedAt: DateTime.now().toUtc(),
     );
     Navigator.of(context).pop(NoteEditorResult(savedNote: result));

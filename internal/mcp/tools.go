@@ -2481,8 +2481,14 @@ func executeCreateNote(ctx context.Context, client *DaemonClient, args map[strin
 		}
 	}
 
-	if title == "" && strings.TrimSpace(body) == "" && len(items) == 0 {
-		return formatError("at least one of title, body, or non-empty items is required"), nil
+	if kind == "text" {
+		if title == "" && strings.TrimSpace(body) == "" {
+			return formatError("title or non-empty body is required when kind is 'text'"), nil
+		}
+	} else {
+		if title == "" && len(items) == 0 {
+			return formatError("title or non-empty items is required when kind is 'checklist'"), nil
+		}
 	}
 
 	color := strings.ToLower(getString(args, "color"))

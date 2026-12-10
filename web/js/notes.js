@@ -385,8 +385,13 @@ export function renderNotes() {
 
   const captureBox = el('notesCaptureBox');
   const captureProjSel = el('noteCaptureProject');
-  const captureProjTarget = (captureBox && captureBox.classList.contains('expanded') && captureProjSel)
-    ? (captureProjSel.value || selectedProjectId)
+  const captureProjTarget = (
+    captureBox
+    && captureBox.classList.contains('expanded')
+    && captureProjSel
+    && captureProjSel.style.display !== 'none'
+  )
+    ? captureProjSel.value
     : selectedProjectId;
   populateProjectSelect(captureProjSel, activeWsId, captureProjTarget, {
     emptyLabel: 'No project',
@@ -760,8 +765,8 @@ async function saveAndCloseModal() {
     editingNote.workspace_id = wsSelect.value || '';
   }
   const projSelect = el('noteModalProject');
-  if (projSelect) {
-    editingNote.project_id = projSelect.style.display !== 'none' ? (projSelect.value || '') : '';
+  if (projSelect && projSelect.style.display !== 'none') {
+    editingNote.project_id = projSelect.value || '';
   }
 
   const doneBtn = el('noteModalDoneBtn');

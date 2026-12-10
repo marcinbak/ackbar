@@ -257,6 +257,7 @@ class MiniElement {
   showModal() {
     this.open = true;
   }
+  focus() {}
   close() {
     this.open = false;
     this.dispatchEvent({ type: 'close' });
@@ -667,6 +668,29 @@ test('notes project badge, toolbar filter, capture bar default, and modal worksp
     renderNotes();
     assert.equal(filterSel.value, '');
     assert.equal(othersGrid.children.length, 2);
+
+    // Expanded capture bar preserves explicit "No project" ("") across renderNotes()
+    filterSel.value = 'prj_ackbar';
+    filterSel.dispatchEvent({ type: 'change' });
+    await domById.get('notesCaptureExpandBtn').click();
+    assert.equal(captureProj.value, 'prj_ackbar');
+    captureProj.value = '';
+    renderNotes();
+    assert.equal(captureProj.value, '');
+    domById.get('notesCaptureBox').classList.remove('expanded');
+
+    // Hidden #noteModalProject when state.workspaces failed to load does not wipe editingNote.project_id
+    filterSel.value = '';
+    filterSel.dispatchEvent({ type: 'change' });
+    state.workspaces = [];
+    renderNotes();
+    const capturedCard = othersGrid.children.find(c => c.getAttribute('aria-label') === 'Edit note Captured');
+    await capturedCard.click();
+    assert.equal(modalProj.style.display, 'none');
+    domById.get('noteModalTitle').value = 'Edited Offline WS';
+    await domById.get('noteModalDoneBtn').click();
+    assert.equal(savedPayloads[2].title, 'Edited Offline WS');
+    assert.equal(savedPayloads[2].project_id, 'prj_ackbar');
   } finally {
     state.workspaces = prevWorkspaces;
     state.activeWorkspaceId = prevActiveWs;

@@ -877,3 +877,63 @@ func TestNotes_LWWPeerSyncProjectScenarios(t *testing.T) {
 		t.Fatalf("expected project_id cleared while preserving newer updated_at=%v, got %+v", t3, gotLWW)
 	}
 }
+
+func TestNotes_DeleteProjectEmitsNotesChangedSSE(t *testing.T) {
+	srv, db := newTestNotesServer(t)
+	mux := srv.Mux()
+
+	if err := db.CreateWorkspace(&Workspace{ID: "ws_sse", Name: "SSEWS"}); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	if err := db.CreateProject(&Project{ID: "prj_sse", WorkspaceID: "ws_sse", Name: "SSEProj"}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := db.UpsertNote(&Note{ID: "n-sse", Title: "Attached", WorkspaceID: "ws_sse", ProjectID: "prj_sse"}); err != nil {
+		t.Fatalf("UpsertNote: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	rec := &flushRecorder{
+		ResponseRecorder: httptest.NewRecorder(),
+		flushed:          make(chan struct{}, 8),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/events", nil).WithContext(ctx)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-rec.flushed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial SSE flush")
+	}
+
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/v1/projects/prj_sse", nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/projects/prj_sse status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+
+	deadline := time.After(2 * time.Second)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-rec.flushed:
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatalf("timed out waiting for SSE flushes (%d/2), got:\n%s", i, rec.Body.String())
+		}
+	}
+	cancel()
+	<-done
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: notes_changed") || !strings.Contains(body, `"action":"project_delete"`) {
+		t.Fatalf("expected notes_changed project_delete SSE event, got:\n%s", body)
+	}
+}
