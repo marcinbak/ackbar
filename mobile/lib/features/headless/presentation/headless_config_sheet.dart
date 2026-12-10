@@ -234,274 +234,303 @@ class _HeadlessConfigSheetState extends ConsumerState<HeadlessConfigSheet> {
     final isPlan = _session.permissionMode.toLowerCase() == 'plan';
 
     return SafeArea(
+      top: false,
       child: Container(
         key: const ValueKey('headless_config_sheet'),
         padding: EdgeInsets.only(
           left: 16,
           right: 16,
-          top: 16,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+          top: 10,
+          bottom: MediaQuery.viewInsetsOf(context).bottom + 16,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('SESSION CONFIGURATION',
-                      style: AppTypography.codeXs.copyWith(
-                          color: AppColors.textMuted,
-                          fontWeight: FontWeight.w600)),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    color: AppColors.textSecondary,
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              if (_errorMessage != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(_errorMessage!,
-                      style: AppTypography.codeXs
-                          .copyWith(color: AppColors.statusCoral)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Center(
+              child: Container(
+                key: const ValueKey('headless_config_drag_handle'),
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.outline,
+                  borderRadius: BorderRadius.circular(2),
                 ),
-              Text('Model',
-                  style: AppTypography.codeXs
-                      .copyWith(color: AppColors.textSecondary)),
-              const SizedBox(height: 4),
-              Builder(
-                builder: (context) {
-                  final defaultId = _session.model.isEmpty
-                      ? _session.resolvedModel
-                      : _lastDefaultModel;
-                  final defaultLabel = defaultId.isNotEmpty
-                      ? 'Default (${Session.formatModelLabel(defaultId, _session.agent, _models)})'
-                      : 'Default (Agent Default)';
-
-                  return DropdownButtonFormField<String>(
-                    key: const ValueKey('config_model_selector'),
-                    value: _session.model,
-                    hint: Text('Select model',
-                        style: AppTypography.codeXs
-                            .copyWith(color: AppColors.textMuted)),
-                    dropdownColor: AppColors.surfaceHighlight,
-                    style: AppTypography.codeXs
-                        .copyWith(color: AppColors.textPrimary),
-                    isDense: true,
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: AppColors.background,
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide:
-                              const BorderSide(color: AppColors.outlineSubtle)),
-                    ),
-                    items: [
-                      DropdownMenuItem<String>(
-                        value: '',
-                        child: Text(defaultLabel),
-                      ),
-                      if (_session.model.isNotEmpty &&
-                          !_models.any((m) => m.id == _session.model))
-                        DropdownMenuItem(
-                            value: _session.model,
-                            child: Text(
-                                '${Session.formatModelLabel(_session.model, _session.agent, _models)} (current)')),
-                      ..._models.where((m) => m.id.isNotEmpty).map((m) =>
-                          DropdownMenuItem(value: m.id, child: Text(m.label))),
-                    ],
-                    onChanged: _isBusy
-                        ? null
-                        : (v) => v != null && v != _session.model
-                            ? _updateConfig(model: v)
-                            : null,
-                  );
-                },
               ),
-              if (!isAgy) ...[
-                const SizedBox(height: 12),
-                Text('Effort',
-                    style: AppTypography.codeXs
-                        .copyWith(color: AppColors.textSecondary)),
-                const SizedBox(height: 4),
-                Wrap(
-                  key: const ValueKey('config_effort_section'),
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: _effortTiers.map((tier) {
-                    final defaultEffort = _session.effort.isEmpty
-                        ? _session.resolvedEffort
-                        : _lastDefaultEffort;
-                    final isSel = tier == 'default'
-                        ? _session.effort.isEmpty ||
-                            _session.effort.toLowerCase() == 'default'
-                        : _session.effort.toLowerCase() == tier.toLowerCase();
-                    final label = tier == 'default' && defaultEffort.isNotEmpty
-                        ? 'default ($defaultEffort)'
-                        : tier;
-                    return ChoiceChip(
-                      label: Text(label),
-                      selected: isSel,
-                      labelStyle: AppTypography.codeXs.copyWith(
-                          color: isSel
-                              ? AppColors.background
-                              : AppColors.textSecondary),
-                      selectedColor: AppColors.infoCyan,
-                      backgroundColor: AppColors.background,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: _isBusy
-                          ? null
-                          : (s) => s ? _updateConfig(effort: tier) : null,
-                    );
-                  }).toList(),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('SESSION CONFIGURATION',
+                    style: AppTypography.codeXs.copyWith(
+                        color: AppColors.textMuted,
+                        fontWeight: FontWeight.w600)),
+                IconButton(
+                  key: const ValueKey('headless_config_close_btn'),
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  color: AppColors.textSecondary,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => Navigator.of(context).pop(),
                 ),
               ],
-              const SizedBox(height: 12),
-              Text('Execution Mode',
-                  style: AppTypography.codeXs
-                      .copyWith(color: AppColors.textSecondary)),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  ChoiceChip(
-                    key: const ValueKey('config_mode_auto'),
-                    label: const Text('AUTO (Bypass Permissions)'),
-                    selected: !isPlan,
-                    labelStyle: AppTypography.codeXs.copyWith(
-                        color: !isPlan
-                            ? AppColors.background
-                            : AppColors.textSecondary),
-                    selectedColor: AppColors.statusEmerald,
-                    backgroundColor: AppColors.background,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: _isBusy
-                        ? null
-                        : (s) => s
-                            ? _updateConfig(permissionMode: 'bypassPermissions')
-                            : null,
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    key: const ValueKey('config_mode_plan'),
-                    label: const Text('PLAN (Read Only)'),
-                    selected: isPlan,
-                    labelStyle: AppTypography.codeXs.copyWith(
-                        color: isPlan
-                            ? AppColors.background
-                            : AppColors.textSecondary),
-                    selectedColor: AppColors.statusAmber,
-                    backgroundColor: AppColors.background,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: _isBusy
-                        ? null
-                        : (s) =>
-                            s ? _updateConfig(permissionMode: 'plan') : null,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text('Extra Directories',
-                  style: AppTypography.codeXs
-                      .copyWith(color: AppColors.textSecondary)),
-              const SizedBox(height: 4),
-              if (_isResumedGrok)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6.0),
-                  child: Text(
-                    'Extra directories locked for resumed Grok sessions',
-                    style: AppTypography.codeXs.copyWith(
-                      color: AppColors.textMuted,
-                      fontStyle: FontStyle.italic,
-                    ),
-                  ),
-                ),
-              if (_session.extraDirs.isNotEmpty)
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: _session.extraDirs.map((dir) {
-                    return Chip(
-                      label: Text(dir, style: AppTypography.codeXs),
-                      deleteIcon: _isResumedGrok
-                          ? null
-                          : const Icon(Icons.close_rounded, size: 12),
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: AppColors.background,
-                      onDeleted: (_isBusy || _isResumedGrok)
-                          ? null
-                          : () => _updateConfig(removeDirs: [dir]),
-                    );
-                  }).toList(),
-                ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey('config_extra_dir_input'),
-                      controller: _dirController,
-                      enabled: !_isResumedGrok,
-                      style: AppTypography.codeXs
-                          .copyWith(color: AppColors.textPrimary),
-                      decoration: InputDecoration(
-                        hintText: _isResumedGrok
-                            ? 'Locked for resumed Grok sessions'
-                            : 'Add path (e.g. /tmp/shared)',
-                        hintStyle: AppTypography.codeXs
-                            .copyWith(color: AppColors.textMuted),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.all(8),
-                        filled: true,
-                        fillColor: AppColors.background,
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(6),
-                            borderSide: const BorderSide(
-                                color: AppColors.outlineSubtle)),
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_errorMessage != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(_errorMessage!,
+                            style: AppTypography.codeXs
+                                .copyWith(color: AppColors.statusCoral)),
                       ),
+                    Text('Model',
+                        style: AppTypography.codeXs
+                            .copyWith(color: AppColors.textSecondary)),
+                    const SizedBox(height: 4),
+                    Builder(
+                      builder: (context) {
+                        final defaultId = _session.model.isEmpty
+                            ? _session.resolvedModel
+                            : _lastDefaultModel;
+                        final defaultLabel = defaultId.isNotEmpty
+                            ? 'Default (${Session.formatModelLabel(defaultId, _session.agent, _models)})'
+                            : 'Default (Agent Default)';
+
+                        return DropdownButtonFormField<String>(
+                          key: const ValueKey('config_model_selector'),
+                          value: _session.model,
+                          hint: Text('Select model',
+                              style: AppTypography.codeXs
+                                  .copyWith(color: AppColors.textMuted)),
+                          dropdownColor: AppColors.surfaceHighlight,
+                          style: AppTypography.codeXs
+                              .copyWith(color: AppColors.textPrimary),
+                          isDense: true,
+                          decoration: InputDecoration(
+                            filled: true,
+                            fillColor: AppColors.background,
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 8),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                borderSide: const BorderSide(
+                                    color: AppColors.outlineSubtle)),
+                          ),
+                          items: [
+                            DropdownMenuItem<String>(
+                              value: '',
+                              child: Text(defaultLabel),
+                            ),
+                            if (_session.model.isNotEmpty &&
+                                !_models.any((m) => m.id == _session.model))
+                              DropdownMenuItem(
+                                  value: _session.model,
+                                  child: Text(
+                                      '${Session.formatModelLabel(_session.model, _session.agent, _models)} (current)')),
+                            ..._models.where((m) => m.id.isNotEmpty).map((m) =>
+                                DropdownMenuItem(
+                                    value: m.id, child: Text(m.label))),
+                          ],
+                          onChanged: _isBusy
+                              ? null
+                              : (v) => v != null && v != _session.model
+                                  ? _updateConfig(model: v)
+                                  : null,
+                        );
+                      },
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey('config_extra_dir_add_btn'),
-                    onPressed: (_isBusy || _isResumedGrok)
-                        ? null
-                        : () {
-                            final text = _dirController.text.trim();
-                            if (text.isNotEmpty) {
-                              _dirController.clear();
-                              _updateConfig(addDirs: [text]);
-                            }
-                          },
-                    style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.infoCyan,
-                        foregroundColor: AppColors.background,
-                        visualDensity: VisualDensity.compact),
-                    child: const Text('Add'),
-                  ),
-                ],
+                    if (!isAgy) ...[
+                      const SizedBox(height: 12),
+                      Text('Effort',
+                          style: AppTypography.codeXs
+                              .copyWith(color: AppColors.textSecondary)),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        key: const ValueKey('config_effort_section'),
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _effortTiers.map((tier) {
+                          final defaultEffort = _session.effort.isEmpty
+                              ? _session.resolvedEffort
+                              : _lastDefaultEffort;
+                          final isSel = tier == 'default'
+                              ? _session.effort.isEmpty ||
+                                  _session.effort.toLowerCase() == 'default'
+                              : _session.effort.toLowerCase() ==
+                                  tier.toLowerCase();
+                          final label =
+                              tier == 'default' && defaultEffort.isNotEmpty
+                                  ? 'default ($defaultEffort)'
+                                  : tier;
+                          return ChoiceChip(
+                            label: Text(label),
+                            selected: isSel,
+                            labelStyle: AppTypography.codeXs.copyWith(
+                                color: isSel
+                                    ? AppColors.background
+                                    : AppColors.textSecondary),
+                            selectedColor: AppColors.infoCyan,
+                            backgroundColor: AppColors.background,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: _isBusy
+                                ? null
+                                : (s) => s ? _updateConfig(effort: tier) : null,
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Text('Execution Mode',
+                        style: AppTypography.codeXs
+                            .copyWith(color: AppColors.textSecondary)),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const ValueKey('config_mode_auto'),
+                          label: const Text('AUTO (Bypass Permissions)'),
+                          selected: !isPlan,
+                          labelStyle: AppTypography.codeXs.copyWith(
+                              color: !isPlan
+                                  ? AppColors.background
+                                  : AppColors.textSecondary),
+                          selectedColor: AppColors.statusEmerald,
+                          backgroundColor: AppColors.background,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: _isBusy
+                              ? null
+                              : (s) => s
+                                  ? _updateConfig(
+                                      permissionMode: 'bypassPermissions')
+                                  : null,
+                        ),
+                        ChoiceChip(
+                          key: const ValueKey('config_mode_plan'),
+                          label: const Text('PLAN (Read Only)'),
+                          selected: isPlan,
+                          labelStyle: AppTypography.codeXs.copyWith(
+                              color: isPlan
+                                  ? AppColors.background
+                                  : AppColors.textSecondary),
+                          selectedColor: AppColors.statusAmber,
+                          backgroundColor: AppColors.background,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: _isBusy
+                              ? null
+                              : (s) => s
+                                  ? _updateConfig(permissionMode: 'plan')
+                                  : null,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Extra Directories',
+                        style: AppTypography.codeXs
+                            .copyWith(color: AppColors.textSecondary)),
+                    const SizedBox(height: 4),
+                    if (_isResumedGrok)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6.0),
+                        child: Text(
+                          'Extra directories locked for resumed Grok sessions',
+                          style: AppTypography.codeXs.copyWith(
+                            color: AppColors.textMuted,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                    if (_session.extraDirs.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _session.extraDirs.map((dir) {
+                          return Chip(
+                            label: Text(dir, style: AppTypography.codeXs),
+                            deleteIcon: _isResumedGrok
+                                ? null
+                                : const Icon(Icons.close_rounded, size: 12),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: AppColors.background,
+                            onDeleted: (_isBusy || _isResumedGrok)
+                                ? null
+                                : () => _updateConfig(removeDirs: [dir]),
+                          );
+                        }).toList(),
+                      ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const ValueKey('config_extra_dir_input'),
+                            controller: _dirController,
+                            enabled: !_isResumedGrok,
+                            style: AppTypography.codeXs
+                                .copyWith(color: AppColors.textPrimary),
+                            decoration: InputDecoration(
+                              hintText: _isResumedGrok
+                                  ? 'Locked for resumed Grok sessions'
+                                  : 'Add path (e.g. /tmp/shared)',
+                              hintStyle: AppTypography.codeXs
+                                  .copyWith(color: AppColors.textMuted),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.all(8),
+                              filled: true,
+                              fillColor: AppColors.background,
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                  borderSide: const BorderSide(
+                                      color: AppColors.outlineSubtle)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const ValueKey('config_extra_dir_add_btn'),
+                          onPressed: (_isBusy || _isResumedGrok)
+                              ? null
+                              : () {
+                                  final text = _dirController.text.trim();
+                                  if (text.isNotEmpty) {
+                                    _dirController.clear();
+                                    _updateConfig(addDirs: [text]);
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.infoCyan,
+                              foregroundColor: AppColors.background,
+                              visualDensity: VisualDensity.compact),
+                          child: const Text('Add'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _buildContextBar(),
+                    const SizedBox(height: 12),
+                    HeadlessMcpSection(
+                      key: const ValueKey('config_mcp_section'),
+                      session: _session,
+                      resolveHost: () async {
+                        final h = _resolveHost();
+                        return (
+                          url: h.url,
+                          authToken:
+                              h.authToken.isNotEmpty ? h.authToken : null,
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 12),
-              _buildContextBar(),
-              const SizedBox(height: 12),
-              HeadlessMcpSection(
-                key: const ValueKey('config_mcp_section'),
-                session: _session,
-                resolveHost: () async {
-                  final h = _resolveHost();
-                  return (
-                    url: h.url,
-                    authToken: h.authToken.isNotEmpty ? h.authToken : null,
-                  );
-                },
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

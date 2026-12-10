@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../core/layout/responsive_breakpoints.dart';
 import '../../../core/models/headless_models.dart';
@@ -26,6 +28,36 @@ import '../../transcript/presentation/headless_command_dispatcher.dart';
 import '../../transcript/presentation/subagents_dock.dart';
 import 'chat_composer_bar.dart';
 import 'chat_session_app_bar.dart';
+
+typedef PickedAttachmentFile = ({String path, String name});
+
+class ChatAttachmentPicker {
+  const ChatAttachmentPicker();
+
+  Future<PickedAttachmentFile?> pickFromGallery() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (file == null || file.path.isEmpty) return null;
+    return (path: file.path, name: file.name);
+  }
+
+  Future<PickedAttachmentFile?> pickFromCamera() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.camera);
+    if (file == null || file.path.isEmpty) return null;
+    return (path: file.path, name: file.name);
+  }
+
+  Future<PickedAttachmentFile?> pickFile() async {
+    final res = await FilePicker.platform.pickFiles();
+    final file = res?.files.firstOrNull;
+    final path = file?.path;
+    if (path == null || path.isEmpty) return null;
+    return (path: path, name: file!.name);
+  }
+}
+
+final chatAttachmentPickerProvider = Provider<ChatAttachmentPicker>(
+  (ref) => const ChatAttachmentPicker(),
+);
 
 class ChatScreen extends ConsumerStatefulWidget {
   final Session session;
@@ -57,6 +89,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     with WidgetsBindingObserver {
   late Session _activeSession = widget.session;
   final List<HeadlessEphemeralCardEntry> _ephemeralCards = [];
+  final List<PendingChatAttachment> _pendingAttachments = [];
+  int _attachmentSeq = 0;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _promptController = TextEditingController();
   final FocusNode _promptFocusNode = FocusNode();
@@ -103,6 +137,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (oldWidget.session.id != widget.session.id &&
         _activeSession.id != widget.session.id) {
       _activeSession = widget.session;
+      _pendingAttachments.clear();
       _restoreDraft();
       final h = SessionHostResolver.resolveHostRecord(
           ref.read(hostsListProvider), _activeSession.host);
@@ -121,6 +156,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final prevId = _activeSession.id;
     setState(() {
       _activeSession = nextSession;
+      _pendingAttachments.clear();
       _ephemeralCards.add(HeadlessEphemeralCardEntry(
         id: 'rot_${DateTime.now().millisecondsSinceEpoch}',
         kind: 'status',
@@ -224,41 +260,200 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         : _scrollController.jumpTo(target);
   }
 
-  Future<void> _sendPrompt() async {
-    final text = _promptController.text.trim();
-    if (text.isEmpty) return;
-    final isSlashOrShell = text.startsWith('/') || text.startsWith('!');
-    if (_streamController.isSending && !isSlashOrShell) return;
-    final currentSession = _resolveLiveSession();
-    final host = SessionHostResolver.resolveHostRecord(
-        ref.read(hostsListProvider), currentSession.host);
-    final dispatcher = HeadlessCommandDispatcher(
-      apiClient: ref.read(apiClientProvider),
-      host: host,
-      onOpenConfig: () => HeadlessConfigSheet.show(context, currentSession),
-      onTakeWheel: () => _takeTheWheel(currentSession),
-      onRotateSession: (newSession, {notice}) =>
-          _handleSessionRotated(newSession, notice),
-      onSessionUpdated: (updated) {
-        ref.read(fleetSessionsProvider.notifier).upsertSession(updated);
-        _streamController.updateSession(updated);
-      },
+  void _removeAttachment(String id) {
+    setState(() {
+      _pendingAttachments.removeWhere((a) => a.id == id);
+    });
+  }
+
+  Future<void> _showAttachmentOptions() async {
+    final picker = ref.read(chatAttachmentPickerProvider);
+    final action =
+        await showModalBottomSheet<Future<PickedAttachmentFile?> Function()>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const ValueKey('attach_option_gallery'),
+              leading: const Icon(Icons.photo_library_rounded,
+                  color: AppColors.infoCyan),
+              title: Text('Photo Library',
+                  style: AppTypography.bodyMedium
+                      .copyWith(color: AppColors.textPrimary)),
+              onTap: () => Navigator.of(sheetCtx).pop(picker.pickFromGallery),
+            ),
+            ListTile(
+              key: const ValueKey('attach_option_camera'),
+              leading: const Icon(Icons.camera_alt_rounded,
+                  color: AppColors.infoCyan),
+              title: Text('Take Photo',
+                  style: AppTypography.bodyMedium
+                      .copyWith(color: AppColors.textPrimary)),
+              onTap: () => Navigator.of(sheetCtx).pop(picker.pickFromCamera),
+            ),
+            ListTile(
+              key: const ValueKey('attach_option_file'),
+              leading: const Icon(Icons.attach_file_rounded,
+                  color: AppColors.infoCyan),
+              title: Text('Choose File',
+                  style: AppTypography.bodyMedium
+                      .copyWith(color: AppColors.textPrimary)),
+              onTap: () => Navigator.of(sheetCtx).pop(picker.pickFile),
+            ),
+          ],
+        ),
+      ),
     );
-    final res = await dispatcher.dispatch(currentSession, text);
-    if (!mounted) return;
-    if (res.intercepted) {
-      if (res.card != null) setState(() => _ephemeralCards.add(res.card!));
-      _promptController.clear();
-      _scrollToBottom();
-      return;
+    if (action == null || !mounted) return;
+    try {
+      final picked = await action();
+      if (picked == null || !mounted) return;
+      await _uploadAttachment(picked);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to select attachment: $e'),
+          backgroundColor: AppColors.statusCoral,
+        ),
+      );
+    }
+  }
+
+  Future<void> _uploadAttachment(PickedAttachmentFile picked) async {
+    final id =
+        'att_${DateTime.now().millisecondsSinceEpoch}_${_attachmentSeq++}';
+    final fallbackName = picked.path
+            .split(RegExp(r'[/\\]'))
+            .where((p) => p.isNotEmpty)
+            .lastOrNull ??
+        'attachment';
+    final filename = picked.name.trim().isNotEmpty ? picked.name : fallbackName;
+
+    setState(() {
+      _pendingAttachments.add(PendingChatAttachment(
+        id: id,
+        filename: filename,
+        isUploading: true,
+      ));
+    });
+
+    try {
+      final host = await _resolveHost();
+      if (!mounted) return;
+      final res = await ref.read(apiClientProvider).uploadFile(
+            host.url,
+            filePath: picked.path,
+            fileName: filename,
+            sessionId: _resolveLiveSession().id,
+            authToken: host.authToken,
+          );
+      if (!mounted) return;
+      final remotePath = res['path']?.toString() ?? '';
+      if (remotePath.isEmpty) {
+        throw const ApiHttpException(500, 'Upload returned empty path');
+      }
+      setState(() {
+        final idx = _pendingAttachments.indexWhere((a) => a.id == id);
+        if (idx != -1) {
+          _pendingAttachments[idx] = _pendingAttachments[idx].copyWith(
+            remotePath: remotePath,
+            isUploading: false,
+            clearError: true,
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is ApiHttpException ? e.message : e.toString();
+      setState(() {
+        final idx = _pendingAttachments.indexWhere((a) => a.id == id);
+        if (idx != -1) {
+          _pendingAttachments[idx] = _pendingAttachments[idx].copyWith(
+            isUploading: false,
+            error: msg,
+          );
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to upload $filename: $msg'),
+          backgroundColor: AppColors.statusCoral,
+        ),
+      );
+    }
+  }
+
+  Future<void> _sendPrompt() async {
+    if (_pendingAttachments.any((a) => a.isUploading)) return;
+    final text = _promptController.text.trim();
+    final readyAttachments =
+        _pendingAttachments.where((a) => a.isReady).toList();
+    if (text.isEmpty && readyAttachments.isEmpty) return;
+
+    final isSlashOrShell = readyAttachments.isEmpty &&
+        (text.startsWith('/') || text.startsWith('!'));
+    if (_streamController.isSending && !isSlashOrShell) return;
+
+    final currentSession = _resolveLiveSession();
+    if (isSlashOrShell) {
+      final host = SessionHostResolver.resolveHostRecord(
+          ref.read(hostsListProvider), currentSession.host);
+      final dispatcher = HeadlessCommandDispatcher(
+        apiClient: ref.read(apiClientProvider),
+        host: host,
+        onOpenConfig: () => HeadlessConfigSheet.show(context, currentSession),
+        onTakeWheel: () => _takeTheWheel(currentSession),
+        onRotateSession: (newSession, {notice}) =>
+            _handleSessionRotated(newSession, notice),
+        onSessionUpdated: (updated) {
+          ref.read(fleetSessionsProvider.notifier).upsertSession(updated);
+          _streamController.updateSession(updated);
+        },
+      );
+      final res = await dispatcher.dispatch(currentSession, text);
+      if (!mounted) return;
+      if (res.intercepted) {
+        if (res.card != null) setState(() => _ephemeralCards.add(res.card!));
+        _promptController.clear();
+        _scrollToBottom();
+        return;
+      }
     }
     if (_streamController.isSending) return;
+
+    var daemonPrompt = text;
+    if (readyAttachments.isNotEmpty) {
+      final attachInstructions = readyAttachments
+          .map((att) =>
+              '[Attached file: "${att.remotePath}"]\nPlease inspect the attached file.')
+          .join('\n\n');
+      daemonPrompt = daemonPrompt.isNotEmpty
+          ? '$daemonPrompt\n\n$attachInstructions'
+          : 'Please inspect the attached file(s).\n\n$attachInstructions';
+    }
+
+    final previousAttachments =
+        List<PendingChatAttachment>.from(_pendingAttachments);
     _promptController.clear();
+    if (_pendingAttachments.isNotEmpty) {
+      setState(() => _pendingAttachments.clear());
+    }
     _streamController.updateSession(currentSession);
-    final submitRes = await _streamController.submitPrompt(text);
+    final submitRes = await _streamController.submitPrompt(daemonPrompt);
     if (!mounted) return;
     if (!submitRes.ok) {
       _promptController.text = text;
+      if (previousAttachments.isNotEmpty) {
+        setState(() => _pendingAttachments.addAll(previousAttachments));
+      }
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Failed to dispatch prompt to agent'),
         backgroundColor: AppColors.statusCoral,
@@ -502,6 +697,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 isWorking: isWorking,
                 promptController: _promptController,
                 promptFocusNode: _promptFocusNode,
+                pendingAttachments:
+                    currentSession.isHeadless ? _pendingAttachments : const [],
+                onAttachPressed:
+                    currentSession.isHeadless ? _showAttachmentOptions : null,
+                onRemoveAttachment: _removeAttachment,
                 onSend: _sendPrompt,
                 onCancel: _cancelTurn,
                 isCompact: isCompact,

@@ -72,6 +72,10 @@
 	<string>Ackbar uses the microphone for hands-free voice dictation and two-way Live Voice sessions with your coding agents.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Ackbar uses speech recognition to transcribe your voice commands into agent prompts.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Ackbar accesses your photo library so you can attach images to headless agent prompts.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Ackbar uses the camera to capture photos to attach to headless agent prompts.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

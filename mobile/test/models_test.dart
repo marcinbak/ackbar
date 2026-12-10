@@ -1701,6 +1701,24 @@ Understood.
           equals('Gemini 4 Carbon (Medium)'));
       expect(Session.formatModelLabel('gemini-4-hydrogen-xhigh', 'antigravity'),
           equals('Gemini 4 Hydrogen (XHigh)'));
+      expect(Session.formatModelLabel('gemini-4-neon-xhigh', 'antigravity'),
+          equals('Gemini 4 Neon (XHigh)'));
+      expect(Session.formatModelLabel('gemini-4-neon-high', 'antigravity'),
+          equals('Gemini 4 Neon (High)'));
+      expect(Session.formatModelLabel('gemini-4-neon-medium', 'antigravity'),
+          equals('Gemini 4 Neon (Medium)'));
+      expect(Session.formatModelLabel('gemini-4-neon-low', 'antigravity'),
+          equals('Gemini 4 Neon (Low)'));
+      expect(
+          Session.defaultModelsForAgent('antigravity')
+              .map((m) => m.id)
+              .toList(),
+          containsAll([
+            'gemini-4-neon-xhigh',
+            'gemini-4-neon-high',
+            'gemini-4-neon-medium',
+            'gemini-4-neon-low',
+          ]));
       expect(Session.formatModelLabel('gemini-pro-orchestrator', 'antigravity'),
           equals('Orchestrator (Carbon)'));
       expect(

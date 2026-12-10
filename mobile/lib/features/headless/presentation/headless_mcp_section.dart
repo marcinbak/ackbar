@@ -213,11 +213,14 @@ class _HeadlessMcpSectionState extends ConsumerState<HeadlessMcpSection>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'MCP & WORKSPACE TOOLS',
-              style: AppTypography.codeXs.copyWith(
-                color: AppColors.textMuted,
-                fontWeight: FontWeight.w600,
+            Expanded(
+              child: Text(
+                'MCP & WORKSPACE TOOLS',
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.codeXs.copyWith(
+                  color: AppColors.textMuted,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             Row(

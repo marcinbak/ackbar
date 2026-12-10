@@ -858,6 +858,10 @@ class Session {
       'gemini-4-argon-high': 'Gemini 4 Argon (High)',
       'gemini-4-argon-medium': 'Gemini 4 Argon (Medium)',
       'gemini-4-argon-low': 'Gemini 4 Argon (Low)',
+      'gemini-4-neon-xhigh': 'Gemini 4 Neon (XHigh)',
+      'gemini-4-neon-high': 'Gemini 4 Neon (High)',
+      'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+      'gemini-4-neon-low': 'Gemini 4 Neon (Low)',
       'gemini-3.8-flash-high': 'Gemini 3.8 Flash (High)',
       'gemini-3.8-flash-medium': 'Gemini 3.8 Flash (Medium)',
       'gemini-3.8-flash-low': 'Gemini 3.8 Flash (Low)',
@@ -971,6 +975,13 @@ class Session {
             id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)'),
         ModelSuggestion(
             id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)'),
+        ModelSuggestion(
+            id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)'),
+        ModelSuggestion(
+            id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)'),
+        ModelSuggestion(
+            id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)'),
+        ModelSuggestion(id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)'),
         ModelSuggestion(
             id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)'),
         ModelSuggestion(

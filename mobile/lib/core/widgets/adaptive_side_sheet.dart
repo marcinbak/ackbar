@@ -18,6 +18,11 @@ abstract final class AdaptiveSideSheet {
       return showModalBottomSheet<T>(
         context: context,
         isScrollControlled: isScrollControlled,
+        useSafeArea: true,
+        enableDrag: true,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
         backgroundColor: phoneBackgroundColor,
         shape: phoneShape,
         builder: builder,

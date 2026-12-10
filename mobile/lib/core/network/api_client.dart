@@ -455,6 +455,50 @@ class ApiClient {
     }
   }
 
+  /// POST /v1/uploads: Upload an image or file attachment for a session
+  Future<Map<String, dynamic>> uploadFile(
+    String hostUrl, {
+    required String filePath,
+    String? fileName,
+    String? sessionId,
+    String? host,
+    String? authToken,
+  }) async {
+    final clean = _cleanUrl(hostUrl);
+    final queryParams = <String, String>{
+      'host': (host != null && host.trim().isNotEmpty) ? host.trim() : 'local',
+      if (sessionId != null && sessionId.trim().isNotEmpty)
+        'session_id': sessionId.trim(),
+    };
+    final uri =
+        Uri.parse('$clean/v1/uploads').replace(queryParameters: queryParams);
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(_headers(authToken));
+    request.files.add(
+      await http.MultipartFile.fromPath(
+        'file',
+        filePath,
+        filename: (fileName != null && fileName.trim().isNotEmpty)
+            ? fileName.trim()
+            : null,
+      ),
+    );
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 60));
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode != 200) {
+      throw ApiHttpException(response.statusCode, response.body);
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is Map<String, dynamic>) {
+      return decoded;
+    }
+    if (decoded is Map) {
+      return Map<String, dynamic>.from(decoded);
+    }
+    throw ApiHttpException(response.statusCode, 'Invalid upload response');
+  }
+
   /// POST /v1/sessions/prompt: Dispatch a user prompt to a headless or tmux session
   Future<bool> sendPrompt(
     String hostUrl,

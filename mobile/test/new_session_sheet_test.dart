@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ackbar_mobile/core/models/host.dart';
 import 'package:ackbar_mobile/core/models/session.dart';
 import 'package:ackbar_mobile/core/models/workspace.dart';
 import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
+import 'package:ackbar_mobile/core/providers/spawn_preferences_provider.dart';
 import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/features/fleet/presentation/new_session_sheet.dart';
@@ -25,6 +27,10 @@ Widget _wrapWithScope(Widget child, {List<Override> overrides = const []}) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
 
   group('NewSessionSheet Widget Tests', () {
     testWidgets('renders all core fields, agent choices, and launch button',
@@ -758,6 +764,160 @@ void main() {
       );
       // Sheet remains open so user can see error and retry
       expect(find.text('LAUNCH AGENT SESSION'), findsOneWidget);
+    });
+
+    testWidgets(
+        'defaults engine to headless, resolves workspace defaults, preserves manual overrides, forwards account_id, and learns spawn choices',
+        (tester) async {
+      final spawnedPayloads = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          spawnedPayloads.add(decoded);
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-learned-${spawnedPayloads.length}',
+              'id':
+                  '${decoded['agent']}:local:sess-learned-${spawnedPayloads.length}',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(
+          id: 'ws_work',
+          name: 'Work',
+          defaultAgent: 'claude-code',
+          agentAccounts: {
+            'claude-code': 'work-claude',
+            'antigravity': 'work-agy',
+          },
+        ),
+        Workspace(
+          id: 'ws_personal',
+          name: 'Personal',
+          defaultAgent: 'grok',
+          agentAccounts: {
+            'grok': 'personal-grok',
+          },
+        ),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      Future<void> openSheet(WidgetTester tester, {String? initialWs}) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              apiClientProvider.overrideWithValue(testApi),
+              sseClientProvider.overrideWithValue(testSse),
+              workspacesProvider.overrideWith((ref) {
+                final notifier = WorkspacesNotifier(testApi, ref);
+                // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+                notifier.state = sampleWorkspaces;
+                return notifier;
+              }),
+              activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) => ElevatedButton(
+                    onPressed: () => NewSessionSheet.show(
+                      ctx,
+                      prefillCwd: '/work/proj',
+                      initialWorkspaceId: initialWs,
+                    ),
+                    child: const Text('OPEN LAUNCH SHEET'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OPEN LAUNCH SHEET'));
+        await tester.pumpAndSettle();
+      }
+
+      // 1) Switching workspace updates agent to ws_personal's defaultAgent ('grok') and keeps headless default
+      await openSheet(tester, initialWs: 'ws_work');
+      await tester.tap(find.byKey(const Key('new_session_workspace_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Personal').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(spawnedPayloads.length, equals(1));
+      expect(spawnedPayloads.first['agent'], equals('grok'));
+      expect(spawnedPayloads.first['engine_type'], equals('headless'));
+      expect(spawnedPayloads.first['account_id'], equals('personal-grok'));
+
+      // 2) Manual tap on agent in ws_work is NOT clobbered when switching workspace back and forth
+      await openSheet(tester, initialWs: 'ws_work');
+      await tester.tap(find.text('Antigravity'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('new_session_workspace_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Personal').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('new_session_workspace_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Work').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(spawnedPayloads.length, equals(2));
+      expect(spawnedPayloads[1]['agent'], equals('antigravity'));
+      expect(spawnedPayloads[1]['account_id'], equals('work-agy'));
+
+      // Spawn Antigravity a 2nd time in ws_work so the 3rd open learns Antigravity over workspace default 'claude-code'.
+      await openSheet(tester, initialWs: 'ws_work');
+      await tester.tap(find.text('Antigravity'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(spawnedPayloads.length, equals(3));
+
+      // Wait for SharedPreferences write and verify 3rd open preselects Antigravity without manual tap.
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await openSheet(tester, initialWs: 'ws_work');
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(spawnedPayloads.length, equals(4));
+      expect(spawnedPayloads[3]['agent'], equals('antigravity'));
+      expect(spawnedPayloads[3]['engine_type'], equals('headless'));
+      expect(spawnedPayloads[3]['account_id'], equals('work-agy'));
+
+      // Verify storage key exists in SharedPreferences.
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(SpawnPreferencesNotifier.storageKey),
+        contains('antigravity'),
+      );
     });
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -84,15 +85,46 @@ class MockSSEClient extends SSEClient {
       const Stream.empty();
 }
 
+Future<void> _pumpUntilUploadSettles(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+  }
+}
+
+class _FakeChatAttachmentPicker extends ChatAttachmentPicker {
+  final PickedAttachmentFile? galleryResult;
+  final PickedAttachmentFile? cameraResult;
+  final PickedAttachmentFile? fileResult;
+
+  const _FakeChatAttachmentPicker({
+    this.galleryResult,
+    this.cameraResult,
+    this.fileResult,
+  });
+
+  @override
+  Future<PickedAttachmentFile?> pickFromGallery() async => galleryResult;
+
+  @override
+  Future<PickedAttachmentFile?> pickFromCamera() async => cameraResult;
+
+  @override
+  Future<PickedAttachmentFile?> pickFile() async => fileResult;
+}
+
 Widget _wrapChatScreen(
   Session session, {
   required ApiClient api,
   required SSEClient sse,
+  ChatAttachmentPicker attachmentPicker = const ChatAttachmentPicker(),
 }) {
   return ProviderScope(
     overrides: [
       apiClientProvider.overrideWithValue(api),
       sseClientProvider.overrideWithValue(sse),
+      chatAttachmentPickerProvider.overrideWithValue(attachmentPicker),
       hostsListProvider.overrideWith((_) => FakeHostsNotifier([
             HostRecord(
               name: 'local',
@@ -482,6 +514,272 @@ void main() {
       promptCompleter
           .complete(http.Response(jsonEncode({'status': 'running'}), 200));
       await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets(
+        'hides attach button for non-headless tmux session and shows 3 picker options for headless',
+        (tester) async {
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'claude-code:local:sess-1',
+              'native_id': 'sess-1',
+              'agent': 'claude-code',
+              'title': 'Session',
+              'cwd': '/workspace/ackbar',
+              'messages': [],
+              'markdown': '',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final sse = MockSSEClient();
+
+      final tmuxSession = Session(
+        id: 'claude-code:local:sess-tmux',
+        agent: 'claude-code',
+        host: 'local',
+        nativeId: 'sess-tmux',
+        cwd: '/workspace/ackbar',
+        state: SessionState.idle,
+        startedAt: DateTime.utc(2026, 3, 28),
+        lastEventAt: DateTime.utc(2026, 3, 28),
+        managed: true,
+        engineType: 'tmux',
+      );
+      await tester.pumpWidget(_wrapChatScreen(tmuxSession, api: api, sse: sse));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('chat_attach_button')), findsNothing);
+
+      final headlessSession = _makeHeadlessSession();
+      await tester.pumpWidget(_wrapChatScreen(
+        headlessSession,
+        api: api,
+        sse: sse,
+        attachmentPicker: const _FakeChatAttachmentPicker(),
+      ));
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final attachBtn = find.byKey(const ValueKey('chat_attach_button'));
+      expect(attachBtn, findsOneWidget);
+      await tester.tap(attachBtn);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(find.text('Photo Library'), findsOneWidget);
+      expect(find.text('Take Photo'), findsOneWidget);
+      expect(find.text('Choose File'), findsOneWidget);
+    });
+
+    testWidgets(
+        'uploads attachment, disables send while uploading, formats prompt with text and without text, and clears chips',
+        (tester) async {
+      final tmpDir = Directory.systemTemp.createTempSync('ackbar_chat_att_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final imgFile = File('${tmpDir.path}/IMG_42.heic')
+        ..writeAsBytesSync(const [1, 2, 3]);
+      final docFile = File('${tmpDir.path}/trace.log')
+        ..writeAsStringSync('panic: nil');
+
+      var uploadCompleter = Completer<http.Response>();
+      String nextRemotePath = '/tmp/ackbar-uploads/IMG_42_2026.heic';
+      final sentPrompts = <String>[];
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'claude-code:local:sess-headless-1',
+              'native_id': 'sess-headless-1',
+              'agent': 'claude-code',
+              'title': 'Headless Test Session',
+              'cwd': '/workspace/ackbar',
+              'messages': [],
+              'markdown': '',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (request.url.path == '/v1/uploads') {
+          return uploadCompleter.future;
+        }
+        if (request.url.path == '/v1/sessions/prompt') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          sentPrompts.add(decoded['prompt']?.toString() ?? '');
+          return http.Response(jsonEncode({'status': 'running'}), 200);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final sse = MockSSEClient();
+      final session = _makeHeadlessSession(state: SessionState.idle);
+
+      await tester.pumpWidget(_wrapChatScreen(
+        session,
+        api: api,
+        sse: sse,
+        attachmentPicker: _FakeChatAttachmentPicker(
+          galleryResult: (path: imgFile.path, name: 'IMG_42.heic'),
+          fileResult: (path: docFile.path, name: 'trace.log'),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // 1) Pick photo from library -> chip shows uploading, send button disabled while uploading
+      await tester.tap(find.byKey(const ValueKey('chat_attach_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('attach_option_gallery')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntilUploadSettles(tester);
+
+      expect(find.text('IMG_42.heic'), findsOneWidget);
+      final sendWhileUploading = tester.widget<IconButton>(
+          find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded));
+      expect(sendWhileUploading.onPressed, isNull);
+
+      uploadCompleter.complete(http.Response(
+        jsonEncode({
+          'status': 'ok',
+          'path': nextRemotePath,
+          'filename': 'IMG_42_2026.heic',
+          'size': 3,
+        }),
+        200,
+      ));
+      await _pumpUntilUploadSettles(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+
+      // Send with empty text -> matches Web exact format
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+
+      expect(sentPrompts.length, equals(1));
+      expect(
+        sentPrompts.first,
+        equals(
+          'Please inspect the attached file(s).\n\n[Attached file: "/tmp/ackbar-uploads/IMG_42_2026.heic"]\nPlease inspect the attached file.',
+        ),
+      );
+      expect(find.text('IMG_42.heic'), findsNothing);
+
+      // 2) Now while session is working, pick a file + type text and send
+      uploadCompleter = Completer<http.Response>();
+      nextRemotePath = '/tmp/ackbar-uploads/trace_2026.log';
+      await tester.tap(find.byKey(const ValueKey('chat_attach_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('attach_option_file')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntilUploadSettles(tester);
+
+      uploadCompleter.complete(http.Response(
+        jsonEncode({
+          'status': 'ok',
+          'path': nextRemotePath,
+          'filename': 'trace_2026.log',
+          'size': 10,
+        }),
+        200,
+      ));
+      await _pumpUntilUploadSettles(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+
+      await tester.enterText(find.byType(TextField), 'Check the stack trace');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+
+      expect(sentPrompts.length, equals(2));
+      expect(
+        sentPrompts[1],
+        equals(
+          'Check the stack trace\n\n[Attached file: "/tmp/ackbar-uploads/trace_2026.log"]\nPlease inspect the attached file.',
+        ),
+      );
+      expect(find.text('trace.log'), findsNothing);
+    });
+
+    testWidgets(
+        'shows error chip and SnackBar on upload failure and allows removing attachment chip',
+        (tester) async {
+      final tmpDir = Directory.systemTemp.createTempSync('ackbar_chat_fail_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final camFile = File('${tmpDir.path}/snap.jpg')
+        ..writeAsBytesSync(const [5, 6]);
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/transcript') {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'claude-code:local:sess-headless-1',
+              'native_id': 'sess-headless-1',
+              'agent': 'claude-code',
+              'title': 'Headless Test Session',
+              'cwd': '/workspace/ackbar',
+              'messages': [],
+              'markdown': '',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/v1/sessions/subagents') {
+          return http.Response(jsonEncode({'subagents': []}), 200);
+        }
+        if (request.url.path == '/v1/uploads') {
+          return http.Response('Upload rejected', 400);
+        }
+        return http.Response('[]', 200);
+      });
+
+      final api = ApiClient(client: mockClient);
+      final sse = MockSSEClient();
+      final session = _makeHeadlessSession(state: SessionState.idle);
+
+      await tester.pumpWidget(_wrapChatScreen(
+        session,
+        api: api,
+        sse: sse,
+        attachmentPicker: _FakeChatAttachmentPicker(
+          cameraResult: (path: camFile.path, name: 'snap.jpg'),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await tester.tap(find.byKey(const ValueKey('chat_attach_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('attach_option_camera')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntilUploadSettles(tester);
+      await tester.pump();
+
+      expect(find.text('snap.jpg'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(find.textContaining('Failed to upload snap.jpg'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close_rounded).first);
+      await tester.pump();
+      expect(find.text('snap.jpg'), findsNothing);
     });
   });
 }
