@@ -38,6 +38,7 @@ func TestGetFS(t *testing.T) {
 		"js/modals.js",
 		"js/palette.js",
 		"js/panel-width.js",
+		"js/session-rename.js",
 		"js/sse.js",
 		"js/state.js",
 		"js/statusbar.js",

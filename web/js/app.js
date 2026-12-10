@@ -106,6 +106,7 @@ import {
   saveStoredSidebarWidth,
   restoreSidebarWidth
 } from './panel-width.js';
+import { showRenameSessionModal } from './session-rename.js';
 
 
 const CREATE_WORKSPACE_OPTION = '__create_workspace__';
@@ -436,6 +437,16 @@ function setupEventListeners() {
         } else {
           openSessionInTab(sess, 'terminal');
         }
+      }
+    });
+  }
+
+  if (el.cmItemRename) {
+    el.cmItemRename.addEventListener('click', () => {
+      if (state.contextMenuSession) {
+        const sess = state.contextMenuSession;
+        hideContextMenu();
+        showRenameSessionModal(sess);
       }
     });
   }
