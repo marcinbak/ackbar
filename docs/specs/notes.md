@@ -37,19 +37,19 @@
   - Mobile (`mobile/lib/`): `features/notes/` (screen, card, editor sheet/screen, checklist widget using app theme tokens), `features/main_navigation_shell.dart` (top-level `Notes` destination), `core/providers/notes_provider.dart`, `core/api/` (notes endpoints + SSE listener).
 - **Authorization & trust boundaries:** Inherits `ackbard` `127.0.0.1` binding, bearer-token `authMiddleware`, and `isTrustedLocalOrigin` CSRF check on mutating requests. All note text is plain text only; Web UI must escape via `textContent` (zero raw HTML interpolation).
 - **Data invariants:**
-  - Stored in existing `~/.config/ackbar/ackbard.db` (CGO-free `modernc.org/sqlite`) in table `notes(id TEXT PRIMARY KEY, title TEXT, kind TEXT, body TEXT, items_json TEXT, color TEXT, pinned INTEGER, archived INTEGER, workspace_id TEXT NOT NULL DEFAULT '', created_at TIMESTAMP, updated_at TIMESTAMP, deleted_at TIMESTAMP)`.
+  - Stored in existing `~/.config/ackbar/ackbard.db` (CGO-free `modernc.org/sqlite`) in table `notes(id TEXT PRIMARY KEY, title TEXT, kind TEXT, body TEXT, items_json TEXT, color TEXT, pinned INTEGER, archived INTEGER, workspace_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', created_at TIMESTAMP, updated_at TIMESTAMP, deleted_at TIMESTAMP)`.
   - `id` is RFC 4122 UUIDv4; `kind` is `'text'` or `'checklist'`; `items_json` is a JSON array of `{id, text, checked, order}`.
   - Deletes set `deleted_at` (soft-delete tombstone) so LWW peer sync propagates deletions across hosts.
-  - Peer merge rule: incoming note overwrites local row strictly when `incoming.updated_at > local.updated_at` (preserving non-deleted local `workspace_id` on legacy peer edits and backfilling unscoped notes to `Personal`).
+  - Peer merge rule: incoming note overwrites local row when `incoming.updated_at > local.updated_at` (clearing deleted/mismatched `project_id`, preserving non-deleted local `workspace_id`, and adopting equal-timestamp `workspace_id`/`project_id` when local is empty).
 
 ## Explicit Feature Cuts (Out of Scope)
 
 1. **Labels / Tags** — omitted in v1 to keep capture and navigation minimal.
-2. **Project, Task, or Session Scoping** — notes are workspace-scoped (`workspace_id`, following the global active workspace selector with editor reassignment); `project_node_path` and `task_id` links remain deferred.
+2. **Subproject, Task, or Session Scoping** — notes support `workspace_id` and optional `project_id` scoping; `subproject_id`, `task_id`, and session links remain deferred.
 3. **Promote to Task & Send to Session** — Work Board and terminal injection workflows are deferred to v1.5.
 4. **Markdown Formatting & Media Attachments** — plain text and structured checklists only; no Markdown renderer or image uploads.
 5. **Workspace Slide-Over Drawer** — v1 provides the top-level `[📝 Notes]` tab only.
-6. **MCP Agent Tools (`ackbar mcp`)** — exposing `list_notes` / `create_note` / `update_note` to Claude/Antigravity is deferred to v2.
+6. **Read/Update MCP Agent Tools (`ackbar mcp`)** — `create_note` is exposed for explicit user requests; `list_notes` and `update_note` remain deferred to prevent agent note churn.
 
 ## Acceptance Criteria
 

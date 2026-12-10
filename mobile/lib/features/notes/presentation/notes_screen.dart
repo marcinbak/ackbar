@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/note.dart';
+import '../../../core/models/workspace.dart';
 import '../../../core/providers/notes_provider.dart';
 import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
@@ -26,15 +27,25 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     super.dispose();
   }
 
-  Future<void> _openEditor(
-      {Note? existing, String defaultKind = 'text'}) async {
+  Future<void> _openEditor({
+    Note? existing,
+    String defaultKind = 'text',
+  }) async {
     final now = DateTime.now().toUtc();
-    final activeWorkspaceId = ref.read(activeWorkspaceProvider)?.id ?? '';
+    final activeWorkspace = ref.read(activeWorkspaceProvider);
+    final activeWorkspaceId = activeWorkspace?.id ?? '';
+    final activeProjectId = ref.read(notesProvider).projectId;
+    final seededProjectId = activeProjectId.isNotEmpty &&
+            (activeWorkspace?.projects.any((p) => p.id == activeProjectId) ??
+                false)
+        ? activeProjectId
+        : '';
     final initial = existing ??
         Note(
           id: generateNoteUuid(),
           kind: defaultKind,
           workspaceId: activeWorkspaceId,
+          projectId: seededProjectId,
           items: defaultKind == 'checklist'
               ? [NoteChecklistItem(id: generateNoteUuid(), text: '', order: 0)]
               : const [],
@@ -61,11 +72,24 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     }
   }
 
+  String? _resolveProjectName(List<Workspace> workspaces, String projectId) {
+    if (projectId.isEmpty) return null;
+    for (final ws in workspaces) {
+      for (final p in ws.projects) {
+        if (p.id == projectId) return p.name;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
     final notesState = ref.watch(notesProvider);
     final notifier = ref.read(notesProvider.notifier);
+    final workspaces = ref.watch(workspacesProvider);
+    final activeWorkspace = ref.watch(activeWorkspaceProvider);
+    final projects = activeWorkspace?.projects ?? const <WorkspaceProject>[];
     final visible = notesState.visibleNotes;
     final pinned = visible.where((n) => n.pinned).toList();
     final others = visible.where((n) => !n.pinned).toList();
@@ -77,8 +101,11 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
         titleTrailing: const WorkspaceDropdown(),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh_rounded,
-                size: 18, color: AppColors.infoCyan),
+            icon: const Icon(
+              Icons.refresh_rounded,
+              size: 18,
+              color: AppColors.infoCyan,
+            ),
             tooltip: 'Refresh notes',
             onPressed: () => notifier.refreshNotes(federated: true),
           ),
@@ -143,6 +170,37 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                 ),
               ],
             ),
+            if (projects.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        key: const Key('notes_project_filter_all'),
+                        label: const Text('All projects'),
+                        selected: notesState.projectId.isEmpty,
+                        onSelected: (_) => notifier.setProjectFilter(''),
+                      ),
+                    ),
+                    for (final proj in projects)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          key: Key('notes_project_filter_${proj.id}'),
+                          label: Text(proj.name),
+                          selected: notesState.projectId == proj.id,
+                          onSelected: (_) => notifier.setProjectFilter(
+                            notesState.projectId == proj.id ? '' : proj.id,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             if (notesState.errorMessage != null)
               _Banner(
@@ -183,8 +241,10 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                           : () => _openEditor(defaultKind: 'text'),
                       borderRadius: BorderRadius.circular(12),
                       child: const Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
                         child: Text(
                           'Take a note...',
                           style: TextStyle(
@@ -228,7 +288,12 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                     ),
                   ),
                 ),
-                _buildTwoColumnGrid(pinned, notesState.isOffline, notifier),
+                _buildTwoColumnGrid(
+                  pinned,
+                  notesState.isOffline,
+                  notifier,
+                  workspaces,
+                ),
                 if (others.isNotEmpty) const SizedBox(height: 16),
               ],
               if (others.isNotEmpty) ...[
@@ -245,7 +310,12 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                       ),
                     ),
                   ),
-                _buildTwoColumnGrid(others, notesState.isOffline, notifier),
+                _buildTwoColumnGrid(
+                  others,
+                  notesState.isOffline,
+                  notifier,
+                  workspaces,
+                ),
               ],
             ],
           ],
@@ -258,6 +328,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     List<Note> list,
     bool disabled,
     NotesNotifier notifier,
+    List<Workspace> workspaces,
   ) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -270,6 +341,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
               padding: const EdgeInsets.only(bottom: 10),
               child: NoteCard(
                 note: note,
+                projectName: _resolveProjectName(workspaces, note.projectId),
                 disabled: disabled,
                 onTap: () => _openEditor(existing: note),
                 onTogglePin: () =>
@@ -388,10 +460,7 @@ class _Banner extends StatelessWidget {
           Expanded(
             child: Text(
               message,
-              style: TextStyle(
-                color: textColor,
-                fontSize: 13,
-              ),
+              style: TextStyle(color: textColor, fontSize: 13),
             ),
           ),
           TextButton(onPressed: onAction, child: Text(actionLabel)),

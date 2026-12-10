@@ -233,6 +233,7 @@ CREATE TABLE IF NOT EXISTS notes (
 	pinned INTEGER DEFAULT 0,
 	archived INTEGER DEFAULT 0,
 	workspace_id TEXT NOT NULL DEFAULT '',
+	project_id TEXT NOT NULL DEFAULT '',
 	created_at TIMESTAMP,
 	updated_at TIMESTAMP,
 	deleted_at TIMESTAMP

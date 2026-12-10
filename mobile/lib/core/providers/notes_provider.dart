@@ -17,6 +17,7 @@ class NotesState {
   final bool showArchived;
   final String searchQuery;
   final String? activeWorkspaceId;
+  final String projectId;
 
   const NotesState({
     this.notes = const [],
@@ -26,6 +27,7 @@ class NotesState {
     this.showArchived = false,
     this.searchQuery = '',
     this.activeWorkspaceId,
+    this.projectId = '',
   });
 
   bool _matchesWorkspace(Note n) {
@@ -34,11 +36,17 @@ class NotesState {
     return n.workspaceId == wsId;
   }
 
+  bool _matchesProject(Note n) {
+    if (projectId.isEmpty) return true;
+    return n.projectId == projectId;
+  }
+
   List<Note> get visibleNotes {
     final q = searchQuery.trim().toLowerCase();
     final filtered = notes.where((n) {
       if (n.deletedAt != null) return false;
       if (!_matchesWorkspace(n)) return false;
+      if (!_matchesProject(n)) return false;
       if (n.archived != showArchived) return false;
       if (q.isEmpty) return true;
       if (n.title.toLowerCase().contains(q)) return true;
@@ -54,11 +62,23 @@ class NotesState {
   }
 
   int get activeCount => notes
-      .where((n) => n.deletedAt == null && _matchesWorkspace(n) && !n.archived)
+      .where(
+        (n) =>
+            n.deletedAt == null &&
+            _matchesWorkspace(n) &&
+            _matchesProject(n) &&
+            !n.archived,
+      )
       .length;
 
   int get archivedCount => notes
-      .where((n) => n.deletedAt == null && _matchesWorkspace(n) && n.archived)
+      .where(
+        (n) =>
+            n.deletedAt == null &&
+            _matchesWorkspace(n) &&
+            _matchesProject(n) &&
+            n.archived,
+      )
       .length;
 
   NotesState copyWith({
@@ -71,6 +91,7 @@ class NotesState {
     String? searchQuery,
     String? activeWorkspaceId,
     bool clearWorkspaceId = false,
+    String? projectId,
   }) {
     return NotesState(
       notes: notes ?? this.notes,
@@ -82,6 +103,7 @@ class NotesState {
       activeWorkspaceId: clearWorkspaceId
           ? null
           : (activeWorkspaceId ?? this.activeWorkspaceId),
+      projectId: projectId ?? this.projectId,
     );
   }
 }
@@ -95,26 +117,33 @@ class NotesNotifier extends StateNotifier<NotesState> {
   Timer? _sseDebounce;
 
   NotesNotifier(this._apiClient, this._ref)
-      : super(NotesState(
-          activeWorkspaceId: _ref.read(activeWorkspaceProvider)?.id,
-        )) {
+      : super(
+          NotesState(activeWorkspaceId: _ref.read(activeWorkspaceProvider)?.id),
+        ) {
     refreshNotes();
     _hostsSub = _ref.listen<List<HostRecord>>(hostsListProvider, (prev, next) {
       if (didHostsConnectionChange(prev, next)) {
         refreshNotes();
       }
     });
-    _workspaceSub = _ref.listen<Workspace?>(
-      activeWorkspaceProvider,
-      (_, next) {
-        final nextId = next?.id;
-        if (nextId == null || nextId.isEmpty) {
-          state = state.copyWith(clearWorkspaceId: true);
-        } else {
-          state = state.copyWith(activeWorkspaceId: nextId);
-        }
-      },
-    );
+    _workspaceSub = _ref.listen<Workspace?>(activeWorkspaceProvider, (
+      prev,
+      next,
+    ) {
+      final nextId = next?.id;
+      if (nextId == null || nextId.isEmpty) {
+        state = state.copyWith(clearWorkspaceId: true, projectId: '');
+      } else {
+        final wsChanged =
+            prev?.id != nextId || state.activeWorkspaceId != nextId;
+        final projectMissing = state.projectId.isNotEmpty &&
+            !next!.projects.any((p) => p.id == state.projectId);
+        state = state.copyWith(
+          activeWorkspaceId: nextId,
+          projectId: (wsChanged || projectMissing) ? '' : state.projectId,
+        );
+      }
+    });
     _sseNotesSub = _ref.read(sseClientProvider).onNotesChanged.listen((_) {
       _sseDebounce?.cancel();
       _sseDebounce = Timer(const Duration(milliseconds: 200), () {
@@ -160,10 +189,7 @@ class NotesNotifier extends StateNotifier<NotesState> {
     );
     if (!mounted) return;
     if (result == null) {
-      state = state.copyWith(
-        isLoading: false,
-        isOffline: true,
-      );
+      state = state.copyWith(isLoading: false, isOffline: true);
       return;
     }
     state = state.copyWith(
@@ -246,6 +272,10 @@ class NotesNotifier extends StateNotifier<NotesState> {
 
   void setSearchQuery(String query) {
     state = state.copyWith(searchQuery: query);
+  }
+
+  void setProjectFilter(String projectId) {
+    state = state.copyWith(projectId: projectId.trim());
   }
 
   void clearError() {

@@ -277,6 +277,7 @@
               <input id="notesSearchInput" class="notes-search-input" type="search" placeholder="Search notes and checklists..." aria-label="Search notes" />
               <button id="notesSearchClear" class="notes-search-clear" type="button" aria-label="Clear search" style="display: none;">✕</button>
             </div>
+            <select id="notesProjectFilter" class="notes-project-filter" aria-label="Filter notes by project" style="display: none;"></select>
             <div class="notes-view-toggle" role="group" aria-label="Filter active or archived notes">
               <button id="notesFilterActive" class="notes-view-pill" type="button" aria-pressed="true">Active (<span id="notesActiveCount">0</span>)</button>
               <button id="notesFilterArchived" class="notes-view-pill" type="button" aria-pressed="false">Archived (<span id="notesArchivedCount">0</span>)</button>
@@ -307,6 +308,7 @@
                   <div class="note-swatch-row" id="notesCaptureSwatches" role="group" aria-label="Note color"></div>
                 </div>
                 <div class="notes-icon-row">
+                  <select id="noteCaptureProject" class="note-modal-workspace-select" aria-label="Assign note to project" style="display: none;"></select>
                   <button id="notesCaptureCancelBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
                   <button id="notesCaptureSaveBtn" class="btn btn-primary btn-sm" type="button">Save</button>
                 </div>
@@ -356,6 +358,7 @@
           </div>
           <div class="notes-icon-row">
             <select id="noteModalWorkspace" class="note-modal-workspace-select" aria-label="Move note to workspace" style="display: none;"></select>
+            <select id="noteModalProject" class="note-modal-workspace-select" aria-label="Assign note to project" style="display: none;"></select>
             <button id="noteModalDoneBtn" class="btn btn-primary btn-sm" type="button">Done</button>
           </div>
         </div>

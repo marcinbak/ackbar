@@ -29,14 +29,16 @@ export function generateClientNoteId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function filterAndSortNotes(notes, { archived = false, query = '', workspaceId = '' } = {}) {
+export function filterAndSortNotes(notes, { archived = false, query = '', workspaceId = '', projectId = '' } = {}) {
   const list = Array.isArray(notes) ? notes : [];
   const q = String(query || '').trim().toLowerCase();
   const wsId = String(workspaceId || '').trim();
+  const projId = String(projectId || '').trim();
 
   return list
     .filter(n => n && !n.deleted_at && Boolean(n.archived) === Boolean(archived))
     .filter(n => !wsId || (n.workspace_id || '') === wsId)
+    .filter(n => !projId || (n.project_id || '') === projId)
     .filter(n => {
       if (!q) return true;
       if ((n.title || '').toLowerCase().includes(q)) return true;
