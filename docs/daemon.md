@@ -110,8 +110,8 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/tasks` | Returns tasks across all projects with associated workers, external refs, and deliverable headers (`has_content_md: true`, omitting inline `content_md`). Supports `?federated=true` and `?reconcile_prs=true` (on-demand GitHub PR state check via `gh pr view`). |
 | `POST` | `/v1/tasks` | Creates or updates a task; resolves canonical tree scope, clears subprojects on move, and auto-marks bound worker sessions `Done` on `DONE`. |
 | `DELETE` | `/v1/tasks` | Soft-deletes a task (`deleted_at = now`) and cascades cleanup across workers, workstreams, external refs, and deliverables for LWW peer sync. |
-| `GET` | `/v1/notes` | Returns non-deleted workspace-scoped notes ordered by `pinned DESC, updated_at DESC` (`?include_archived=true`, `?federated=true`, `?workspace_id=<id>`). |
-| `POST` | `/v1/notes` | Idempotently creates or updates a text or checklist note (UUIDv4 `id`, validated/defaulted `workspace_id`), broadcasts `notes_changed` SSE, and pushes LWW sync delta. |
+| `GET` | `/v1/notes` | Returns non-deleted workspace-scoped notes ordered by `pinned DESC, updated_at DESC` (`?include_archived=true`, `?federated=true`, `?workspace_id=<id>`, `?project_id=<id>`). |
+| `POST` | `/v1/notes` | Idempotently creates or updates a note (UUIDv4 `id`, `workspace_id` / optional `project_id` validation and auto-derivation), broadcasts `notes_changed`, and syncs LWW delta. |
 | `DELETE` | `/v1/notes` | Soft-deletes a note (`?id=<id>`, `deleted_at = now`), broadcasts `notes_changed` SSE, and replicates tombstone to peers. |
 | `POST` | `/v1/tasks/event` | Ingests structured lifecycle events (`agent_blocked`, `agent_unblocked`, etc.) for explicitly bound tasks. |
 | `POST` | `/v1/tasks/propose` | Records explicit agent-discovered work proposals (`propose_task`) into the `NEW` inbox column with duplicate detection and canonical `tree_nodes` scoping. |
@@ -295,6 +295,7 @@ The SQLite database (`~/.config/ackbar/ackbard.db`) uses CGO-free pure Go SQLite
 * `effort`: Stores explicit effort override. Empty string tracks agent default; `resolved_effort` dynamically exposes active effort without migration.
 * `task_deliverables` LWW columns: Adds `updated_at`, `provider`, `content_md`, `deleted_at` (tombstone for LWW sync), `metadata_json` (structured `RetroMetrics`), and `dedup_key` with indexes for peer replication.
 * `subprojects.subpath`: Relative monorepo directory synced via LWW; [`BackfillHierarchyGitURLs`](../internal/daemon/db_workspaces.go) populates missing `git_url` values from local remotes at startup.
+* `notes.project_id` & `idx_notes_project_id`: Optional project association on `notes`, cleared automatically when the parent project or workspace is deleted.
 
 ---
 
