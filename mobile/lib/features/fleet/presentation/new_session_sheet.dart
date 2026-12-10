@@ -313,7 +313,7 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
             workspaceId: sel.ws?.id,
             host: _selectedHost,
             agent: _selectedAgent,
-            engineType: _engineType,
+            engineType: _supportsHeadless ? _engineType : '',
           );
 
       Session? spawnedSession;

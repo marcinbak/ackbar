@@ -919,5 +919,111 @@ void main() {
         contains('antigravity'),
       );
     });
+
+    testWidgets(
+        'spawning tmux-only agent records agent and host without recording tmux into engine history',
+        (tester) async {
+      final spawnedPayloads = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/v1/sessions/spawn') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          spawnedPayloads.add(decoded);
+          return http.Response(
+            jsonEncode({
+              'status': 'spawned',
+              'session_id': 'sess-codex-${spawnedPayloads.length}',
+              'id':
+                  '${decoded['agent']}:local:sess-codex-${spawnedPayloads.length}',
+            }),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      });
+
+      const sampleWorkspaces = [
+        Workspace(id: 'ws_work', name: 'Work'),
+      ];
+
+      final testApi = ApiClient(client: mockClient);
+      final testSse = SSEClient(client: mockClient);
+
+      Future<void> openSheet(WidgetTester tester) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              apiClientProvider.overrideWithValue(testApi),
+              sseClientProvider.overrideWithValue(testSse),
+              workspacesProvider.overrideWith((ref) {
+                final notifier = WorkspacesNotifier(testApi, ref);
+                // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+                notifier.state = sampleWorkspaces;
+                return notifier;
+              }),
+              activeWorkspaceProvider.overrideWithValue(sampleWorkspaces.first),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) => ElevatedButton(
+                    onPressed: () => NewSessionSheet.show(
+                      ctx,
+                      prefillCwd: '/work/proj',
+                      initialWorkspaceId: 'ws_work',
+                    ),
+                    child: const Text('OPEN CODEX SHEET'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OPEN CODEX SHEET'));
+        await tester.pumpAndSettle();
+      }
+
+      // 1) Spawn tmux-only Codex.
+      await openSheet(tester);
+      await tester.tap(find.text('Codex'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(spawnedPayloads.length, equals(1));
+      expect(spawnedPayloads.first['agent'], equals('codex'));
+      expect(spawnedPayloads.first['engine_type'], equals('tmux'));
+
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          jsonDecode(prefs.getString(SpawnPreferencesNotifier.storageKey)!)
+              as Map<String, dynamic>;
+      final wsBucket = saved['ws_work'] as Map<String, dynamic>;
+      final globalBucket =
+          saved[SpawnPreferencesState.globalBucketKey] as Map<String, dynamic>;
+      expect(wsBucket['agents'], equals(['codex']));
+      expect(wsBucket['hosts'], equals(['local']));
+      expect(wsBucket.containsKey('engines'), isFalse);
+      expect(globalBucket.containsKey('engines'), isFalse);
+
+      // 2) Switching back to Claude Code on next open still defaults to headless.
+      await openSheet(tester);
+      await tester.tap(find.text('Claude Code'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('LAUNCH SESSION'));
+      await tester.tap(find.text('LAUNCH SESSION'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(spawnedPayloads.length, equals(2));
+      expect(spawnedPayloads[1]['agent'], equals('claude-code'));
+      expect(spawnedPayloads[1]['engine_type'], equals('headless'));
+    });
   });
 }

@@ -393,6 +393,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _sendPrompt() async {
     if (_pendingAttachments.any((a) => a.isUploading)) return;
+    if (_pendingAttachments.any((a) => a.error != null)) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(
+          content: Text('Remove failed attachment(s) before sending'),
+          backgroundColor: AppColors.statusCoral,
+        ));
+      return;
+    }
     final text = _promptController.text.trim();
     final readyAttachments =
         _pendingAttachments.where((a) => a.isReady).toList();

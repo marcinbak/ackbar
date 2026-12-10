@@ -298,6 +298,50 @@ void main() {
     });
 
     testWidgets(
+        'SessionDetailSheet.show scrolls without overflow on compact landscape phone viewport',
+        (tester) async {
+      tester.view.physicalSize = const Size(667, 375);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final sess = _makeSession(
+        id: 'sess-sheet-landscape',
+        engineType: 'tmux',
+        state: SessionState.ended,
+      ).copyWith(contextPct: 80, managed: true, activity: 'Long activity');
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: _testOverrides,
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () => SessionDetailSheet.show(ctx, sess),
+                  child: const Text('OPEN DETAIL'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN DETAIL'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SessionDetailSheet), findsOneWidget);
+      expect(
+        find.ancestor(
+          of: find.byType(SessionDetailSheet),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
         'AttentionScreen secondary tool buttons route to session and transcript',
         (tester) async {
       final blockedSession = _makeSession(

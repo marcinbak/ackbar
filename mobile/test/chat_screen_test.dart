@@ -726,6 +726,8 @@ void main() {
       final camFile = File('${tmpDir.path}/snap.jpg')
         ..writeAsBytesSync(const [5, 6]);
 
+      var promptSendCount = 0;
+      final sentPrompts = <String>[];
       final mockClient = MockClient((request) async {
         if (request.url.path == '/v1/sessions/transcript') {
           return http.Response(
@@ -746,6 +748,12 @@ void main() {
         }
         if (request.url.path == '/v1/uploads') {
           return http.Response('Upload rejected', 400);
+        }
+        if (request.url.path == '/v1/sessions/prompt') {
+          promptSendCount++;
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          sentPrompts.add(decoded['prompt']?.toString() ?? '');
+          return http.Response(jsonEncode({'status': 'running'}), 200);
         }
         return http.Response('[]', 200);
       });
@@ -777,9 +785,31 @@ void main() {
       expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
       expect(find.textContaining('Failed to upload snap.jpg'), findsOneWidget);
 
+      // Sending while a failed attachment is present must block, keep chip/text, and warn.
+      await tester.enterText(find.byType(TextField), 'Retry message');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(promptSendCount, equals(0));
+      expect(find.text('snap.jpg'), findsOneWidget);
+      expect(
+        find.text('Remove failed attachment(s) before sending'),
+        findsOneWidget,
+      );
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller?.text, equals('Retry message'));
+
       await tester.tap(find.byIcon(Icons.close_rounded).first);
       await tester.pump();
       expect(find.text('snap.jpg'), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(promptSendCount, equals(1));
+      expect(sentPrompts.single, equals('Retry message'));
     });
   });
 }
