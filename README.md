@@ -190,7 +190,7 @@ Ackbar aggregates multiple compute nodes over **SSH tunnels**, **Tailscale**, **
    ```
 2. Connect using one of:
    * **SSH Tunnel:** `ssh -N -L 7778:127.0.0.1:7777 user@gpu-box`
-   * **Tailscale / Cloudflare Tunnel / `ackbar-relay`:** Route via private mesh, Cloudflare Access, or outbound reverse relay (`ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -relay wss://...`).
+   * **Tailscale / Cloudflare Tunnel / `ackbar-relay`:** Proxy via `tailscale serve` (or bind `-host <tailscale-ip>`), Cloudflare Tunnel, or outbound reverse relay (`ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -relay wss://...`).
 3. Register the host in Ackbar:
    * **Web:** Click **`+ Host`** in the navbar and enter the endpoint (e.g. `http://127.0.0.1:7778`).
    * **Mobile:** Add host endpoint and token in the **Hosts** tab.
