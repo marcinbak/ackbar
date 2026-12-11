@@ -65,10 +65,13 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
+| `GET` | `/healthz` | Unauthenticated health check returning `{"status":"ok","service":"ackbard"}`. |
 | `GET` | `/v1/version` | Returns current daemon version, canonical host name, and display name. |
 | `GET` | `/v1/sessions` | Returns sessions with unread state, `resolved_model`, and `resolved_effort` (`?federated=true`, `?include_archived=false`, `?include_done=false`; filters default `true` and forward to peers). |
 | `GET` | `/v1/events` | SSE stream sending initial snapshot (`?include_archived`, `?include_done`, default `true`) and live mutations with `: keepalive\n\n` heartbeats (20s default). |
 | `POST` | `/v1/sessions/prompt` | Submits prompt to headless or tmux session (supports `delay_seconds`, `deliver_at`, and idempotent `client_turn_id` deduplication). |
+| `POST` | `/v1/sessions/prompt/queue/resume` | Unpauses a session's headless prompt queue and dispatches the next queued prompt if idle. |
+| `POST` | `/v1/sessions/cancel` | Cancels an active headless turn (or proxies to remote host) and transitions the session to `StateIdle`. |
 | `GET` | `/v1/sessions/chat/stream` | SSE stream for real-time turn text, thoughts, subagents, and keepalive heartbeats (supports `?after_seq=<n>`, `?turn_id=<id>`, and `Last-Event-ID`). |
 | `GET` | `/v1/sessions/pty` | WebSocket endpoint streaming interactive PTY data to `xterm.js`. |
 | `POST` | `/v1/sessions/spawn` | Spawns a new agent process (`tmux` or `headless`; coerces non-headless agents to `tmux`) using RFC 4122 UUIDv4; resolves managed checkouts when `cwd` is omitted, and hierarchy IDs, `node_path`, and workspace account defaults from explicit `cwd`. |
@@ -106,7 +109,10 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET/POST` | `/v1/projects/{id}/subprojects` | Lists or creates optional subprojects (supporting `git_url` and monorepo `subpath`) under a project. |
 | `GET/PUT/DELETE` | `/v1/subprojects/{id}` | Reads, updates/renames, or soft-deletes a subproject. |
 | `GET` | `/v1/hosts` | Returns registered local and remote compute hosts. |
+| `GET` | `/v1/hosts/utilization` | Returns multi-day fleet host load summaries and 24h hourly utilization metrics (`?days=`, `?host=`). |
 | `POST` | `/v1/hosts/update` | Upgrades and restarts `ackbard` on a target remote host; streams `UpdateProgressEvent` SSE when `?stream=true` or `Accept: text/event-stream` is set. |
+| `GET` | `/v1/documents/content` | Streams workspace or session document content (`path`, `session_id`, `cwd`, `host`; proxies remote hosts; 10MB cap). |
+| `POST` | `/v1/maintenance/purge` | Purges cached sessions from SQLite and title cache, re-scans live sessions, and preserves `node_path` mappings. |
 | `GET` | `/v1/tasks` | Returns tasks across all projects with associated workers, external refs, and deliverable headers (`has_content_md: true`, omitting inline `content_md`). Supports `?federated=true` and `?reconcile_prs=true` (on-demand GitHub PR state check via `gh pr view`). |
 | `POST` | `/v1/tasks` | Creates or updates a task; resolves canonical tree scope, clears subprojects on move, and auto-marks bound worker sessions `Done` on `DONE`. |
 | `DELETE` | `/v1/tasks` | Soft-deletes a task (`deleted_at = now`) and cascades cleanup across workers, workstreams, external refs, and deliverables for LWW peer sync. |
@@ -121,6 +127,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/retros` | Returns compact retrospective summaries and structured `RetroMetrics` without raw `content_md` (`since`, `until`, `node_path`, `repo`, `host`, `agent`, `task_id`, `limit`). |
 | `POST` | `/v1/tasks/sync-workflow` | Triggers immediate reconciliation of active worker liveness (`SyncSessionTaskWorker`) for explicitly bound tasks. |
 | `POST` | `/v1/tasks/merge-pr` | Executes 1-click `gh pr merge --squash` for a task with an open PR and transitions state to `DONE`. |
+| `POST` | `/v1/tasks/deduplicate` | Deduplicates duplicate task records in SQLite and returns the deleted count. |
 | `GET` | `/v1/sync/state` | Returns delta sync state payload (nodes, host paths, tasks, workstreams, deliverables) since `?since=<timestamp>`. |
 | `POST` | `/v1/sync/push` | Ingests and reconciles peer sync payload via 3-way Last-Write-Wins (LWW). |
 | `GET` | `/v1/standup` | Deterministic daily standup and weekly retro report generation (grouped by project in Markdown or JSON). |
@@ -135,6 +142,8 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/auth-callback` | Completes active OAuth flow by relaying callback URL/code to loopback listener (`127.0.0.1:<port>`) or subprocess stdin. |
 | `GET` | `/v1/sessions/{id}/mcp-status` | Returns sanitized configured MCP servers and Google Workspace plugin authentication statuses (`10s` TTL cache, `?refresh=1` bypass). |
 | `POST` | `/v1/sessions/summarize-speech` | On-demand speech summarizer with 2-level caching (in-memory + SQLite `speech_summaries`), headless Haiku synthesis ($0 flat OAuth), optional cloud API, and pure-Go structural AST fallback. |
+| `GET` | `/v1/sessions/voice-bridge` | WebSocket endpoint streaming bidirectional 16kHz PCM audio and JSON control frames for live voice bridge. |
+| `GET` | `/v1/sessions/voice-bridge/status` | Returns current voice bridge connection status and active state. |
 | `POST` | `/v1/update` | Upgrades local and remote hosts (deduplicated per `(goos, goarch)`), defers local restart during active turns, and streams SSE (`?stream=true` / `Accept: text/event-stream`). |
 | `POST` | `/v1/shutdown` | Gracefully shuts down daemon (supports `?drain=true` to defer restart until active headless turns complete). |
 | `GET` | `/v1/files/content` | Streams file content (`path`, `session_id`, `cwd`, `download`); applies sandbox CSP to `SVG`/`HTML`/`HTM`/`XML` and attachment disposition to uploaded `HTML`/`HTM`/`XML` ([`files.go`](../internal/daemon/files.go)). |
@@ -208,19 +217,19 @@ Headless sessions (`engine_type = "headless"`, `tmux_name = ""`) execute turns t
 * **Early Flush Intervals:** HTTP flusher flushes chunk immediately after `meta` and message indices 0, 5, 24, and total-1.
 * **Payload Trimming (`include_formats=false`):** Skips generating heavy ANSI and Markdown strings during JSON serialization to reduce payload size and CPU usage.
 * **Response Compression:** Automatically compresses JSON responses larger than 2KB with `gzip` when requested via `Accept-Encoding: gzip`.
-* **Bounded In-Memory Cache ([`transcript_cache.go`](file:///Users/dev4u/Work/Ackbar/internal/daemon/transcript_cache.go)):** Caches up to 128 parsed transcripts and precomputed checklist seeds (`getCachedTranscriptChecklist`) by `(agent, nativeID, cwd)` with size, mtime, and 128-byte header validation.
+* **Bounded In-Memory Cache ([`transcript_cache.go`](../internal/daemon/transcript_cache.go)):** Caches up to 128 parsed transcripts and precomputed checklist seeds (`getCachedTranscriptChecklist`) by `(agent, nativeID, cwd)` with size, mtime, and 128-byte header validation.
 * **Incremental Seek-Append (`getCachedTranscript`):** Routes Claude to `claude.ParseJSONLWithToolNames` (seeded `toolNames`) and others to `AsIncrementalTranscript` using [`openRegularFile`](../internal/daemon/headless_model.go), header, and `\n` checks.
 * **Pre-Filtered JSONL Parsing:** Skips non-message lines (tool progress, file snapshots) before JSON unmarshaling to prevent memory thrash.
 * **Subagent Discovery Cache:** Caches disk-discovered subagents for 3 seconds to avoid repetitive directory scans during active polling.
 * **Streaming Proxy Timeout Safety:** Proxied remote transcripts use `ResponseHeaderTimeout: 10s` so streaming NDJSON responses do not terminate prematurely.
-* **Pagination & Output Controls ([`transcript_pagination.go`](file:///Users/dev4u/Work/Ackbar/internal/daemon/transcript_pagination.go)):** Supports `max_chars` (500–50000, default 10000), `offset`, `char_offset`, and `role=assistant|all`; returns `truncated` and `pagination` metadata.
+* **Pagination & Output Controls ([`transcript_pagination.go`](../internal/daemon/transcript_pagination.go)):** Supports `max_chars` (500–50000, default 10000), `offset`, `char_offset`, and `role=assistant|all`; returns `truncated` and `pagination` metadata.
 * **Tmux Capture Pane Fallback:** Captures active pane buffer (up to 500 lines) via `tmux.CapturePane` when transcripts are empty or unwritten.
 
 ### Pure-Go Git Branch Resolution & Fast Session Queries
 
-* **Zero-Subprocess Branch Resolution ([`git.go`](file:///Users/dev4u/Work/Ackbar/internal/daemon/git.go)):** Resolves `.git/HEAD` and `.git` worktree pointer files in pure Go with a 60-second positive and negative cache.
+* **Zero-Subprocess Branch Resolution ([`git.go`](../internal/daemon/git.go)):** Resolves `.git/HEAD` and `.git` worktree pointer files in pure Go with a 60-second positive and negative cache.
 * **Scan Loop Subprocess Elimination:** Database session scan loops (`GetSession`, `ListSessions`) read pre-persisted `git_branch` columns without invoking subprocesses.
-* **Fast Alias Lookup:** SQLite indexes on `native_id` and `old_id` resolve headless Antigravity IDs via [`GetSessionByOldID`](file:///Users/dev4u/Work/Ackbar/internal/daemon/db.go) and [`GetSessionByAlias`](file:///Users/dev4u/Work/Ackbar/internal/daemon/db.go).
+* **Fast Alias Lookup:** SQLite indexes on `native_id` and `old_id` resolve headless Antigravity IDs via [`GetSessionByOldID`](../internal/daemon/db.go) and [`GetSessionByAlias`](../internal/daemon/db.go).
 * **Title Lock & Sanitization:** Explicit `CustomTitle` values persist across scans; background loops reject raw `<uuid>(` OSC window titles.
 
 ---

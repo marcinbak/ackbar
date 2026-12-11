@@ -65,7 +65,7 @@ go test ./...
     ```bash
     go run ./cmd/ackbard
     ```
-    *Listens on `127.0.0.1:7777` by default and initializes SQLite database at `~/.config/ackbar/ackbard.db`.*
+    *Listens on `0.0.0.0:7777` by default (pass `-host 127.0.0.1` for localhost-only) and initializes SQLite database at `~/.config/ackbar/ackbard.db`.*
     *   Never run `ackbard &` or `go run ./cmd/ackbard` when `launchd`/`systemd` supervises `:7777`; see [docs/daemon.md](daemon.md#6-service-management-launchd--systemd).
 
 2.  **Launch Web GUI (`ackbar` or `http://127.0.0.1:7777`):**
@@ -73,9 +73,3 @@ go test ./...
     go run ./cmd/ackbar
     ```
     *Ensures `ackbard` is running and automatically opens `http://127.0.0.1:7777` in your default browser.*
-
-3.  **Simulate Events:**
-    Run the simulation script to test real-time SSE updates and blocked state alerts:
-    ```bash
-    python3 scratch/simulate.py
-    ```

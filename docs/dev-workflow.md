@@ -2,7 +2,7 @@
 
 Project facts for the `dev-workflow` skill. The skill owns the process; this
 file owns the facts. Architectural conventions and core system constraints live in
-[AGENTS.md](../AGENTS.md) and the subsystem guides in [docs/](file:///Users/dev4u/Work/Ackbar/docs/) — this file points to them, never copies them.
+[AGENTS.md](../AGENTS.md) and the subsystem guides in [docs/](./) — this file points to them, never copies them.
 
 ---
 
@@ -101,7 +101,7 @@ N9 (on-device companion verification) is skipped when the change matches:
 ## Security Addendum
 
 Project-specific risks for the N6 security reviewer, beyond generic review:
-- **Security Constraint (§9):** The `ackbard` HTTP server must bind strictly to `127.0.0.1` by default or require token authentication (`ACKBAR_TOKEN`) / outbound reverse WebSocket tunnel relay.
+- **Security Constraint (§9):** `ackbard` binds to `0.0.0.0:7777` by default; require `-host 127.0.0.1` for loopback-only exposure, or enforce `ACKBAR_TOKEN` / outbound reverse WebSocket tunnel relay for remote access.
 - **CGO-Free SQLite:** Always maintain pure Go database drivers (`modernc.org/sqlite`). Never introduce CGO.
 - **PTY & Command Injection:** Process supervision via tmux must pass commands and prompts through sanitized arguments (`tmux.SendInput` with literal mode `-l`) to prevent shell escape or code injection.
 - **No Hardcoded Secrets:** Never hardcode API keys or credentials (e.g. `TYPESAFE_API_KEY`, Cloudflare tokens) into binaries or git commits; persist user settings in SQLite or retrieve from environment variables.

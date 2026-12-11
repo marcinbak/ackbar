@@ -95,7 +95,7 @@ GitHub Actions will automatically:
 
 ---
 
-## 3. Automated Update Discovery & Built-in Self-Updater
+## 4. Automated Update Discovery & Built-in Self-Updater
 
 Ackbar features built-in version discovery and automated self-updates across all clients:
 
@@ -129,7 +129,7 @@ ackbar update --force
 
 ---
 
-## 4. Direct `go install` (Go Toolchain Users)
+## 5. Direct `go install` (Go Toolchain Users)
 
 For developers with the Go toolchain installed who prefer compiling from source:
 
@@ -142,7 +142,7 @@ go install github.com/marcinbak/ackbar/cmd/ackbar-relay@latest
 
 ---
 
-## 5. Linux Systemd User Service Setup
+## 6. Linux Systemd User Service Setup
 
 For Linux workstations and remote GPU servers running `ackbard` in the background:
 
