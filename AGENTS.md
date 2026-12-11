@@ -54,7 +54,7 @@ Detailed architectural and technical domain documentation is organized in the `d
 │   ├── agents/         # Standalone leaf agent plugins (antigravity/, claude/, codex/, grok/, opencode/)
 │   ├── agentutil/      # Leaf helpers for fs, CLI exec, ID validation, TOML, provisioning, prompt parsing, and ACP
 │   ├── daemon/         # SQLite DB, modular HTTP server handlers (server_*.go), session_scanner.go, SSE streaming, OAuth broker, and agent capability adapters (agent_*.go)
-│   ├── mcp/            # Pure Go MCP server (stdio & HTTP) exposing task, session, host, workspace, and note tools
+│   ├── mcp/            # Pure Go stdio MCP server and tool registry (HTTP /v1/mcp in internal/daemon/)
 │   ├── provider/       # Legacy agent adapters (Claude Code)
 │   ├── relay/          # Outbound reverse tunnel server and daemon client
 │   ├── router/         # Meta-routing resolver matching prompts to hosts, project nodes, and active sessions
@@ -73,7 +73,7 @@ Detailed architectural and technical domain documentation is organized in the `d
 
 ## 4. Key Design Rules & Constraints
 
-1.  **Security Constraint (§9):** `ackbard` binds to `0.0.0.0:7777` by default; pass `-host 127.0.0.1` for loopback-only binding or use `ACKBAR_TOKEN` / outbound relay for remote access.
+1.  **Security Constraint (§9):** `ackbard` binds to `0.0.0.0:7777` if `-host` is omitted; pass `-host 127.0.0.1` for loopback-only binding, and always set `ACKBAR_TOKEN` with `-host 127.0.0.1` when exposing remotely or via `-relay` (which only authenticates daemon registration).
 2.  **CGO-Free SQLite:** Always maintain pure Go database drivers (`modernc.org/sqlite`).
 3.  **No Direct Pushes to `main`:** Direct pushes to `main` are strictly blocked by GitHub branch protection. All code changes must be submitted via Pull Requests.
 4.  **Strict PR-Based Git Worktree Workflow:** All development, bug fixes, refactoring, and feature additions MUST follow the PR workflow governed by the `dev-workflow` skill and [docs/dev-workflow.md](docs/dev-workflow.md).

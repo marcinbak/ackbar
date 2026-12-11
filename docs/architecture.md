@@ -36,7 +36,7 @@ ackbar/ackbard.db)                      ackbar/ackbard.db)
    * Background process scanner combining `tmux list-panes` and OS process table (`ps`).
 2. **`ackbar` (CLI & Setup Utility):**
    * Launches the browser-based Web GUI (`http://127.0.0.1:7777`).
-   * Configures lifecycle hooks for agent platforms (Claude Code, Antigravity, Codex, Grok, OpenCode).
+   * Configures lifecycle hooks for supported agent platforms (Claude Code, Antigravity, Grok via `setup-hooks`; Codex and OpenCode do not use automated hook installation).
    * Runs the Ackbar MCP stdio server and manages agent authentication accounts (`account`) and provisioning (`agent`).
    * Manages persistent macOS code signing (`setup-codesign`) and self-updates (`update`, `check-update`).
    * Supervised and monitored via Web Dashboard and Flutter Mobile clients.

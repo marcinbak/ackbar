@@ -52,7 +52,7 @@ We evaluated four architectures against the scenarios above:
 | **`list_sessions`** | `GET /v1/sessions?federated=true` | List active, blocked, or idle sessions across all hosts with current activity, context %, and blocker questions. |
 | **`get_session_output`** | `GET /v1/sessions/transcript` | Fetch paginated output (`max_chars` 500–50000, `offset`, `char_offset`, `include_all_roles`), returning messages and `truncated` pagination metadata. |
 | **`send_session_input`** | `POST /v1/sessions/respond` / PTY | Answer a blocked question (e.g. `"Option 1"`), approve a plan, or send a follow-up prompt to an idle/working session. |
-| **`spawn_session`** | `POST /v1/meta/resolve` + `/v1/sessions/spawn` | Start a headless coding session by default (`headless: false` for `tmux`, where `$ACKBAR_INIT_PROMPT` injects prompts at CLI launch) with automatic capability routing for `-ios`/`-android` repo paths. |
+| **`spawn_session`** | `POST /v1/sessions/spawn` | Start a headless coding session by default (`headless: false` for `tmux`, where `$ACKBAR_INIT_PROMPT` injects prompts at CLI launch) with automatic capability routing for `-ios`/`-android` repo paths. |
 | **`control_session`** | `POST /v1/sessions/control` & `/handover` | Execute lifecycle actions (`resume`, `restart`, `kill`, `handover`, `done`, `later`). |
 | **`list_hosts`** | `GET /v1/hosts` & `/utilization` | List fleet hosts with online status, capabilities, routing weights, and live/historical load telemetry. |
 | **`list_workspaces`** | `GET /v1/workspaces` | List workspaces, projects, and subprojects with IDs and canonical `node_path` values. |

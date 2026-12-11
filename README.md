@@ -6,7 +6,7 @@
 [![Go Version](https://img.shields.io/badge/go-1.25+-00ADD8.svg)](https://golang.org)
 [![Pure Go SQLite](https://img.shields.io/badge/sqlite-CGO--free-blue.svg)](https://modernc.org/sqlite)
 [![Flutter](https://img.shields.io/badge/flutter-3.19+-02569B.svg)](https://flutter.dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-lightgrey.svg)]()
 
 ---
@@ -136,8 +136,8 @@ go build -o ~/.local/bin/ackbar ./cmd/ackbar
 go build -o ~/.local/bin/ackbar-hook ./cmd/ackbar-hook
 go build -o ~/.local/bin/ackbar-relay ./cmd/ackbar-relay
 
-# Start daemon
-ackbard
+# Start daemon (loopback-only; binds 0.0.0.0:7777 if -host is omitted)
+ackbard -host 127.0.0.1
 ```
 
 > 📖 **Full Distribution & Service Management Guide:** See [docs/distribution.md](docs/distribution.md).
@@ -155,7 +155,7 @@ ackbar agent setup
 
 ### 3. Start Daemon
 * **Homebrew:** `brew services start ackbar`
-* **Standalone:** Run `ackbard` (or `ackbar --no-tui`).
+* **Standalone:** Run `ackbard -host 127.0.0.1` (or `ackbar --no-tui`).
 
 *`ackbard` binds to `0.0.0.0:7777` by default with SQLite state in `~/.config/ackbar/ackbard.db`. Pass `-host 127.0.0.1` for localhost-only binding or set `ACKBAR_TOKEN` for authenticated access.*
 
@@ -184,15 +184,15 @@ ackbar agent setup
 
 Ackbar aggregates multiple compute nodes over **SSH tunnels**, **Tailscale**, **Cloudflare Tunnels**, or **`ackbar-relay`** outbound WebSocket tunnels with **`ACKBAR_TOKEN`** authentication:
 
-1. Start `ackbard` on the remote machine with token authentication (or connect via `ackbar-relay`):
+1. Start `ackbard` on the remote machine bound to loopback with `ACKBAR_TOKEN` (`ackbar-relay` only authenticates daemon registration, so `ACKBAR_TOKEN` is still required alongside `-relay`):
    ```bash
-   ACKBAR_TOKEN="<secret>" ackbard -port 7777
+   ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -port 7777
    ```
 2. Connect using one of:
-   * **SSH Tunnel:** `ssh -N -L 7778:127.0.0.1:7777 user@gpu-box` (combine with `-host 127.0.0.1` on remote).
-   * **Tailscale / Cloudflare Tunnel / `ackbar-relay`:** Route via private mesh, Cloudflare Access, or outbound reverse relay (`ackbard -relay wss://...`).
+   * **SSH Tunnel:** `ssh -N -L 7778:127.0.0.1:7777 user@gpu-box`
+   * **Tailscale / Cloudflare Tunnel / `ackbar-relay`:** Route via private mesh, Cloudflare Access, or outbound reverse relay (`ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -relay wss://...`).
 3. Register the host in Ackbar:
-   * **Web:** Click **`+ Host`** in the navbar and enter the endpoint (e.g. `http://127.0.0.1:7778`) and token.
+   * **Web:** Click **`+ Host`** in the navbar and enter the endpoint (e.g. `http://127.0.0.1:7778`).
    * **Mobile:** Add host endpoint and token in the **Hosts** tab.
 
 > 📖 **Networking & Security Details:** See [docs/networking-and-remote-access.md](docs/networking-and-remote-access.md) and [docs/architecture.md](docs/architecture.md).
@@ -238,4 +238,4 @@ All product and company names (Claude, OpenAI, Google, xAI, OpenCode) are tradem
 
 ## 📄 License
 
-Ackbar is open-source software licensed under the **[MIT License](LICENSE)**.
+Ackbar is open-source software licensed under the **[Apache License 2.0](LICENSE)**.

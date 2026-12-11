@@ -111,7 +111,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/hosts` | Returns registered local and remote compute hosts. |
 | `GET` | `/v1/hosts/utilization` | Returns multi-day fleet host load summaries and 24h hourly utilization metrics (`?days=`, `?host=`). |
 | `POST` | `/v1/hosts/update` | Upgrades and restarts `ackbard` on a target remote host; streams `UpdateProgressEvent` SSE when `?stream=true` or `Accept: text/event-stream` is set. |
-| `GET` | `/v1/documents/content` | Streams workspace or session document content (`path`, `session_id`, `cwd`, `host`; proxies remote hosts; 10MB cap). |
+| `GET` | `/v1/documents/content` | Returns workspace or session document content as JSON (`{"path", "content"}`; `path`, `session_id`, `cwd`, `host`; proxies remote hosts; 10MB cap). |
 | `POST` | `/v1/maintenance/purge` | Purges cached sessions from SQLite and title cache, re-scans live sessions, and preserves `node_path` mappings. |
 | `GET` | `/v1/tasks` | Returns tasks across all projects with associated workers, external refs, and deliverable headers (`has_content_md: true`, omitting inline `content_md`). Supports `?federated=true` and `?reconcile_prs=true` (on-demand GitHub PR state check via `gh pr view`). |
 | `POST` | `/v1/tasks` | Creates or updates a task; resolves canonical tree scope, clears subprojects on move, and auto-marks bound worker sessions `Done` on `DONE`. |
@@ -142,7 +142,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/auth-callback` | Completes active OAuth flow by relaying callback URL/code to loopback listener (`127.0.0.1:<port>`) or subprocess stdin. |
 | `GET` | `/v1/sessions/{id}/mcp-status` | Returns sanitized configured MCP servers and Google Workspace plugin authentication statuses (`10s` TTL cache, `?refresh=1` bypass). |
 | `POST` | `/v1/sessions/summarize-speech` | On-demand speech summarizer with 2-level caching (in-memory + SQLite `speech_summaries`), headless Haiku synthesis ($0 flat OAuth), optional cloud API, and pure-Go structural AST fallback. |
-| `GET` | `/v1/sessions/voice-bridge` | WebSocket endpoint streaming bidirectional 16kHz PCM audio and JSON control frames for live voice bridge. |
+| `GET` | `/v1/sessions/voice-bridge` | WebSocket endpoint streaming 16kHz mic PCM upstream, 24kHz default speaker PCM downstream (per status `sample_rate`), and JSON control frames. |
 | `GET` | `/v1/sessions/voice-bridge/status` | Returns current voice bridge connection status and active state. |
 | `POST` | `/v1/update` | Upgrades local and remote hosts (deduplicated per `(goos, goarch)`), defers local restart during active turns, and streams SSE (`?stream=true` / `Accept: text/event-stream`). |
 | `POST` | `/v1/shutdown` | Gracefully shuts down daemon (supports `?drain=true` to defer restart until active headless turns complete). |
@@ -266,7 +266,7 @@ When long-running autonomous sessions consume significant token context (`contex
 4. **Reseeding:** Re-injects the generated briefing and custom instructions into the fresh turn, achieving 0% token context with uninterrupted productivity.
 
 ### Handover & Workspace Settings (`/v1/settings`):
-* `auto_done_enabled`: `"true"` | `"false"` (default: `"false"`) — toggle background sweep marking inactive sessions `Done`.
+* `auto_done_enabled`: `"true"` | `"false"` (default: `"true"`) — toggle background sweep marking inactive sessions `Done`.
 * `auto_done_hours`: Integer (default: `24`) — inactivity hours before eligible non-working sessions (excluding active background tasks) become `Done`.
 * `auto_archive_enabled`: `"true"` | `"false"` (default: `"true"`) — toggle [`sweepAutoArchiveSessions`](../internal/daemon/session_done.go) archiving inactive `is_done` sessions.
 * `auto_archive_days`: Number (default: `7`) — inactivity days before local `is_done` sessions (excluding `is_later`) set `archived = true`.
@@ -275,7 +275,7 @@ When long-running autonomous sessions consume significant token context (`contex
 * `handover_threshold_pct`: Integer between `10` and `95` (default: `"60"`) — context window threshold for triggering warnings and quick-action chips.
 * `later_collapsed_by_default`: `"true"` | `"false"` (default: `"false"`) — whether the ⏳ Later subsections start collapsed by default.
 * `hide_session_tabs`: `"true"` | `"false"` (default: `"false"`) — hides the Web UI top session tab bar (`.tab-strip-wrapper`) and enables Single-View Mode where opening a session replaces the previously open view.
-* `web_theme`: `"warm-dark"` | `"paper-light"` | `"high-contrast-dark"` (default: `"warm-dark"`) — Web UI preset normalized by [`normalizeWebTheme`](../internal/daemon/server.go#L891-L898).
+* `web_theme`: `"warm-dark"` | `"paper-light"` | `"high-contrast-dark"` (default: `"warm-dark"`) — Web UI preset normalized by [`normalizeWebTheme`](../internal/daemon/server.go#L943-L950).
 * `workspaces_root`: Path (default: `~/Ackbar/workspaces`) — root directory for managed checkouts; rejects `/`, `$HOME`, temp dirs, and sensitive dotfiles.
 
 ---
