@@ -468,8 +468,8 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 	if err := json.Unmarshal(body, &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 9 {
-		t.Fatalf("expected 9 read-only tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 10 {
+		t.Fatalf("expected 10 read-only tools, got %d", len(listResp.Result.Tools))
 	}
 	for _, tool := range listResp.Result.Tools {
 		if !mcp.IsReadOnlyTool(tool.Name) {
@@ -519,7 +519,7 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 		}
 	}
 
-	// 4. Control token: tools/list returns all 21 tools
+	// 4. Control token: tools/list returns all 22 tools
 	resp, body = callMCP(controlToken, map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tools/list with control token: expected 200, got %d", resp.StatusCode)
@@ -528,8 +528,8 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 		Result mcp.ListToolsResult `json:"result"`
 	}
 	_ = json.Unmarshal(body, &fullList)
-	if len(fullList.Result.Tools) != 21 {
-		t.Fatalf("expected 21 tools for control token, got %d", len(fullList.Result.Tools))
+	if len(fullList.Result.Tools) != 22 {
+		t.Fatalf("expected 22 tools for control token, got %d", len(fullList.Result.Tools))
 	}
 
 	// 5. Route confinement: OAuth tokens (both read and control) rejected with 401 on non-MCP routes
