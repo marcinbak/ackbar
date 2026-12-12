@@ -58,6 +58,7 @@ Detailed architectural and technical domain documentation is organized in the `d
 │   ├── provider/       # Legacy agent adapters (Claude Code)
 │   ├── relay/          # Outbound reverse tunnel server and daemon client
 │   ├── router/         # Meta-routing resolver matching prompts to hosts, project nodes, and active sessions
+│   ├── schema/         # Canonical CLI, HTTP, and MCP schema builder (Document, Build)
 │   ├── skills/         # Embedded ackbar-tasks skill assets and versioned SKILL.md provisioning
 │   ├── testutil/       # Isolated TestMain HOME/env helper and repo-wide AST gate
 │   ├── tmux/           # Tmux process supervision wrapper (Spawn, Kill, GetPID)
