@@ -830,7 +830,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	includeArchived, includeDone := parseSessionFilterParams(r)
-	if r.URL.Query().Get("initial") == "false" {
+	if !parseFilterBoolDefaultTrue(r.URL.Query().Get("initial")) {
 		_, _ = fmt.Fprintf(w, ": ready\n\n")
 		flusher.Flush()
 	} else {
