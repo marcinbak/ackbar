@@ -869,6 +869,7 @@ func GetRegisteredTools() []Tool {
 				},
 			},
 		},
+		waitForSessionToolDef(),
 	}
 }
 
@@ -921,6 +922,8 @@ func ExecuteTool(ctx context.Context, client *DaemonClient, name string, args ma
 		return executeControlSession(ctx, client, args)
 	case "create_note":
 		return executeCreateNote(ctx, client, args)
+	case "wait_for_session":
+		return executeWaitForSession(ctx, client, args)
 	default:
 		return &CallToolResult{
 			IsError: true,
