@@ -9,6 +9,10 @@ import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/terminal/presentation/terminal_screen.dart';
 import '../../features/transcript/presentation/transcript_screen.dart';
 
+typedef PendingDeepLink = ({int seq, String route});
+
+final pendingDeepLinkProvider = StateProvider<PendingDeepLink?>((ref) => null);
+
 class SessionNavigator {
   static Future<void> openSession(
     BuildContext context,

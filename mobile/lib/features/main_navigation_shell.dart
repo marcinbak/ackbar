@@ -14,7 +14,6 @@ import '../core/widgets/ackbar_bottom_nav.dart';
 import '../core/widgets/ackbar_nav_rail.dart';
 import 'attention/presentation/attention_screen.dart';
 import 'fleet/presentation/fleet_screen.dart';
-import 'fleet/presentation/session_detail_sheet.dart';
 import 'hosts/presentation/hosts_screen.dart';
 import 'notes/presentation/notes_screen.dart';
 import 'plans/presentation/plan_diff_viewer_modal.dart';
@@ -77,6 +76,13 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
         _handleRouteString(widget.initialRoute!);
       });
     }
+    final pending = ref.read(pendingDeepLinkProvider);
+    if (pending != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _consumePendingDeepLink(pending);
+      });
+    }
   }
 
   @override
@@ -103,6 +109,13 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       return Future.value(true);
     }
     return super.didPushRoute(route);
+  }
+
+  void _consumePendingDeepLink(PendingDeepLink event) {
+    if (ref.read(pendingDeepLinkProvider) == event) {
+      ref.read(pendingDeepLinkProvider.notifier).state = null;
+    }
+    _handleRouteString(event.route);
   }
 
   void _handleRouteString(String routeStr) {
@@ -149,7 +162,8 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       ref.read(selectedTabletSessionProvider.notifier).state = target;
       ref.read(mainTabNavIndexProvider.notifier).state = 0;
     } else {
-      SessionDetailSheet.show(context, target);
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      SessionNavigator.openSession(context, ref, target);
     }
   }
 
@@ -246,6 +260,11 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<PendingDeepLink?>(pendingDeepLinkProvider, (_, next) {
+      if (next != null) {
+        _consumePendingDeepLink(next);
+      }
+    });
     ref.listen<List<HostRecord>>(hostsListProvider, (_, __) {
       _lifecycleObserver?.checkProbeTimer();
     });
