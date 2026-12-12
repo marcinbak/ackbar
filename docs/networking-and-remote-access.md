@@ -161,3 +161,17 @@ For private, peer-to-peer connectivity across devices without exposing any ports
 
 * **Direct URL:** `https://legion.yourdomain.com?token=sec_dev_98fbc834a71`
 * **Prompt:** If unauthenticated, the Web GUI will prompt for your token and store it securely in browser `localStorage`.
+
+### Remote MCP Connectors (Claude Web/Desktop/Mobile & Gemini App)
+
+Requires `ACKBAR_TOKEN` on `ackbard` and a public HTTPS hostname (Cloudflare Tunnel or Caddy):
+
+```bash
+export ACKBAR_TOKEN="sec_dev_98fbc834a71"
+export ACKBAR_PUBLIC_URL="https://legion.yourdomain.com"
+ackbard -host 127.0.0.1
+```
+
+1. Add `https://legion.yourdomain.com/v1/mcp` as a Custom Connector (Claude) or Connected Service (Gemini).
+2. Complete the OAuth 2.1 consent prompt by entering `ACKBAR_TOKEN` and choosing **Read-Only (`ackbar:read`)** or **Full Control (`ackbar:read ackbar:control`)**.
+3. Revoke all active remote MCP tokens at any time via `DELETE /v1/oauth/tokens` (authenticated with `ACKBAR_TOKEN`).

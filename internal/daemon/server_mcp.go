@@ -7,37 +7,143 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"ackbar/internal/mcp"
 	"ackbar/internal/version"
 )
 
-func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	// CORS Headers
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ackbar-Token, X-Ackbar-Session-ID")
+const (
+	mcpDefaultProtocolVersion = "2025-06-18"
+	mcpSessionTTL             = 24 * time.Hour
+	mcpMaxSessions            = 512
+)
 
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusOK)
+func isSupportedMCPProtocolVersion(v string) bool {
+	switch v {
+	case "2025-06-18", "2025-03-26", "2024-11-05":
+		return true
+	default:
+		return false
+	}
+}
+
+type mcpSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]time.Time
+}
+
+func newMCPSessionStore() *mcpSessionStore {
+	return &mcpSessionStore{sessions: make(map[string]time.Time)}
+}
+
+func (st *mcpSessionStore) create() (string, error) {
+	id, err := randomOAuthHex(32)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	cutoff := now.Add(-mcpSessionTTL)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	for k, lastSeen := range st.sessions {
+		if lastSeen.Before(cutoff) {
+			delete(st.sessions, k)
+		}
+	}
+	if len(st.sessions) >= mcpMaxSessions {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, lastSeen := range st.sessions {
+			if oldestKey == "" || lastSeen.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = lastSeen
+			}
+		}
+		if oldestKey != "" {
+			delete(st.sessions, oldestKey)
+		}
+	}
+	st.sessions[id] = now
+	return id, nil
+}
+
+func (st *mcpSessionStore) touch(id string) bool {
+	if st == nil || id == "" {
+		return false
+	}
+	now := time.Now()
+	cutoff := now.Add(-mcpSessionTTL)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	lastSeen, ok := st.sessions[id]
+	if !ok {
+		return false
+	}
+	if lastSeen.Before(cutoff) {
+		delete(st.sessions, id)
+		return false
+	}
+	st.sessions[id] = now
+	return true
+}
+
+func (st *mcpSessionStore) delete(id string) {
+	if st == nil || id == "" {
 		return
 	}
+	st.mu.Lock()
+	delete(st.sessions, id)
+	st.mu.Unlock()
+}
 
-	if r.Method == http.MethodGet {
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	if protoHeader := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); protoHeader != "" {
+		if !isSupportedMCPProtocolVersion(protoHeader) {
+			http.Error(w, fmt.Sprintf("Unsupported MCP-Protocol-Version: %s", protoHeader), http.StatusBadRequest)
+			return
+		}
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+			w.Header().Set("Allow", "POST, DELETE, OPTIONS")
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":          "ok",
 			"name":            "ackbar-mcp",
 			"version":         version.Version,
-			"protocolVersion": "2024-11-05",
+			"protocolVersion": mcpDefaultProtocolVersion,
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
 			},
 		})
 		return
-	}
 
-	if r.Method != http.MethodPost {
+	case http.MethodDelete:
+		sessID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		if sessID == "" {
+			http.Error(w, "Missing Mcp-Session-Id header", http.StatusBadRequest)
+			return
+		}
+		s.mcpSessions.delete(sessID)
+		w.WriteHeader(http.StatusNoContent)
+		return
+
+	case http.MethodPost:
+		// Handled below.
+
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -55,12 +161,34 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Method != "initialize" {
+		if sessID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); sessID != "" {
+			if !s.mcpSessions.touch(sessID) {
+				http.Error(w, "MCP session not found", http.StatusNotFound)
+				return
+			}
+		}
+	}
+
 	isNotification := req.ID == nil
 
 	switch req.Method {
 	case "initialize":
+		var params mcp.InitializeParams
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		negotiated := mcpDefaultProtocolVersion
+		if isSupportedMCPProtocolVersion(params.ProtocolVersion) {
+			negotiated = params.ProtocolVersion
+		}
+		if s.mcpSessions != nil {
+			if sessID, err := s.mcpSessions.create(); err == nil {
+				w.Header().Set("Mcp-Session-Id", sessID)
+			}
+		}
 		res := mcp.InitializeResult{
-			ProtocolVersion: "2024-11-05",
+			ProtocolVersion: negotiated,
 			Capabilities: mcp.ServerCapabilities{
 				Tools: &mcp.ToolsCapability{ListChanged: false},
 			},
@@ -74,16 +202,29 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	case "notifications/initialized", "initialized":
 		if isNotification {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusAccepted)
 		} else {
 			sendMCPResult(w, req.ID, map[string]any{})
 		}
 
 	case "ping":
-		sendMCPResult(w, req.ID, map[string]any{})
+		if isNotification {
+			w.WriteHeader(http.StatusAccepted)
+		} else {
+			sendMCPResult(w, req.ID, map[string]any{})
+		}
 
 	case "tools/list":
 		tools := mcp.GetRegisteredTools()
+		if !authHasScope(r.Context(), OAuthScopeControl) {
+			filtered := make([]mcp.Tool, 0, len(tools))
+			for _, t := range tools {
+				if mcp.IsReadOnlyTool(t.Name) {
+					filtered = append(filtered, t)
+				}
+			}
+			tools = filtered
+		}
 		sendMCPResult(w, req.ID, mcp.ListToolsResult{Tools: tools})
 
 	case "tools/call":
@@ -93,6 +234,17 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				sendMCPError(w, req.ID, mcp.CodeInvalidParams, fmt.Sprintf("Invalid params: %v", err))
 				return
 			}
+		}
+
+		if !authHasScope(r.Context(), OAuthScopeControl) && !mcp.IsReadOnlyTool(params.Name) {
+			sendMCPResult(w, req.ID, &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.ToolContent{{
+					Type: "text",
+					Text: fmt.Sprintf("insufficient_scope: tool %q requires %s scope", params.Name, OAuthScopeControl),
+				}},
+			})
+			return
 		}
 
 		sessionID := r.Header.Get("X-Ackbar-Session-ID")
@@ -109,12 +261,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		client := mcp.NewDaemonClient(localBaseURL, sessionID)
-		if auth := r.Header.Get("Authorization"); auth != "" {
+		// Use the daemon's configured static token for internal loopback calls so OAuth
+		// tokens stay confined to /v1/mcp while scope enforcement happens above.
+		if tok := s.activeToken(); tok != "" {
+			client.Token = tok
+		} else if auth := r.Header.Get("Authorization"); auth != "" {
 			client.Token = strings.TrimPrefix(auth, "Bearer ")
 		} else if tok := r.Header.Get("X-Ackbar-Token"); tok != "" {
 			client.Token = tok
-		} else if s.configuredToken != "" {
-			client.Token = s.configuredToken
 		}
 
 		callRes, err := mcp.ExecuteTool(r.Context(), client, params.Name, params.Arguments)
@@ -128,7 +282,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		if isNotification {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusAccepted)
 		} else {
 			sendMCPError(w, req.ID, mcp.CodeMethodNotFound, fmt.Sprintf("Method not found: %s", req.Method))
 		}

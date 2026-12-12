@@ -428,6 +428,10 @@ func InitDB(dbPath string) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to migrate workspace hierarchy: %w", err)
 	}
+	if err := migrateOAuth(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to migrate oauth tables: %w", err)
+	}
 	d := &DB{db: db, path: dbPath, interruptedHeadlessIDs: interruptedIDs}
 	if _, err := d.PruneAllLegacyTasksOnce(); err != nil {
 		log.Printf("[InitDB] Warning: PruneAllLegacyTasksOnce failed: %v", err)
