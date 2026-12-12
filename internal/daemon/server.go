@@ -46,6 +46,10 @@ type Server struct {
 	noteSubscribers           map[chan string]bool
 	workspaceSubscribers      map[chan string]bool
 	configuredToken           string
+	publicURL                 string
+	mcpSessions               *mcpSessionStore
+	oauthLimiter              *oauthRateLimiter
+	oauthCSRF                 *oauthCSRFStore
 	relayClient               *relay.Client
 	headless                  *HeadlessRunner
 	hostName                  string
@@ -126,6 +130,9 @@ func NewServerWithPlugins(db *DB, plugins ...agent.Plugin) (*Server, error) {
 		restartDaemonFn:      restartLocalDaemonAsync,
 		transcriptCache:      make(map[string]*transcriptCacheEntry),
 		subagentDiskCache:    make(map[string]*subagentDiskCacheEntry),
+		mcpSessions:          newMCPSessionStore(),
+		oauthLimiter:         newOAuthRateLimiter(),
+		oauthCSRF:            newOAuthCSRFStore(),
 	}
 	s.headless = NewHeadlessRunner(db, s.broadcast)
 	s.headless.SetPluginRegistry(s.registry)
@@ -561,20 +568,24 @@ func (s *Server) StartRelayClient(ctx context.Context, relayURL, relaySecret str
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := os.Getenv("ACKBAR_TOKEN")
-		if token == "" {
-			token = s.configuredToken
-		}
+		token := s.activeToken()
 
 		// If no token is configured, open access (local loopback / Tailscale mesh mode)
 		if token == "" {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), OAuthDefaultScopes, false)))
 			return
 		}
 
-		// Allow healthz, version, static assets, and CORS preflight OPTIONS without token
+		// Allow healthz, version, OAuth discovery/flow routes, static assets, and CORS preflight OPTIONS without token
 		path := r.URL.Path
-		if r.Method == http.MethodOptions || path == "/healthz" || path == "/v1/version" {
+		if r.Method == http.MethodOptions || path == "/healthz" || path == "/v1/version" ||
+			path == "/.well-known/oauth-protected-resource" ||
+			path == "/.well-known/oauth-protected-resource/v1/mcp" ||
+			path == "/.well-known/oauth-authorization-server" ||
+			path == "/oauth/register" ||
+			path == "/oauth/authorize" ||
+			path == "/oauth/token" ||
+			path == "/oauth/revoke" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -587,26 +598,38 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// 1. Check Authorization header: Bearer <token>
 		authHeader := r.Header.Get("Authorization")
 		if strings.HasPrefix(authHeader, "Bearer ") {
-			if strings.TrimPrefix(authHeader, "Bearer ") == token {
-				next.ServeHTTP(w, r)
+			bearerTok := strings.TrimPrefix(authHeader, "Bearer ")
+			if constantTimeEqual(bearerTok, token) {
+				next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), OAuthDefaultScopes, false)))
 				return
+			}
+			// OAuth access tokens are confined strictly to /v1/mcp.
+			if path == "/v1/mcp" && s.db != nil {
+				if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, time.Now().Unix()); err == nil && oauthTok != nil {
+					next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), oauthTok.Scope, true)))
+					return
+				}
 			}
 		}
 
 		// 2. Check X-Ackbar-Token header
-		if r.Header.Get("X-Ackbar-Token") == token {
-			next.ServeHTTP(w, r)
+		if constantTimeEqual(r.Header.Get("X-Ackbar-Token"), token) {
+			next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), OAuthDefaultScopes, false)))
 			return
 		}
 
 		// 3. Check query parameter ?token=<token> (for SSE and WebSockets)
-		if r.URL.Query().Get("token") == token {
-			next.ServeHTTP(w, r)
+		if constantTimeEqual(r.URL.Query().Get("token"), token) {
+			next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), OAuthDefaultScopes, false)))
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("WWW-Authenticate", `Bearer realm="ackbar"`)
+		if path == "/v1/mcp" {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="ackbar", resource_metadata="%s/.well-known/oauth-protected-resource/v1/mcp"`, s.publicOrigin(r)))
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ackbar"`)
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"error": "Unauthorized: missing or invalid authentication token",
@@ -622,6 +645,14 @@ func (s *Server) Mux() http.Handler {
 	})
 	mux.HandleFunc("/v1/hooks/", s.handleHook)
 	mux.HandleFunc("/v1/mcp", s.handleMCP)
+	mux.HandleFunc("/.well-known/oauth-protected-resource", s.handleOAuthProtectedResource)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/v1/mcp", s.handleOAuthProtectedResource)
+	mux.HandleFunc("/.well-known/oauth-authorization-server", s.handleOAuthAuthorizationServer)
+	mux.HandleFunc("/oauth/register", s.handleOAuthRegister)
+	mux.HandleFunc("/oauth/authorize", s.handleOAuthAuthorize)
+	mux.HandleFunc("/oauth/token", s.handleOAuthToken)
+	mux.HandleFunc("/oauth/revoke", s.handleOAuthRevoke)
+	mux.HandleFunc("/v1/oauth/tokens", s.handleOAuthRevokeAllTokens)
 	mux.HandleFunc("/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/v1/sessions/respond", s.handleRespond)
 	mux.HandleFunc("/v1/sessions/subagents", s.handleSessionSubagents)
@@ -741,7 +772,8 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		}
 
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ackbar-Host, X-Ackbar-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ackbar-Host, X-Ackbar-Token, X-Ackbar-Session-ID, Mcp-Session-Id, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 		if strings.HasSuffix(r.URL.Path, ".js") || strings.HasSuffix(r.URL.Path, ".css") || r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			w.Header().Set("Pragma", "no-cache")

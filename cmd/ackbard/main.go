@@ -40,6 +40,7 @@ func main() {
 	nameFlag := flag.String("name", "", "Alias for --host-name")
 	displayNameFlag := flag.String("display-name", "", "Human-friendly host display name (or ACKBAR_DISPLAY_NAME env var)")
 	tokenFlag := flag.String("token", "", "Secret token for API/WebSocket authentication (or ACKBAR_TOKEN env var)")
+	publicURLFlag := flag.String("public-url", "", "Public base URL for OAuth discovery metadata (or ACKBAR_PUBLIC_URL env var)")
 	relayFlag := flag.String("relay", "", "Public Ackbar Relay URL e.g. wss://relay.ackbar.dev/v1/relay/tunnel (or ACKBAR_RELAY_URL env var)")
 	relaySecretFlag := flag.String("relay-secret", "", "Secret required by relay server (or ACKBAR_RELAY_SECRET env var)")
 	ntfyTopicFlag := flag.String("ntfy-topic", "", "ntfy.sh topic for push notifications (or ACKBAR_NTFY_TOPIC env var)")
@@ -70,6 +71,11 @@ func main() {
 	token := *tokenFlag
 	if token == "" {
 		token = os.Getenv("ACKBAR_TOKEN")
+	}
+
+	publicURL := *publicURLFlag
+	if publicURL == "" {
+		publicURL = os.Getenv("ACKBAR_PUBLIC_URL")
 	}
 
 	relayURL := *relayFlag
@@ -173,6 +179,9 @@ func main() {
 	}
 	if token != "" {
 		server.SetToken(token)
+	}
+	if publicURL != "" {
+		server.SetPublicURL(publicURL)
 	}
 	server.SetWebFS(web.GetFS())
 

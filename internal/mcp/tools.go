@@ -133,12 +133,42 @@ func (c *DaemonClient) doRequestWithTimeout(ctx context.Context, timeout time.Du
 	return nil
 }
 
+func boolPtr(v bool) *bool { return &v }
+
+func readOnlyToolAnnotations() *ToolAnnotations {
+	return &ToolAnnotations{
+		ReadOnlyHint:    boolPtr(true),
+		DestructiveHint: boolPtr(false),
+		IdempotentHint:  boolPtr(true),
+		OpenWorldHint:   boolPtr(false),
+	}
+}
+
+func mutatingToolAnnotations(destructive bool) *ToolAnnotations {
+	return &ToolAnnotations{
+		ReadOnlyHint:    boolPtr(false),
+		DestructiveHint: boolPtr(destructive),
+		OpenWorldHint:   boolPtr(false),
+	}
+}
+
+// IsReadOnlyTool reports whether the named MCP tool is registered as read-only.
+func IsReadOnlyTool(name string) bool {
+	for _, t := range GetRegisteredTools() {
+		if t.Name == name {
+			return t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint
+		}
+	}
+	return false
+}
+
 // GetRegisteredTools returns the list of MCP tools supported by Ackbar
 func GetRegisteredTools() []Tool {
 	return []Tool{
 		{
 			Name:        "create_task",
 			Description: "Creates a new task on the Ackbar Work Board with optional workstreams, dependencies, and auto-start capability.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -210,6 +240,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "get_current_task",
 			Description: "Resolves the current task for this agent session based on working directory, Git branch, or worktree path.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -227,6 +258,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "list_tasks",
 			Description: "Queries tasks on the Ackbar Work Board filtered by group, project, or status.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -249,6 +281,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "update_task",
 			Description: "Updates task status, substatus, notes, branch, PR details, or workflow node.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -317,6 +350,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "report_blocker",
 			Description: "Reports that the agent is blocked and waiting for user input, decision, or approval. Surfaces a high-priority red alert on the Ackbar board.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -335,6 +369,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "clear_blocker",
 			Description: "Clears a previously reported blocker once the decision has been resolved and resumes task to active.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -353,6 +388,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "propose_task",
 			Description: "Proposes an unexpected bug, tech debt item, or spin-off opportunity discovered during work into the NEW inbox column with duplicate detection.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -383,6 +419,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "attach_deliverable",
 			Description: "Attaches a deliverable artifact (interactive HTML prototype, plan, retrospective, simulator video, screenshot, or cloud artifact) to a task.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -427,6 +464,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "list_retros",
 			Description: "Lists past task retrospectives across the Ackbar fleet with filtering by project node, repo, host, agent, or date range.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -468,6 +506,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "get_deliverable",
 			Description: "Retrieves a deliverable artifact with rune-safe cursor pagination for large markdown content.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -505,6 +544,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "merge_pull_request",
 			Description: "Squash-merges the approved pull request for a task and marks it DONE.",
+			Annotations: mutatingToolAnnotations(true),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -524,6 +564,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "get_standup_report",
 			Description: "Generates the project-grouped daily standup or retrospective report.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -541,6 +582,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "bind_supervisor_session",
 			Description: "Binds a Supervisor session to a target project tree node and sets its custom title on Turn 1.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -566,6 +608,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "list_sessions",
 			Description: "List active, blocked, or idle sessions across local and federated hosts with current activity, context %, and blocker questions.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -592,6 +635,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "get_session_output",
 			Description: "Fetch the latest assistant messages, active implementation plan, or current blocker options for a session.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -626,6 +670,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "send_session_input",
 			Description: "Send a user prompt, answer a blocker question, or respond to an interactive permission prompt for a session.",
+			Annotations: mutatingToolAnnotations(true),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -657,6 +702,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "list_hosts",
 			Description: "List all registered fleet hosts (local and remote) with their online status, detected capabilities (ios, android, agent:*, mcp:*), policy tags (24/7, drain), routing weight (75/25), and live load telemetry (working_sessions, cpu_load_pct, ram_free_gb, overloaded).",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -674,6 +720,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "list_workspaces",
 			Description: "List workspaces, projects, and subprojects with their IDs (workspace_id, project_id, subproject_id) and canonical node_path values.",
+			Annotations: readOnlyToolAnnotations(),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -687,6 +734,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "spawn_session",
 			Description: "Spawn a new agent session on a local or remote host (or 'auto' via capability & 75/25 weighted load balancing) with an initial prompt or task assignment. Use list_workspaces to discover workspace_id, project_id, subproject_id, and canonical node_path values.",
+			Annotations: mutatingToolAnnotations(true),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -752,6 +800,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "control_session",
 			Description: "Execute lifecycle control actions on a session (resume, restart, kill, handover, done, later).",
+			Annotations: mutatingToolAnnotations(true),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
@@ -775,6 +824,7 @@ func GetRegisteredTools() []Tool {
 		{
 			Name:        "create_note",
 			Description: "Creates a note in Ackbar Notes. ONLY call this tool when the user explicitly asks to create or save a note. Never create notes proactively, automatically, or as a side effect of other tasks.",
+			Annotations: mutatingToolAnnotations(false),
 			InputSchema: ToolInputSchema{
 				Type: "object",
 				Properties: map[string]PropertyDef{
