@@ -18,6 +18,11 @@ import (
 func TestExecuteWaitCmd_UsageAndValidationErrors(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
+	if code := executeWaitCmd(context.Background(), []string{"help"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 for bare help, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
 	if code := executeWaitCmd(context.Background(), []string{"--help"}, &out, &errBuf); code != 0 {
 		t.Fatalf("expected exit 0 for --help, got %d", code)
 	}
@@ -30,8 +35,8 @@ func TestExecuteWaitCmd_UsageAndValidationErrors(t *testing.T) {
 		{"--bogus-flag", "s1"},
 		{"s1", "extra"},
 		{"s1", "--until", "invalidstate"},
+		{"s1", "--until", "help"},
 		{"s1", "--until", ""},
-		{"s1", "--timeout", "0s"},
 		{"s1", "--timeout", "-1s"},
 	}
 	for _, args := range cases {
@@ -192,5 +197,44 @@ func TestExecuteWaitCmd_ExitCodesAndJSONAndHumanOutput(t *testing.T) {
 	}
 	if strings.Contains(errBuf.String(), "secret-cli-tok") {
 		t.Fatalf("token leaked in CLI stderr: %s", errBuf.String())
+	}
+
+	// 8. --token help passes "help" as token rather than printing usage
+	mode.Store("matched")
+	out.Reset()
+	errBuf.Reset()
+	code = executeWaitCmd(context.Background(), []string{
+		"s1", "--daemon", ts.URL, "--until", "blocked", "--token", "help",
+	}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("--token help: expected exit 0, got %d (out=%q err=%q)", code, out.String(), errBuf.String())
+	}
+	if gotAuth, _ := lastAuth.Load().(string); gotAuth != "Bearer help" {
+		t.Fatalf("expected Bearer help header, got %q", gotAuth)
+	}
+
+	// 9. --timeout 0 disables timeout and blocks until match or cancel
+	out.Reset()
+	errBuf.Reset()
+	code = executeWaitCmd(context.Background(), []string{
+		"s1", "--daemon", ts.URL, "--until", "blocked", "--timeout", "0",
+	}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("--timeout 0 match: expected exit 0, got %d (err=%s)", code, errBuf.String())
+	}
+
+	mode.Store("cancel")
+	out.Reset()
+	errBuf.Reset()
+	ctxNoTimeout, cancelNoTimeout := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancelNoTimeout()
+	}()
+	code = executeWaitCmd(ctxNoTimeout, []string{
+		"s1", "--daemon", ts.URL, "--timeout", "0",
+	}, &out, &errBuf)
+	if code != 130 {
+		t.Fatalf("--timeout 0 cancel: expected exit 130, got %d", code)
 	}
 }

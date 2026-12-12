@@ -163,7 +163,7 @@ var cliCommands = []CLICommand{
 		Description: "Block until a session transitions to one of the target states, is deleted, is missing, or times out.",
 		Options: []CLIOption{
 			{Name: "--until", Type: "string", Default: "blocked,idle,done,error", Enum: []string{"working", "blocked", "idle", "done", "ended", "failed", "error", "deleted"}, Description: "Comma-separated target states to wait for."},
-			{Name: "--timeout", Type: "duration", Default: "5m", Description: "Maximum wait duration before returning timeout."},
+			{Name: "--timeout", Type: "duration", Default: "5m", Description: "Maximum wait duration before returning timeout (0 disables timeout)."},
 			{Name: "--json", Type: "boolean", Default: "false", Description: "Output single-line JSON WaitResult to stdout."},
 			{Name: "--daemon", Type: "string", Description: "Daemon base URL (defaults to ACKBAR_DAEMON_URL or http://127.0.0.1:7777)."},
 			{Name: "--token", Type: "string", Description: "Bearer auth token (defaults to ACKBAR_TOKEN or ~/.config/ackbar/token)."},
@@ -332,7 +332,7 @@ var httpEndpoints = []HTTPEndpoint{
 	},
 	{
 		Pattern:     "/v1/sessions/",
-		Methods:     []string{"GET", "POST", "PATCH", "DELETE"},
+		Methods:     []string{"GET", "POST", "PATCH"},
 		Auth:        "bearer",
 		Transport:   "json",
 		Description: "Session subpath dispatcher for suggestions, config, mcp-status, shell, clear, compact, inspect, diff, rewind, respond, handover, and control.",
@@ -342,7 +342,7 @@ var httpEndpoints = []HTTPEndpoint{
 		Methods:     []string{"POST"},
 		Auth:        "bearer",
 		Transport:   "json",
-		Description: "Execute lifecycle actions (resume, restart, kill, archive, done, later, pin, delete) on a session.",
+		Description: "Execute lifecycle actions (resume, restart, kill, archive, done, later, delete) on a session.",
 	},
 	{
 		Pattern:     "/v1/sessions/handover",
@@ -794,6 +794,7 @@ var httpEndpoints = []HTTPEndpoint{
 		Params: []HTTPParam{
 			{Name: "include_archived", In: "query", Type: "boolean", Description: "Include archived sessions on initial stream snapshot."},
 			{Name: "include_done", In: "query", Type: "boolean", Description: "Include done sessions on initial stream snapshot."},
+			{Name: "initial", In: "query", Type: "boolean", Description: "Emit initial session snapshot frames on connect (default true)."},
 		},
 	},
 	{

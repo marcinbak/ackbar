@@ -47,18 +47,14 @@ func executeAPICmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func executeAPISchemaCmd(args []string, stdout, stderr io.Writer) int {
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "help" || a == "-h" || a == "--help" {
-			printAPIUsage(stdout)
-			return 0
-		}
+	if len(args) > 0 && args[0] == "help" {
+		printAPIUsage(stdout)
+		return 0
 	}
 
 	fs := flag.NewFlagSet("api schema", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {}
 	scopeFlag := fs.String("scope", "all", "Schema scope (all, cli, http, mcp)")
 	prettyFlag := fs.Bool("pretty", false, "Pretty-print JSON output")
 

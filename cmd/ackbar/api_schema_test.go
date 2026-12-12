@@ -159,7 +159,7 @@ func TestExecuteAPICmd(t *testing.T) {
 	}
 
 	// 3. Help exits 0
-	for _, args := range [][]string{{"help"}, {"--help"}, {"schema", "--help"}} {
+	for _, args := range [][]string{{"help"}, {"--help"}, {"schema", "help"}, {"schema", "--help"}} {
 		out.Reset()
 		errBuf.Reset()
 		if code := executeAPICmd(args, &out, &errBuf); code != 0 {
@@ -172,6 +172,7 @@ func TestExecuteAPICmd(t *testing.T) {
 		{},
 		{"unknown"},
 		{"schema", "--scope", "invalid"},
+		{"schema", "--scope", "help"},
 		{"schema", "--unknown-flag"},
 		{"schema", "extra-arg"},
 	} {

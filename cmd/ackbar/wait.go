@@ -30,7 +30,7 @@ Wait until a session transitions to one of the target states.
 Flags:
   --until <states>    Comma-separated target states (default "blocked,idle,done,error")
                       Valid: working, blocked, idle, done, ended, failed, error, deleted
-  --timeout <dur>     Maximum wait duration (default 5m)
+  --timeout <dur>     Maximum wait duration (default 5m; 0 disables timeout)
   --json              Print single-line JSON WaitResult to stdout
   --daemon <url>      Ackbar daemon base URL (defaults to ACKBAR_DAEMON_URL or http://127.0.0.1:7777)
   --token <tok>       Bearer token (defaults to ACKBAR_TOKEN or ~/.config/ackbar/token)
@@ -46,18 +46,14 @@ Exit Codes:
 }
 
 func executeWaitCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "help" || a == "-h" || a == "--help" {
-			printWaitUsage(stdout)
-			return 0
-		}
+	if len(args) > 0 && args[0] == "help" {
+		printWaitUsage(stdout)
+		return 0
 	}
 
 	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {}
 	untilFlag := fs.String("until", "blocked,idle,done,error", "Comma-separated target states")
 	timeoutFlag := fs.Duration("timeout", 5*time.Minute, "Maximum wait duration")
 	jsonFlag := fs.Bool("json", false, "Output single-line JSON WaitResult")
@@ -98,8 +94,8 @@ func executeWaitCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "Error: <session-id> must not be empty")
 		return 1
 	}
-	if *timeoutFlag <= 0 {
-		fmt.Fprintln(stderr, "Error: --timeout must be greater than 0")
+	if *timeoutFlag < 0 {
+		fmt.Fprintln(stderr, "Error: --timeout must be >= 0 (0 disables timeout)")
 		return 1
 	}
 
@@ -118,6 +114,7 @@ func executeWaitCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		SessionID: sessionID,
 		Until:     states,
 		Timeout:   *timeoutFlag,
+		NoTimeout: *timeoutFlag == 0,
 	})
 	if errors.Is(err, context.Canceled) {
 		if *jsonFlag && res != nil {

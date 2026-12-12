@@ -16,37 +16,47 @@ import (
 
 const (
 	defaultWaitTimeout      = 300 * time.Second
-	maxWaitTimeoutSeconds   = 3600.0
+	maxWaitTimeoutSeconds   = 600.0
+	maxConcurrentMCPWaits   = 16
+	maxMissingRemotePolls   = 3
 	defaultRemotePollDelay  = 1 * time.Second
 	snapshotRequestTimeout  = 15 * time.Second
+	snapshotMaxBytes        = 32 << 20
+	hostLookupMaxBytes      = 1 << 20
 	sseScannerInitBytes     = 64 * 1024
 	sseScannerMaxBytes      = 1024 * 1024
 	reconnectInitialBackoff = 250 * time.Millisecond
 	reconnectMaxBackoff     = 2 * time.Second
 )
 
-var defaultWaitStates = []string{"blocked", "idle", "done", "error"}
+var (
+	defaultWaitStates     = []string{"blocked", "idle", "done", "error"}
+	mcpWaitSem            = make(chan struct{}, maxConcurrentMCPWaits)
+	errSSEPayloadTooLarge = errors.New("SSE event payload exceeded 1 MiB limit")
+)
 
 type WaitOptions struct {
 	SessionID    string
 	Until        []string
 	Timeout      time.Duration
+	NoTimeout    bool
 	PollInterval time.Duration
 }
 
 type WaitResult struct {
-	Matched   bool           `json:"matched"`
-	Reason    string         `json:"reason"`
-	SessionID string         `json:"session_id"`
-	State     string         `json:"state,omitempty"`
-	Host      string         `json:"host,omitempty"`
-	Agent     string         `json:"agent,omitempty"`
-	Title     string         `json:"title,omitempty"`
-	IsDone    bool           `json:"is_done,omitempty"`
-	Deleted   bool           `json:"deleted,omitempty"`
-	Activity  string         `json:"activity,omitempty"`
-	Blocked   map[string]any `json:"blocked,omitempty"`
-	ElapsedMs int64          `json:"elapsed_ms"`
+	Matched      bool           `json:"matched"`
+	Reason       string         `json:"reason"`
+	MatchedState string         `json:"matched_state,omitempty"`
+	SessionID    string         `json:"session_id"`
+	State        string         `json:"state,omitempty"`
+	Host         string         `json:"host,omitempty"`
+	Agent        string         `json:"agent,omitempty"`
+	Title        string         `json:"title,omitempty"`
+	IsDone       bool           `json:"is_done,omitempty"`
+	Deleted      bool           `json:"deleted,omitempty"`
+	Activity     string         `json:"activity,omitempty"`
+	Blocked      map[string]any `json:"blocked,omitempty"`
+	ElapsedMs    int64          `json:"elapsed_ms"`
 }
 
 type waitHTTPError struct {
@@ -169,12 +179,15 @@ func numericStateName(n int) string {
 }
 
 func streamingHTTPClient(base *http.Client) *http.Client {
-	if base == nil {
-		return &http.Client{Timeout: 0}
+	var cloned http.Client
+	if base != nil {
+		cloned = *base
 	}
-	cloned := *base
 	// SSE streams outlive standard unary timeouts; deadline enforcement lives on waitCtx.
 	cloned.Timeout = 0
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &cloned
 }
 
@@ -215,7 +228,7 @@ func newWaitRequest(ctx context.Context, client *DaemonClient, method, endpoint 
 }
 
 func openWaitEventStream(ctx context.Context, client *DaemonClient, httpClient *http.Client) (*http.Response, error) {
-	req, err := newWaitRequest(ctx, client, http.MethodGet, "/v1/events?include_archived=true&include_done=true")
+	req, err := newWaitRequest(ctx, client, http.MethodGet, "/v1/events?include_archived=true&include_done=true&initial=false")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create SSE request: %w", err)
 	}
@@ -252,9 +265,12 @@ func fetchWaitSnapshot(ctx context.Context, client *DaemonClient, httpClient *ht
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, snapshotMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read snapshot body: %w", err)
+	}
+	if len(bodyBytes) > snapshotMaxBytes {
+		return nil, fmt.Errorf("snapshot response exceeded %d bytes", snapshotMaxBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &waitHTTPError{
@@ -284,35 +300,42 @@ func isRemoteSession(ctx context.Context, client *DaemonClient, httpClient *http
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	req, err := newWaitRequest(reqCtx, client, http.MethodGet, "/v1/version")
+	req, err := newWaitRequest(reqCtx, client, http.MethodGet, "/v1/hosts?include_local=true")
 	if err != nil {
-		return false
+		return true
 	}
+	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return false
+		return true
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return true
 	}
 
-	var ver map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
-		return false
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, hostLookupMaxBytes+1))
+	if err != nil || len(bodyBytes) > hostLookupMaxBytes {
+		return true
 	}
 
-	localHost := getString(ver, "host")
-	displayName := getString(ver, "display_name")
-	if localHost == "" && displayName == "" {
-		return false
+	var hosts []map[string]any
+	if err := json.Unmarshal(bodyBytes, &hosts); err != nil {
+		return true
 	}
-	if localHost != "" && strings.EqualFold(sessHost, localHost) {
-		return false
-	}
-	if displayName != "" && strings.EqualFold(sessHost, displayName) {
-		return false
+
+	for _, h := range hosts {
+		isLocal, _ := getBool(h, "is_local")
+		if !isLocal {
+			continue
+		}
+		localName := getString(h, "name")
+		displayName := getString(h, "display_name")
+		if (localName != "" && strings.EqualFold(sessHost, localName)) ||
+			(displayName != "" && strings.EqualFold(sessHost, displayName)) {
+			return false
+		}
 	}
 	return true
 }
@@ -419,7 +442,9 @@ func evaluateWaitSession(sess map[string]any, targetSet map[string]bool, fallbac
 	deleted, _ := getBool(sess, "deleted")
 	if deleted {
 		if targetSet["deleted"] {
-			return buildWaitResult(sess, fallbackID, "matched", true, start), true
+			res := buildWaitResult(sess, fallbackID, "matched", true, start)
+			res.MatchedState = "deleted"
+			return res, true
 		}
 		return buildWaitResult(sess, fallbackID, "deleted", false, start), true
 	}
@@ -427,15 +452,16 @@ func evaluateWaitSession(sess map[string]any, targetSet map[string]bool, fallbac
 	state := normalizeSessionState(sess["state"])
 	isDone, _ := getBool(sess, "is_done")
 
-	matched := false
+	matchedState := ""
 	if state != "" && targetSet[state] {
-		matched = true
+		matchedState = state
+	} else if targetSet["done"] && (isDone || state == "ended") {
+		matchedState = "done"
 	}
-	if targetSet["done"] && (isDone || state == "ended") {
-		matched = true
-	}
-	if matched {
-		return buildWaitResult(sess, fallbackID, "matched", true, start), true
+	if matchedState != "" {
+		res := buildWaitResult(sess, fallbackID, "matched", true, start)
+		res.MatchedState = matchedState
+		return res, true
 	}
 	return nil, false
 }
@@ -463,8 +489,10 @@ func WaitForSession(ctx context.Context, client *DaemonClient, opts WaitOptions)
 	var cancel context.CancelFunc
 	if opts.Timeout > 0 {
 		waitCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
-	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		waitCtx, cancel = context.WithTimeout(ctx, defaultWaitTimeout)
+	} else if !opts.NoTimeout {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			waitCtx, cancel = context.WithTimeout(ctx, defaultWaitTimeout)
+		}
 	}
 	if cancel != nil {
 		defer cancel()
@@ -514,11 +542,13 @@ func WaitForSession(ctx context.Context, client *DaemonClient, opts WaitOptions)
 		if res != nil {
 			return res, nil
 		}
+		if errors.Is(scanErr, errSSEPayloadTooLarge) || errors.Is(scanErr, bufio.ErrTooLong) {
+			return nil, scanErr
+		}
 
 		if exitRes, exitErr, handled := checkWaitContextDone(ctx, waitCtx, tracker, start); handled {
 			return exitRes, exitErr
 		}
-		_ = scanErr
 
 		sseResp, res, err = reconnectWaitStream(waitCtx, ctx, client, streamClient, tracker, targetSet, &backoff, start)
 		if err != nil {
@@ -576,6 +606,7 @@ func consumeWaitSSE(ctx context.Context, body io.Reader, tracker *waitTargetTrac
 
 	var eventName string
 	var dataLines []string
+	var bufferedBytes int
 
 	for scanner.Scan() {
 		if ctx.Err() != nil {
@@ -596,6 +627,7 @@ func consumeWaitSSE(ctx context.Context, body io.Reader, tracker *waitTargetTrac
 				}
 				dataLines = dataLines[:0]
 			}
+			bufferedBytes = 0
 			eventName = ""
 			continue
 		}
@@ -607,8 +639,15 @@ func consumeWaitSSE(ctx context.Context, body io.Reader, tracker *waitTargetTrac
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
+			if eventName != "" && eventName != "message" {
+				continue
+			}
 			val := strings.TrimPrefix(line, "data:")
 			val = strings.TrimPrefix(val, " ")
+			bufferedBytes += len(val)
+			if bufferedBytes > sseScannerMaxBytes {
+				return nil, errSSEPayloadTooLarge
+			}
 			dataLines = append(dataLines, val)
 		}
 	}
@@ -699,6 +738,7 @@ func pollRemoteWaitSession(waitCtx, parentCtx context.Context, client *DaemonCli
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	missingPolls := 0
 	for {
 		select {
 		case <-waitCtx.Done():
@@ -718,13 +758,24 @@ func pollRemoteWaitSession(waitCtx, parentCtx context.Context, client *DaemonCli
 
 			snapSess := resolveSessionFromTracker(sessions, tracker)
 			if snapSess == nil {
-				return &WaitResult{
-					Matched:   false,
-					Reason:    "not_found",
-					SessionID: tracker.resolved,
-					ElapsedMs: time.Since(start).Milliseconds(),
-				}, nil
+				missingPolls++
+				if missingPolls <= maxMissingRemotePolls {
+					continue
+				}
+				deletedSess := make(map[string]any, len(tracker.lastSess)+2)
+				for k, v := range tracker.lastSess {
+					deletedSess[k] = v
+				}
+				if getString(deletedSess, "id") == "" {
+					deletedSess["id"] = tracker.resolved
+				}
+				deletedSess["deleted"] = true
+				if res, done := evaluateWaitSession(deletedSess, targetSet, tracker.resolved, start); done {
+					return res, nil
+				}
+				return tracker.buildResult("deleted", false, start), nil
 			}
+			missingPolls = 0
 			tracker.update(snapSess)
 			if res, done := evaluateWaitSession(snapSess, targetSet, tracker.resolved, start); done {
 				return res, nil
@@ -755,7 +806,7 @@ func waitForSessionToolDef() Tool {
 				},
 				"timeout_seconds": {
 					Type:        "number",
-					Description: "Maximum seconds to wait (default 300, clamped to (0, 3600]).",
+					Description: "Maximum seconds to wait (default 300, clamped to (0, 600]).",
 				},
 			},
 			Required: []string{"session_id"},
@@ -789,6 +840,13 @@ func executeWaitForSession(ctx context.Context, client *DaemonClient, args map[s
 	timeout := time.Duration(timeoutSecs * float64(time.Second))
 	if timeout <= 0 {
 		timeout = time.Millisecond
+	}
+
+	select {
+	case mcpWaitSem <- struct{}{}:
+		defer func() { <-mcpWaitSem }()
+	default:
+		return formatError(fmt.Sprintf("too many concurrent wait_for_session calls (limit %d); try again later", maxConcurrentMCPWaits)), nil
 	}
 
 	res, err := WaitForSession(ctx, client, WaitOptions{

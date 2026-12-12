@@ -830,45 +830,49 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	includeArchived, includeDone := parseSessionFilterParams(r)
-
-	// Send initial list of sessions on connect
-	sessions, err := s.db.ListSessionsFiltered(includeArchived, includeDone)
-	if err == nil {
-		localSessions := make([]*Session, 0, len(sessions))
-		var active []*Session
-		for _, sess := range sessions {
-			if sess == nil {
-				continue
+	if r.URL.Query().Get("initial") == "false" {
+		_, _ = fmt.Fprintf(w, ": ready\n\n")
+		flusher.Flush()
+	} else {
+		// Send initial list of sessions on connect
+		sessions, err := s.db.ListSessionsFiltered(includeArchived, includeDone)
+		if err == nil {
+			localSessions := make([]*Session, 0, len(sessions))
+			var active []*Session
+			for _, sess := range sessions {
+				if sess == nil {
+					continue
+				}
+				if s.isForeignSession(sess.Host) {
+					_ = s.db.DeleteSession(sess.ID)
+					continue
+				}
+				localSessions = append(localSessions, sess)
+				if sess.State != StateEnded && s.isLocalHost(sess.Host) {
+					active = append(active, sess)
+				}
 			}
-			if s.isForeignSession(sess.Host) {
-				_ = s.db.DeleteSession(sess.ID)
-				continue
+			if len(active) > 0 {
+				s.verifyHeadlessLiveness(active)
+				s.triggerAsyncLiveness()
 			}
-			localSessions = append(localSessions, sess)
-			if sess.State != StateEnded && s.isLocalHost(sess.Host) {
-				active = append(active, sess)
+			for _, sess := range localSessions {
+				if (!includeArchived && sess.Archived) || (!includeDone && sess.IsDone) {
+					continue
+				}
+				sessCopy := *sess
+				s.populateResolvedModel(&sessCopy)
+				if s.isLocalHost(sessCopy.Host) {
+					sessCopy.RunningSubagents = s.effectiveRunningSubagents(&sessCopy)
+				}
+				data, err := json.Marshal(&sessCopy)
+				if err == nil {
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+				}
 			}
 		}
-		if len(active) > 0 {
-			s.verifyHeadlessLiveness(active)
-			s.triggerAsyncLiveness()
-		}
-		for _, sess := range localSessions {
-			if (!includeArchived && sess.Archived) || (!includeDone && sess.IsDone) {
-				continue
-			}
-			sessCopy := *sess
-			s.populateResolvedModel(&sessCopy)
-			if s.isLocalHost(sessCopy.Host) {
-				sessCopy.RunningSubagents = s.effectiveRunningSubagents(&sessCopy)
-			}
-			data, err := json.Marshal(&sessCopy)
-			if err == nil {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
-			}
-		}
+		flusher.Flush()
 	}
-	flusher.Flush()
 
 	heartbeat := time.NewTicker(s.eventsKeepaliveInterval())
 	defer heartbeat.Stop()

@@ -3,6 +3,7 @@ package schema
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"ackbar/internal/mcp"
@@ -119,5 +120,11 @@ func TestSchemaHasNoDuplicates(t *testing.T) {
 			t.Errorf("duplicate HTTP endpoint pattern %q", ep.Pattern)
 		}
 		seenHTTP[ep.Pattern] = true
+		if ep.Pattern == "/v1/sessions/" && strings.Join(ep.Methods, ",") != "GET,POST,PATCH" {
+			t.Errorf("expected /v1/sessions/ methods [GET POST PATCH], got %v", ep.Methods)
+		}
+		if ep.Pattern == "/v1/sessions/control" && strings.Contains(strings.ToLower(ep.Description), "pin") {
+			t.Errorf("unexpected unsupported 'pin' action in /v1/sessions/control description: %q", ep.Description)
+		}
 	}
 }
