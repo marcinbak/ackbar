@@ -220,8 +220,8 @@ func TestServerMCP_Endpoint(t *testing.T) {
 
 func TestMCPToolAnnotations(t *testing.T) {
 	tools := mcp.GetRegisteredTools()
-	if len(tools) != 21 {
-		t.Fatalf("expected 21 registered MCP tools, got %d", len(tools))
+	if len(tools) != 22 {
+		t.Fatalf("expected 22 registered MCP tools, got %d", len(tools))
 	}
 
 	readOnlyCount := 0
@@ -259,7 +259,7 @@ func TestMCPToolAnnotations(t *testing.T) {
 		}
 	}
 
-	if readOnlyCount != 9 || mutatingSafeCount != 8 || destructiveCount != 4 {
+	if readOnlyCount != 10 || mutatingSafeCount != 8 || destructiveCount != 4 {
 		t.Fatalf("unexpected annotation counts: readOnly=%d mutatingSafe=%d destructive=%d", readOnlyCount, mutatingSafeCount, destructiveCount)
 	}
 	if mcp.IsReadOnlyTool("nonexistent_tool") {

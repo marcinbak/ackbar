@@ -723,6 +723,7 @@ func (s *Server) Mux() http.Handler {
 	mux.HandleFunc("/v1/agents/provision", s.handleAgentsProvision)
 	mux.HandleFunc("/v1/agents/skills-repo/sync", s.handleSkillsRepoSync)
 	mux.HandleFunc("/v1/events", s.handleEvents)
+	mux.HandleFunc("/v1/schema", s.handleSchema)
 
 	// Serve embedded Web GUI
 	if s.webFS != nil {

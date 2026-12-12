@@ -62,6 +62,14 @@ func main() {
 		os.Exit(0)
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "wait" {
+		runWaitCmd(os.Args[2:])
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "api" {
+		runAPICmd(os.Args[2:])
+	}
+
 	shouldSetup := false
 	isGUICmd := false
 	noTUI := false
@@ -124,6 +132,8 @@ Available Commands:
   agent, agents     Manage agent providers, MCP servers, and skills
   account, accounts Manage agent profiles and authentication accounts
   mcp               Run the Ackbar MCP server over stdio
+  wait              Wait for a session to reach a target state
+  api               Inspect machine-readable Ackbar API schemas
   update, upgrade   Update Ackbar to the latest release
   check-update      Check GitHub for newer Ackbar releases
   version           Print version information and exit
