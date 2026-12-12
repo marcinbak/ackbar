@@ -5,15 +5,15 @@
 class Ackbar < Formula
   desc "Lightweight, cross-machine control plane and session manager for autonomous AI coding agents"
   homepage "https://github.com/marcinbak/ackbar"
-  version "20261210.06"
+  version "20261212.01"
   license "MIT"
 
   depends_on "tmux"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/marcinbak/ackbar/releases/download/v20261210.06/ackbar_20261210.06_darwin_amd64.tar.gz"
-      sha256 "f61dcc6792e3568cbedb5def62d6f56666334b33c6ab2c1a5ab9675362f68d35"
+      url "https://github.com/marcinbak/ackbar/releases/download/v20261212.01/ackbar_20261212.01_darwin_amd64.tar.gz"
+      sha256 "b916fb22f60cbf63d243ea016f0913e830c718c86fc454d282fc7481f618d891"
 
       define_method(:install) do
         bin.install "ackbar"
@@ -23,8 +23,8 @@ class Ackbar < Formula
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/marcinbak/ackbar/releases/download/v20261210.06/ackbar_20261210.06_darwin_arm64.tar.gz"
-      sha256 "2dd480b80464b09a9825c0a96b3f56abb5ebde8c81a561437acfbc45a25e5127"
+      url "https://github.com/marcinbak/ackbar/releases/download/v20261212.01/ackbar_20261212.01_darwin_arm64.tar.gz"
+      sha256 "0d685d61d4ef3dd1aa6fcd618853ae8d986133f1e74b6af7ca300685149fe1c2"
 
       define_method(:install) do
         bin.install "ackbar"
@@ -37,8 +37,8 @@ class Ackbar < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/marcinbak/ackbar/releases/download/v20261210.06/ackbar_20261210.06_linux_amd64.tar.gz"
-      sha256 "43fa0b739ffddcaebe4491c86355423e5bf8de334c749511f16869a609d2ff12"
+      url "https://github.com/marcinbak/ackbar/releases/download/v20261212.01/ackbar_20261212.01_linux_amd64.tar.gz"
+      sha256 "72c42f416c62e5da02acde9cac7303f14b5fd5ce57732b04c270ab762ddf38b8"
       define_method(:install) do
         bin.install "ackbar"
         bin.install "ackbar-hook"
@@ -47,8 +47,8 @@ class Ackbar < Formula
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/marcinbak/ackbar/releases/download/v20261210.06/ackbar_20261210.06_linux_arm64.tar.gz"
-      sha256 "0002cad8651982a14199d2a1468f9b7118d6513c4b5811b9d468379a76faeca1"
+      url "https://github.com/marcinbak/ackbar/releases/download/v20261212.01/ackbar_20261212.01_linux_arm64.tar.gz"
+      sha256 "c4f1539aeae3701006590c9cf92df99e230634a194b079d99eff1322eb0ea5e3"
       define_method(:install) do
         bin.install "ackbar"
         bin.install "ackbar-hook"
