@@ -555,5 +555,56 @@ void main() {
       expect(find.byType(TerminalScreen), findsNothing);
       expect(find.byType(ChatScreen), findsNothing);
     });
+
+    testWidgets(
+        'AckbarApp consumes root "/" pushRouteInformation without stacking MainNavigationShell',
+        (tester) async {
+      await tester.pumpWidget(_buildRealAckbarApp());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(
+        find.byType(MainNavigationShell, skipOffstage: false),
+        findsOneWidget,
+      );
+
+      await _dispatchPlatformPushRouteInformation('/');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        find.byType(MainNavigationShell, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.byType(TerminalScreen), findsNothing);
+      expect(find.byType(ChatScreen), findsNothing);
+    });
+
+    testWidgets(
+        'AckbarApp pops an existing open session before presenting a deep-linked plan modal',
+        (tester) async {
+      await tester.pumpWidget(_buildRealAckbarApp());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await _dispatchPlatformPushRouteInformation(
+        'ackbar://session?id=claude-code:local:7771',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.byType(ChatScreen), findsOneWidget);
+
+      await _dispatchPlatformPushRouteInformation('ackbar://task?id=plan_123');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(
+        find.byType(MainNavigationShell, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.byType(ChatScreen), findsNothing);
+      expect(find.byType(PlanDiffViewerModal), findsOneWidget);
+    });
   });
 }

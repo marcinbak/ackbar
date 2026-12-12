@@ -30,32 +30,26 @@ class _AckbarAppState extends ConsumerState<AckbarApp>
     super.dispose();
   }
 
-  bool _enqueueDeepLink(String location) {
+  void _enqueueDeepLink(String location) {
     if (location.isEmpty || location == '/') {
-      return false;
+      return;
     }
     ref.read(pendingDeepLinkProvider.notifier).state = (
       seq: ++_deepLinkSeq,
       route: location,
     );
-    return true;
   }
 
   @override
   Future<bool> didPushRouteInformation(RouteInformation routeInformation) {
-    final location = routeInformation.uri.toString();
-    if (_enqueueDeepLink(location)) {
-      return Future.value(true);
-    }
-    return super.didPushRouteInformation(routeInformation);
+    _enqueueDeepLink(routeInformation.uri.toString());
+    return Future.value(true);
   }
 
   @override
   Future<bool> didPushRoute(String route) {
-    if (_enqueueDeepLink(route)) {
-      return Future.value(true);
-    }
-    return super.didPushRoute(route);
+    _enqueueDeepLink(route);
+    return Future.value(true);
   }
 
   @override

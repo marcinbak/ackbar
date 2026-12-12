@@ -7,7 +7,6 @@ import '../core/models/session.dart';
 import '../core/models/work_task.dart';
 import '../core/providers/fleet_providers.dart';
 import '../core/providers/workspace_providers.dart';
-import '../core/providers/tablet_workspace_provider.dart';
 import '../core/services/app_lifecycle_sync_observer.dart';
 import '../core/theme/app_colors.dart';
 import '../core/widgets/ackbar_bottom_nav.dart';
@@ -158,13 +157,13 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
   }
 
   void _presentDeepLinkSession(Session target) {
-    if (ResponsiveBreakpoints.isTablet(context)) {
-      ref.read(selectedTabletSessionProvider.notifier).state = target;
-      ref.read(mainTabNavIndexProvider.notifier).state = 0;
-    } else {
-      Navigator.of(context).popUntil((route) => route.isFirst);
-      SessionNavigator.openSession(context, ref, target);
-    }
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    SessionNavigator.openSession(context, ref, target);
+  }
+
+  void _presentDeepLinkPlan(PlanDocument plan) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    PlanDiffViewerModal.show(context, plan);
   }
 
   void _openSessionOrQueue(String sessionId) {
@@ -195,7 +194,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     }
     if (matchingPlan != null) {
       _pendingTaskId = null;
-      PlanDiffViewerModal.show(context, matchingPlan);
+      _presentDeepLinkPlan(matchingPlan);
       return;
     }
 
@@ -221,6 +220,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
           .where((d) => d.isMarkdown || d.contentMd.isNotEmpty)
           .firstOrNull;
       if (mdDeliv != null) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
         DeliverableMarkdownModal.show(context, mdDeliv);
         return;
       }
@@ -234,6 +234,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
               (worker.sessionId.isNotEmpty && s.nativeId == worker.sessionId))
           .firstOrNull;
       if (match != null && !match.isEnded) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
         SessionNavigator.openSession(context, ref, match);
         return;
       }
@@ -252,6 +253,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
             managed: true,
             name: '${worker.agent} @ ${worker.host}',
           );
+      Navigator.of(context).popUntil((route) => route.isFirst);
       SessionNavigator.openTranscript(context, targetSession,
           ref: ref, showOpenSessionAction: false);
       return;
@@ -295,7 +297,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
           _pendingTaskId = null;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
-              PlanDiffViewerModal.show(context, target);
+              _presentDeepLinkPlan(target);
             }
           });
           break;
