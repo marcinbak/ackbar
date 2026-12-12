@@ -52,7 +52,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **⏱️ Delayed & Rate-Limit Auto-Resume Prompts:** The composer includes a `⏱️` Schedule popover (`.btn-composer-schedule`) offering standard delays (+15m, +30m, +1h, +2h), custom delay prompts, and 1-click limit reset resume. Prompts can also be scheduled via `/delay <duration> <prompt>`. Queued delayed items display relative countdown badges (`⏳ Sends at HH:MM (in Xm)`) with a `[▶ Send Now]` trigger, and `card-rate-limit` cards render 1-click `[⏱️ Auto-Resume at HH:MM]` buttons.
 * **Auto-Healing Turn Recovery & Stream Reconnection (`chat.js`):** `chat.js` tracks `activeTurnId` and `lastStreamSeq`, hydrates `in_flight_turn.blocked` (`applyInFlightTurnMeta`), handles `interactive_block` and `control_resolved` SSE events, clears sending state on `isSessionBlocked`, and reconnects `/v1/sessions/chat/stream` (`?after_seq`, `?turn_id`) without duplicate prompts or layout flashes.
 * **Windowed NDJSON & SWR Cache ([`chat.js`](../web/js/chat.js), [`transcript-cache.js`](../web/js/transcript-cache.js)):** Renders cached tail or spinner, fetches `tail=25&include_subagents=false`, and loads `before` + `limit=25` pages.
-* **Chat DOM Preservation Across Tab Switches ([`tabs.js`](file:///Users/dev4u/Work/Ackbar/web/js/tabs.js), [`chat.js`](file:///Users/dev4u/Work/Ackbar/web/js/chat.js)):** Re-activating an open chat tab preserves existing rendered `.chat-msg` elements and reconciles new turns without DOM teardown.
+* **Chat DOM Preservation Across Tab Switches ([`tabs.js`](../web/js/tabs.js), [`chat.js`](../web/js/chat.js)):** Re-activating an open chat tab preserves existing rendered `.chat-msg` elements and reconciles new turns without DOM teardown.
 * **Collision-Safe Tab Identity Migration:** When a spawned session rotates from its temporary placeholder ID to its native agent conversation UUID (`old_id` $\rightarrow$ `id`), `tabs.js` and `chat.js` deduplicate open tabs by `id`, `old_id`, `tmux_name`, and `host + agent + native_id`, migrating the live tab and `chatStreamSessionId` in place without closing active `EventSource` streams or creating orphan DOM tabs.
 * **Tab Right-Click Context Menu:** Right-click any tab for quick lifecycle actions:
   * **✕ Close Tab:** Closes the target tab.
@@ -72,9 +72,9 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
   * `🛑` **FAILED:** Process crashed or error.
   * `◌` **STANDBY:** Unmanaged session or host disconnected.
 * **Unread vs. Read State Cue:** A pulsing dot indicates unread transitions to `BLOCKED` or `IDLE`. Focusing or clicking the session automatically marks it as read.
-* **O(1) Active Tab & Unread Selection ([`tree.js`](file:///Users/dev4u/Work/Ackbar/web/js/tree.js)):** Clicking a session updates `.active-tab` and `.session-unread` through dataset queries instead of wiping sidebar innerHTML.
-* **Coalesced Tree Rendering ([`tree.js`](file:///Users/dev4u/Work/Ackbar/web/js/tree.js)):** Coalesces high-frequency SSE and click tree rebuilds via RAF/100ms scheduler while preserving immediate synchronous renders for search and toggles.
-* **Batched Single-View Tab Swapping ([`tabs.js`](file:///Users/dev4u/Work/Ackbar/web/js/tabs.js)):** Single-view mode closes previous tabs in a single batch to prevent intermediate tab activations and layout thrash.
+* **O(1) Active Tab & Unread Selection ([`tree.js`](../web/js/tree.js)):** Clicking a session updates `.active-tab` and `.session-unread` through dataset queries instead of wiping sidebar innerHTML.
+* **Coalesced Tree Rendering ([`tree.js`](../web/js/tree.js)):** Coalesces high-frequency SSE and click tree rebuilds via RAF/100ms scheduler while preserving immediate synchronous renders for search and toggles.
+* **Batched Single-View Tab Swapping ([`tabs.js`](../web/js/tabs.js)):** Single-view mode closes previous tabs in a single batch to prevent intermediate tab activations and layout thrash.
 * **⏳ Later Section & Collapsible Parking:** Each project group and Unassigned folder contains a collapsible `⏳ Later` section for parked sessions. Sessions in Later are immune to auto-completion (`auto_done`) and auto-archival, and remain in Later during prompt interaction until explicitly moved to Active or Done.
 * **1-Click Conversation Resumption:** Ended turns can be resumed directly into a new tmux tab via right-click **`▶ Resume in Tmux`** or the details view button.
 * Context token usage meter (adapting dynamically to 200k, 1M, and 128k token limits).
@@ -237,7 +237,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 
 ## 4. Progressive Web App (PWA) Support
 
-The Web Dashboard includes a valid Web App Manifest (`internal/web/manifest.json`) and service worker hooks. You can install it as a standalone desktop app via Google Chrome, Arc, Edge, or Safari (*"Add to Dock / Install Ackbar"*).
+The Web Dashboard includes a valid Web App Manifest (`web/manifest.json`) and service worker hooks. You can install it as a standalone desktop app via Google Chrome, Arc, Edge, or Safari (*"Add to Dock / Install Ackbar"*).
 
 ---
 

@@ -63,7 +63,7 @@ Each agent has its own dedicated title resolver function and metadata extractor 
 4. **Tier 4: Fallback ID**
    * `Antigravity (<conversationId[:8]>)`
 5. **Headless ID Re-keying:**
-   * Resolves initial transient session UUIDs (`old_id`) to persistent conversation IDs via [`GetSessionByOldID`](file:///Users/dev4u/Work/Ackbar/internal/daemon/db.go).
+   * Resolves initial transient session UUIDs (`old_id`) to persistent conversation IDs via [`GetSessionByOldID`](../internal/daemon/db.go).
 
 ---
 

@@ -6,7 +6,7 @@
 [![Go Version](https://img.shields.io/badge/go-1.25+-00ADD8.svg)](https://golang.org)
 [![Pure Go SQLite](https://img.shields.io/badge/sqlite-CGO--free-blue.svg)](https://modernc.org/sqlite)
 [![Flutter](https://img.shields.io/badge/flutter-3.19+-02569B.svg)](https://flutter.dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-lightgrey.svg)]()
 
 ---
@@ -17,9 +17,9 @@
 
 ## 🧭 What is Ackbar?
 
-**Ackbar** is a unified developer control plane designed to monitor, organize, and interact with autonomous AI coding agents (**Claude Code**, **Google Antigravity**, **OpenAI Codex**) running across all your local workstations, remote GPU compute boxes, and cloud virtual machines.
+**Ackbar** is a unified developer control plane designed to monitor, organize, and interact with autonomous AI coding agents (**Claude Code**, **Google Antigravity**, **OpenAI Codex**, **xAI Grok**, and **OpenCode**) running across all your local workstations, remote GPU compute boxes, and cloud virtual machines.
 
-Ackbar brings your entire multi-agent fleet into a single pane of glass with real-time process supervision, context window token meters, conversational chat transcripts, in-place tmux terminal attachment, and single-tap unblocking.
+Ackbar brings your entire multi-agent fleet into a single pane of glass with real-time process supervision, headless execution, Work Board orchestration, context window token meters, conversational chat transcripts, in-place tmux terminal attachment, and single-tap unblocking.
 
 ---
 
@@ -78,6 +78,21 @@ A zero-dependency browser control plane served directly by `ackbard` (`http://12
 
 ---
 
+## ✨ Key Capabilities
+
+| Capability | Summary | Reference |
+| :--- | :--- | :--- |
+| **Headless Execution Mode** | Turn-by-turn detached streaming workers (default for MCP spawns) with live mode switching to `tmux`. | [Daemon Engine](docs/daemon.md#headless-execution-engine-internaldaemonheadlessgo) |
+| **Work & Fleet Kanban Board** | 4-pillar task board (`NEW`, `IN_PROGRESS`, `REVIEW`, `DONE`) with capability-aware host routing and PR merge. | [Work Overview](docs/work-overview/README.md) |
+| **Workspace Notes** | Keep-style scratchpads and checklists scoped by workspace or project with peer sync. | [Web Dashboard](docs/web.md) |
+| **Supervisor MCP Server** | Pure Go `ackbar mcp` server exposing task, session, host, workspace, and note tools. | [Voice & Supervisor](docs/voice-companion.md) |
+| **Multi-Account Profiles** | Isolate agent auth profiles (`ackbar account`) and assign per-workspace account defaults. | [Daemon Engine](docs/daemon.md) |
+| **Skills Sync** | Provision `ackbar-tasks` skills and sync shared skill repositories across agents (`ackbar agent setup`). | [Providers](docs/providers.md) |
+| **Push Notifications** | `ntfy.sh` alerts with `ackbar://` mobile deep-links when sessions block or enter review. | [Daemon Engine](docs/daemon.md) |
+| **Voice Companion** | Lazy 2-tier speech summaries, auto-read toggle, mic dictation, and commuter quick-reply chips. | [Voice Companion](docs/voice-companion.md) |
+
+---
+
 
 
 ## 🚦 Live Status Indicators
@@ -121,36 +136,66 @@ go build -o ~/.local/bin/ackbar ./cmd/ackbar
 go build -o ~/.local/bin/ackbar-hook ./cmd/ackbar-hook
 go build -o ~/.local/bin/ackbar-relay ./cmd/ackbar-relay
 
-# Start daemon
-ackbard
+# Start daemon (loopback-only; binds 0.0.0.0:7777 if -host is omitted)
+ackbard -host 127.0.0.1
 ```
 
 > 📖 **Full Distribution & Service Management Guide:** See [docs/distribution.md](docs/distribution.md).
-*Listens strictly on `127.0.0.1:7777` by default with SQLite state stored in `~/.config/ackbar/ackbard.db`.*
+
+### 2. Setup Hooks & Agents
+Configure agent lifecycle hooks, MCP servers, and shared skills:
+```bash
+# Install binaries to ~/.local/bin, configure hooks, and provision MCP + skills
+ackbar setup-hooks
+
+# Check or sync agent MCP and skills status anytime
+ackbar agent status
+ackbar agent setup
+```
+
+### 3. Start Daemon
+* **Homebrew:** `brew services start ackbar`
+* **Standalone:** Run `ackbard -host 127.0.0.1` (or `ackbar --no-tui`).
+
+*`ackbard` binds to `0.0.0.0:7777` by default with SQLite state in `~/.config/ackbar/ackbard.db`. Pass `-host 127.0.0.1` for localhost-only binding or set `ACKBAR_TOKEN` for authenticated access.*
 
 ### 4. Launch Your Interface of Choice
 * **Web GUI / CLI:** Run `ackbar` or open [http://127.0.0.1:7777](http://127.0.0.1:7777) in your browser.
 * **Mobile App:** Run `cd mobile && flutter run` (or install via TestFlight / APK).
 
+### CLI Subcommands (`ackbar`)
+
+| Command / Flag | Description |
+| :--- | :--- |
+| `web`, `gui` | Launch the Web GUI in your browser (default). |
+| `setup-hooks` | Install binaries and configure agent hooks, MCP, and skills. |
+| `setup-codesign` | Configure persistent macOS code signing for TCC permissions. |
+| `agent`, `agents` | Inspect status or provision agent MCP servers and skills. |
+| `account`, `accounts` | Manage multi-account agent profiles and authentication. |
+| `mcp` | Run the Ackbar Supervisor MCP server over stdio. |
+| `update`, `upgrade` | Update Ackbar binaries to the latest GitHub release. |
+| `check-update` | Check GitHub for newer Ackbar releases. |
+| `version` | Print version information and exit. |
+| `--no-tui` | Ensure `ackbard` is running without opening a browser tab. |
+
 ---
 
 ## 🔗 Adding Remote Hosts
 
-Ackbar aggregates multiple compute nodes using secure SSH tunnels (`ssh -L`) or Tailscale mesh networking without exposing ports to the public internet:
+Ackbar aggregates multiple compute nodes over **SSH tunnels**, **Tailscale**, **Cloudflare Tunnels**, or **`ackbar-relay`** outbound WebSocket tunnels with **`ACKBAR_TOKEN`** authentication:
 
-1. Run `ackbard` on your remote machine:
+1. Start `ackbard` on the remote machine bound to loopback with `ACKBAR_TOKEN` (`ackbar-relay` only authenticates daemon registration, so `ACKBAR_TOKEN` is still required alongside `-relay`):
    ```bash
-   ackbard -port 7777
+   ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -port 7777
    ```
-2. Establish an SSH tunnel from your local workstation:
-   ```bash
-   ssh -N -L 7778:127.0.0.1:7777 user@gpu-box
-   ```
+2. Connect using one of:
+   * **SSH Tunnel:** `ssh -N -L 7778:127.0.0.1:7777 user@gpu-box`
+   * **Tailscale / Cloudflare Tunnel / `ackbar-relay`:** Proxy via `tailscale serve` (or bind `-host <tailscale-ip>`), Cloudflare Tunnel, or outbound reverse relay (`ACKBAR_TOKEN="<secret>" ackbard -host 127.0.0.1 -relay wss://...`).
 3. Register the host in Ackbar:
-   * **Web:** Click **`+ Host`** in the navbar and enter `http://127.0.0.1:7778`.
-   * **Mobile:** Add host endpoint in the **Hosts** tab.
+   * **Web:** Click **`+ Host`** in the navbar and enter the endpoint (e.g. `http://127.0.0.1:7778`).
+   * **Mobile:** Add host endpoint and token in the **Hosts** tab.
 
-> 📖 **Architecture & Networking Details:** See [docs/architecture.md](docs/architecture.md).
+> 📖 **Networking & Security Details:** See [docs/networking-and-remote-access.md](docs/networking-and-remote-access.md) and [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -166,12 +211,14 @@ Comprehensive guides for every component and subsystem are available in the `doc
 * 🌍 **[Networking & Remote Access Guide](docs/networking-and-remote-access.md):** Connect across the internet via Cloudflare Tunnels, Ackbar Outbound Relay (`ackbar-relay`), Dynamic DNS/Caddy reverse proxies, or Tailscale mesh VPNs.
 * 🌐 **[Architecture & Networking Topology](docs/architecture.md):** Multi-host topology, SSH tunneling, and security model.
 * ⚙️ **[Daemon Engine & API Reference](docs/daemon.md):** REST endpoints, SQLite persistence, SSE streaming, and PTY multiplexer.
-* 🤖 **[Agent Providers & Token Limits](docs/providers.md):** Claude Code, Antigravity, and Codex integrations and token window calculation.
+* 🤖 **[Agent Providers & Token Limits](docs/providers.md):** Claude Code, Antigravity, Codex, Grok, and OpenCode integrations and token window calculation.
 * 🏷️ **[Session Naming & Caching](docs/session-naming.md):** Title resolution hierarchy and tiered metadata caching rules.
-* 🔨 **[Building & Testing](docs/building.md):** Prerequisites, build commands, and test suites.
-* 📦 **[Distribution & Upgrades](docs/distribution.md):** Packaging, Homebrew formulas, and GoReleaser automation.
+* 📋 **[Work & Fleet Overview Dashboard](docs/work-overview/README.md):** 4-pillar Kanban lifecycle, capability routing, and `ackbar mcp` tools.
 * 🎙️ **[Voice Companion & Audio Briefings](docs/voice-companion.md):** Conversational speech architecture and audio briefing pipeline.
-* 📋 **[Backlog: Blocker Push Notifications](docs/backlog-push-notifications.md):** Architecture trade-offs, `ntfy.sh` deep-linking, lock-screen actions, and implementation roadmap for mobile alerts.
+* 🔨 **[Building & Testing](docs/building.md):** Prerequisites, build commands, and test suites.
+* 🛠️ **[Development Workflow Manifest](docs/dev-workflow.md):** Verification tiers (`T0`–`T3`), worktree rules, and CI gates.
+* 📦 **[Distribution & Upgrades](docs/distribution.md):** Packaging, Homebrew formulas, and GoReleaser automation.
+* 🗺️ **[Backlog & Roadmap](docs/backlog.md):** Master feature roadmap and active milestones.
 
 ---
 
@@ -185,10 +232,10 @@ All contributions must follow our PR-based Git Worktree workflow and pass the te
 
 ## ⚖️ Trademarks
 
-All product and company names (Claude, OpenAI, Google) are trademarks™ or registered® trademarks of their respective holders. Use of them in Ackbar does not imply any affiliation with or endorsement by them.
+All product and company names (Claude, OpenAI, Google, xAI, OpenCode) are trademarks™ or registered® trademarks of their respective holders. Use of them in Ackbar does not imply any affiliation with or endorsement by them.
 
 ---
 
 ## 📄 License
 
-Ackbar is open-source software licensed under the **[MIT License](LICENSE)**.
+Ackbar is open-source software licensed under the **[Apache License 2.0](LICENSE)**.

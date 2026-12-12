@@ -6,7 +6,7 @@
 
 ## 1. Overview
 
-Ackbar's **Work & Fleet Overview Dashboard** provides high-level observability and lifecycle management across distributed AI programming agents running on local and remote machines. It unifies high-level task tracking (e.g. Jira/Linear/GitHub tracker tickets) with live agent session processes (Claude Code, Google Antigravity, OpenAI Codex).
+Ackbar's **Work & Fleet Overview Dashboard** provides high-level observability and lifecycle management across distributed AI programming agents running on local and remote machines. It unifies high-level task tracking (e.g. Jira/Linear/GitHub tracker tickets) with live agent session processes (Claude Code, Google Antigravity, OpenAI Codex, xAI Grok, OpenCode).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
