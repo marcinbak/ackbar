@@ -605,7 +605,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			}
 			// OAuth access tokens are confined strictly to /v1/mcp.
 			if path == "/v1/mcp" && s.db != nil {
-				if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, time.Now().Unix()); err == nil && oauthTok != nil {
+				if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, time.Now().Unix()); err == nil && oauthTok != nil && isValidMCPResource(s.publicOrigin(r), oauthTok.Resource) {
 					next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), oauthTok.Scope, true)))
 					return
 				}

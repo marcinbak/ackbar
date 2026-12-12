@@ -80,6 +80,40 @@ func (s *Server) SetPublicURL(raw string) {
 	s.publicURL = strings.TrimRight(strings.TrimSpace(raw), "/")
 }
 
+func isLoopbackRemoteAddr(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isValidHTTPHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c == 0x7f || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidMCPResource(origin, raw string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return true
+	}
+	base := strings.TrimRight(strings.TrimSpace(origin), "/")
+	return trimmed == base+"/v1/mcp" || trimmed == base
+}
+
 func (s *Server) publicOrigin(r *http.Request) string {
 	configured := strings.TrimRight(strings.TrimSpace(s.publicURL), "/")
 	if configured == "" {
@@ -96,10 +130,17 @@ func (s *Server) publicOrigin(r *http.Request) string {
 		if r.TLS != nil {
 			scheme = "https"
 		}
-		if proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); proto == "https" || proto == "http" {
-			scheme = proto
+		// Only trust X-Forwarded-Proto when proxied through loopback, reading the rightmost hop.
+		if isLoopbackRemoteAddr(r) {
+			if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
+				parts := strings.Split(xfp, ",")
+				proto := strings.ToLower(strings.TrimSpace(parts[len(parts)-1]))
+				if proto == "https" || proto == "http" {
+					scheme = proto
+				}
+			}
 		}
-		if host := strings.TrimSpace(r.Host); host != "" {
+		if host := strings.TrimSpace(r.Host); isValidHTTPHost(host) {
 			return scheme + "://" + host
 		}
 	}
@@ -160,6 +201,9 @@ func (l *oauthRateLimiter) allow(bucket, ip string, limit int, window time.Durat
 			}
 		}
 	}
+	if _, exists := l.entries[key]; !exists && len(l.entries) >= 4096 {
+		key = bucket + "|overflow"
+	}
 
 	times := l.entries[key]
 	kept := times[:0]
@@ -177,6 +221,21 @@ func (l *oauthRateLimiter) allow(bucket, ip string, limit int, window time.Durat
 }
 
 func requestClientIP(r *http.Request) string {
+	if isLoopbackRemoteAddr(r) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if ip := net.ParseIP(cfIP); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if ip := net.ParseIP(strings.TrimSpace(parts[i])); ip != nil && !ip.IsLoopback() {
+					return ip.String()
+				}
+			}
+		}
+	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
 	if err == nil && host != "" {
 		return host
@@ -303,6 +362,7 @@ func (s *Server) handleOAuthProtectedResource(w http.ResponseWriter, r *http.Req
 	}
 	origin := s.publicOrigin(r)
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"resource":                 origin + "/v1/mcp",
 		"authorization_servers":    []string{origin},
@@ -322,6 +382,7 @@ func (s *Server) handleOAuthAuthorizationServer(w http.ResponseWriter, r *http.R
 	}
 	origin := s.publicOrigin(r)
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"issuer":                                origin,
 		"authorization_endpoint":                origin + "/oauth/authorize",
@@ -331,7 +392,7 @@ func (s *Server) handleOAuthAuthorizationServer(w http.ResponseWriter, r *http.R
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
-		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post"},
+		"token_endpoint_auth_methods_supported": []string{"none"},
 		"scopes_supported":                      []string{OAuthScopeRead, OAuthScopeControl},
 	})
 }
@@ -377,8 +438,8 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	if authMethod == "" {
 		authMethod = "none"
 	}
-	if authMethod != "none" && authMethod != "client_secret_post" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "Unsupported token_endpoint_auth_method")
+	if authMethod != "none" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "Only token_endpoint_auth_method 'none' is supported")
 		return
 	}
 
@@ -401,7 +462,11 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 		TokenEndpointAuthMethod: authMethod,
 		CreatedAt:               now,
 	}
-	if err := s.db.SaveOAuthClient(client, oauthMaxClients); err != nil {
+	if err := s.db.SaveOAuthClient(client, oauthMaxClients, now); err != nil {
+		if errors.Is(err, ErrOAuthClientCapacity) {
+			writeOAuthError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Client registration capacity reached")
+			return
+		}
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Failed to persist client")
 		return
 	}
@@ -452,7 +517,7 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
   .radio-opt { display: block; border: 1px solid #33312d; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; font-size: 14px; }
   .radio-opt small { display: block; color: #a5a096; font-size: 12px; margin-top: 2px; }
   input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #3d3a35; background: #141413; color: #f5f3ee; font-size: 14px; }
-  .actions { display: flex; gap: 10px; margin-top: 20px; }
+  .actions { display: flex; flex-direction: row-reverse; gap: 10px; margin-top: 20px; }
   button { flex: 1; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; }
   button.approve { background: #d97757; color: #141413; }
   button.deny { background: #2d2b28; color: #f5f3ee; border: 1px solid #44413c; }
@@ -490,8 +555,8 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
       <input id="token" name="token" type="password" autocomplete="current-password" placeholder="Enter your daemon token">
     </div>
     <div class="actions">
-      <button type="submit" name="action" value="deny" class="deny">Deny</button>
       <button type="submit" name="action" value="approve" class="approve">Approve</button>
+      <button type="submit" name="action" value="deny" class="deny">Deny</button>
     </div>
   </form>
 </div>
@@ -516,10 +581,14 @@ func (s *Server) renderOAuthConsent(w http.ResponseWriter, r *http.Request, stat
 		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 	})
+	csp := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+	if u, err := url.Parse(view.RedirectURI); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		csp = fmt.Sprintf("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' %s://%s", u.Scheme, u.Host)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", csp)
 	w.WriteHeader(status)
 	_ = oauthConsentTemplate.Execute(w, view)
 }
@@ -536,6 +605,10 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	var getParam func(string) string
 	if r.Method == http.MethodGet {
+		if !s.oauthLimiter.allow("authorize_get", requestClientIP(r), 30, time.Minute) {
+			http.Error(w, "Too many authorization requests", http.StatusTooManyRequests)
+			return
+		}
 		q := r.URL.Query()
 		getParam = q.Get
 	} else {
@@ -548,7 +621,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid form payload", http.StatusBadRequest)
 			return
 		}
-		getParam = r.FormValue
+		getParam = r.PostFormValue
 	}
 
 	clientID := strings.TrimSpace(getParam("client_id"))
@@ -589,6 +662,10 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "PKCE S256 (code_challenge and code_challenge_method=S256) is required", http.StatusBadRequest)
 		return
 	}
+	if !isValidMCPResource(s.publicOrigin(r), resource) {
+		http.Error(w, "invalid_target: resource does not match this MCP server", http.StatusBadRequest)
+		return
+	}
 
 	redirectHost := redirectURI
 	if parsed, err := url.Parse(redirectURI); err == nil && parsed.Host != "" {
@@ -618,7 +695,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify single-use CSRF token against cookie and server store.
-	formCSRF := r.FormValue("csrf_token")
+	formCSRF := r.PostFormValue("csrf_token")
 	cookieCSRF := ""
 	if c, err := r.Cookie(oauthCSRFCookieName); err == nil {
 		cookieCSRF = c.Value
@@ -628,7 +705,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.EqualFold(r.FormValue("action"), "deny") {
+	if strings.EqualFold(r.PostFormValue("action"), "deny") {
 		redirectOAuthCallback(w, r, redirectURI, url.Values{
 			"error":             {"access_denied"},
 			"error_description": {"User denied authorization"},
@@ -636,7 +713,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	submittedToken := r.FormValue("token")
+	submittedToken := r.PostFormValue("token")
 	if !constantTimeEqual(submittedToken, s.activeToken()) {
 		view.ErrorMessage = "Invalid ACKBAR_TOKEN. Try again."
 		s.renderOAuthConsent(w, r, http.StatusUnauthorized, view)
@@ -769,6 +846,14 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}
+		reqResource := strings.TrimRight(strings.TrimSpace(params["resource"]), "/")
+		recResource := strings.TrimRight(strings.TrimSpace(rec.Resource), "/")
+		if reqResource != "" {
+			if !isValidMCPResource(s.publicOrigin(r), reqResource) || (recResource != "" && reqResource != recResource) {
+				writeOAuthError(w, http.StatusBadRequest, "invalid_target", "Resource mismatch")
+				return
+			}
+		}
 
 		familyID, err := randomOAuthHex(16)
 		if err != nil {
@@ -839,6 +924,14 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			_ = s.db.RevokeOAuthToken(newRefresh)
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Client mismatch")
 			return
+		}
+		if reqResource := strings.TrimRight(strings.TrimSpace(params["resource"]), "/"); reqResource != "" {
+			tokResource := strings.TrimRight(strings.TrimSpace(tok.Resource), "/")
+			if !isValidMCPResource(s.publicOrigin(r), reqResource) || (tokResource != "" && reqResource != tokResource) {
+				_ = s.db.RevokeOAuthToken(newRefresh)
+				writeOAuthError(w, http.StatusBadRequest, "invalid_target", "Resource mismatch")
+				return
+			}
 		}
 
 		writeOAuthTokenResponse(w, newAccess, newRefresh, tok.Scope)

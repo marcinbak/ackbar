@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"ackbar/internal/mcp"
 )
@@ -547,5 +550,306 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 				t.Errorf("expected 401 for OAuth token on %s %s, got %d", ep.method, ep.path, r.StatusCode)
 			}
 		}
+	}
+}
+
+func TestOAuthHardeningFixes(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	t.Setenv("ACKBAR_PUBLIC_URL", "")
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	const daemonToken = "hardening-secret-token"
+	srv := NewServer(db)
+	srv.SetToken(daemonToken)
+	srv.SetPublicURL("https://mcp.example.com")
+	mux := srv.Mux()
+
+	// 1 & 2. Discovery Cache-Control: no-store and token_endpoint_auth_methods_supported == ["none"]
+	for _, path := range []string{"/.well-known/oauth-protected-resource/v1/mcp", "/.well-known/oauth-authorization-server"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", path, rec.Code)
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: expected Cache-Control: no-store, got %q", path, rec.Header().Get("Cache-Control"))
+		}
+		if path == "/.well-known/oauth-authorization-server" {
+			var meta struct {
+				AuthMethods []string `json:"token_endpoint_auth_methods_supported"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &meta)
+			if len(meta.AuthMethods) != 1 || meta.AuthMethods[0] != "none" {
+				t.Fatalf("expected token_endpoint_auth_methods_supported=[\"none\"], got %v", meta.AuthMethods)
+			}
+		}
+	}
+
+	// 2b. DCR rejects client_secret_post
+	badAuthMethod := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"C","redirect_uris":["https://claude.ai/cb"],"token_endpoint_auth_method":"client_secret_post"}`))
+	badAuthMethod.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, badAuthMethod)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for client_secret_post, got %d", rec.Code)
+	}
+
+	// Register valid client
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, dcrReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("DCR failed: %d", rec.Code)
+	}
+	var dcr struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &dcr)
+
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	challenge := pkceS256(verifier)
+	redirectURI := "https://claude.ai/api/mcp/auth_callback"
+
+	// 1 & 9. Consent CSP includes redirect_uri origin; Approve appears before Deny in DOM
+	authQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"resource":              {"https://mcp.example.com/v1/mcp"},
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQ.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /oauth/authorize: expected 200, got %d", rec.Code)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "form-action 'self' https://claude.ai") {
+		t.Fatalf("CSP missing redirect_uri origin in form-action: %q", csp)
+	}
+	htmlBody := rec.Body.String()
+	approveIdx := strings.Index(htmlBody, `value="approve"`)
+	denyIdx := strings.Index(htmlBody, `value="deny"`)
+	if approveIdx < 0 || denyIdx < 0 || approveIdx > denyIdx {
+		t.Fatalf("expected Approve button before Deny in DOM order (approve=%d deny=%d)", approveIdx, denyIdx)
+	}
+	csrfCookie := rec.Result().Cookies()[0]
+	csrfTok := extractCSRFToken(t, htmlBody)
+
+	// 7. POST /oauth/authorize ignores token in URL query string (PostFormValue only)
+	postVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read"},
+		"resource":              {"https://mcp.example.com/v1/mcp"},
+		"csrf_token":            {csrfTok},
+		"action":                {"approve"},
+	}
+	qsTokenReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize?token="+url.QueryEscape(daemonToken), strings.NewReader(postVals.Encode()))
+	qsTokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	qsTokenReq.AddCookie(csrfCookie)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, qsTokenReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when token supplied only in query string, got %d", rec.Code)
+	}
+
+	// 10. RFC 8707 resource validation in authorize, token, and authMiddleware
+	badResQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"resource":              {"https://evil.example.com/v1/mcp"},
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+badResQ.Encode(), nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mismatched resource on authorize, got %d", rec.Code)
+	}
+
+	// Approve with valid resource, then exchange with mismatched resource -> 400 invalid_target
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQ.Encode(), nil))
+	csrfCookie = rec.Result().Cookies()[0]
+	csrfTok = extractCSRFToken(t, rec.Body.String())
+	postVals.Set("csrf_token", csrfTok)
+	postVals.Set("token", daemonToken)
+	okPost := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(postVals.Encode()))
+	okPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okPost.AddCookie(csrfCookie)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, okPost)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 on valid approve, got %d", rec.Code)
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	code := loc.Query().Get("code")
+
+	badTokVals := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {dcr.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+		"resource":      {"https://evil.example.com/v1/mcp"},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(badTokVals.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_target") {
+		t.Fatalf("expected 400 invalid_target on mismatched token resource, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Token bound to foreign resource in DB is rejected by authMiddleware with 401
+	foreignTok := "ackbar_at_foreign_resource_tok"
+	now := time.Now().Unix()
+	if err := db.SaveOAuthTokenPair(foreignTok, "ackbar_rt_foreign", "fam-foreign", dcr.ClientID, OAuthScopeRead, "https://other.example.com/v1/mcp", now+3600, now+7200, now); err != nil {
+		t.Fatalf("SaveOAuthTokenPair: %v", err)
+	}
+	mcpReq := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+foreignTok)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, mcpReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for token bound to foreign resource, got %d", rec.Code)
+	}
+
+	// 6. Rate-limit GET /oauth/authorize after 30 req/min
+	for i := 0; i < 31; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQ.Encode(), nil)
+		r.RemoteAddr = "198.51.100.10:12345"
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		if i < 30 && rr.Code != http.StatusOK {
+			t.Fatalf("GET authorize attempt %d: expected 200, got %d", i, rr.Code)
+		}
+		if i == 30 && rr.Code != http.StatusTooManyRequests {
+			t.Fatalf("GET authorize attempt 31: expected 429, got %d", rr.Code)
+		}
+	}
+}
+
+func TestOAuthPublicOriginAndProxyClientIP(t *testing.T) {
+	t.Setenv("ACKBAR_PUBLIC_URL", "")
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv := NewServer(db)
+
+	// Loopback proxy: trusts rightmost X-Forwarded-Proto
+	r1 := httptest.NewRequest(http.MethodGet, "http://ackbar.example.com/v1/mcp", nil)
+	r1.RemoteAddr = "127.0.0.1:54321"
+	r1.Header.Set("X-Forwarded-Proto", "http, https")
+	if got := srv.publicOrigin(r1); got != "https://ackbar.example.com" {
+		t.Fatalf("expected https://ackbar.example.com, got %q", got)
+	}
+
+	// Non-loopback RemoteAddr: ignores spoofed X-Forwarded-Proto
+	r2 := httptest.NewRequest(http.MethodGet, "http://ackbar.example.com/v1/mcp", nil)
+	r2.RemoteAddr = "203.0.113.5:54321"
+	r2.Header.Set("X-Forwarded-Proto", "https")
+	if got := srv.publicOrigin(r2); got != "http://ackbar.example.com" {
+		t.Fatalf("expected http://ackbar.example.com for non-loopback, got %q", got)
+	}
+
+	// Invalid Host header falls back to 127.0.0.1:7777
+	r3 := httptest.NewRequest(http.MethodGet, "/v1/mcp", nil)
+	r3.RemoteAddr = "127.0.0.1:54321"
+	r3.Host = "evil.com/path"
+	if got := srv.publicOrigin(r3); got != "http://127.0.0.1:7777" {
+		t.Fatalf("expected fallback origin on invalid Host, got %q", got)
+	}
+
+	// Proxy-aware requestClientIP
+	p1 := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
+	p1.RemoteAddr = "127.0.0.1:1111"
+	p1.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	p1.Header.Set("X-Forwarded-For", "198.51.100.1, 198.51.100.2")
+	if got := requestClientIP(p1); got != "198.51.100.77" {
+		t.Fatalf("expected CF-Connecting-IP 198.51.100.77, got %q", got)
+	}
+
+	p2 := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
+	p2.RemoteAddr = "127.0.0.1:1111"
+	p2.Header.Set("X-Forwarded-For", "198.51.100.1, 198.51.100.2, 127.0.0.1")
+	if got := requestClientIP(p2); got != "198.51.100.2" {
+		t.Fatalf("expected rightmost non-loopback XFF 198.51.100.2, got %q", got)
+	}
+
+	p3 := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
+	p3.RemoteAddr = "203.0.113.9:4444"
+	p3.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	if got := requestClientIP(p3); got != "203.0.113.9" {
+		t.Fatalf("expected RemoteAddr IP 203.0.113.9 for non-loopback, got %q", got)
+	}
+}
+
+func TestOAuthClientEvictionProtectsActiveClientsAndRateLimiterCap(t *testing.T) {
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Now().Unix()
+	c1 := &OAuthClient{ClientID: "cli_active", ClientName: "Active", RedirectURIs: []string{"https://claude.ai/cb"}, TokenEndpointAuthMethod: "none", CreatedAt: now - 100}
+	c2 := &OAuthClient{ClientID: "cli_idle", ClientName: "Idle", RedirectURIs: []string{"https://claude.ai/cb"}, TokenEndpointAuthMethod: "none", CreatedAt: now - 50}
+	if err := db.SaveOAuthClient(c1, 2, now); err != nil {
+		t.Fatalf("SaveOAuthClient c1: %v", err)
+	}
+	if err := db.SaveOAuthClient(c2, 2, now); err != nil {
+		t.Fatalf("SaveOAuthClient c2: %v", err)
+	}
+	// Give c1 an active unrevoked unexpired token
+	if err := db.SaveOAuthTokenPair("at1", "rt1", "fam1", c1.ClientID, OAuthScopeRead, "", now+3600, now+7200, now); err != nil {
+		t.Fatalf("SaveOAuthTokenPair: %v", err)
+	}
+
+	// Inserting c3 with maxClients=2 must evict c2 (idle), NOT c1 (active even though older)
+	c3 := &OAuthClient{ClientID: "cli_new", ClientName: "New", RedirectURIs: []string{"https://claude.ai/cb"}, TokenEndpointAuthMethod: "none", CreatedAt: now}
+	if err := db.SaveOAuthClient(c3, 2, now); err != nil {
+		t.Fatalf("SaveOAuthClient c3: %v", err)
+	}
+	if got, _ := db.GetOAuthClient(c1.ClientID); got == nil {
+		t.Fatalf("active client %s was evicted", c1.ClientID)
+	}
+	if got, _ := db.GetOAuthClient(c2.ClientID); got != nil {
+		t.Fatalf("idle client %s should have been evicted", c2.ClientID)
+	}
+
+	// Give c3 an active token too; inserting c4 must return ErrOAuthClientCapacity
+	if err := db.SaveOAuthTokenPair("at3", "rt3", "fam3", c3.ClientID, OAuthScopeRead, "", now+3600, now+7200, now); err != nil {
+		t.Fatalf("SaveOAuthTokenPair c3: %v", err)
+	}
+	c4 := &OAuthClient{ClientID: "cli_overflow", ClientName: "Overflow", RedirectURIs: []string{"https://claude.ai/cb"}, TokenEndpointAuthMethod: "none", CreatedAt: now + 1}
+	if err := db.SaveOAuthClient(c4, 2, now); !errors.Is(err, ErrOAuthClientCapacity) {
+		t.Fatalf("expected ErrOAuthClientCapacity, got %v", err)
+	}
+
+	// Rate limiter hard cap at 4096 active keys routes unseen IPs to overflow bucket
+	lim := newOAuthRateLimiter()
+	for i := 0; i < 4096; i++ {
+		lim.allow("tok", fmt.Sprintf("10.0.%d.%d", i/256, i%256), 10, time.Minute)
+	}
+	lim.allow("tok", "198.51.100.200", 1, time.Minute)
+	if lim.allow("tok", "198.51.100.201", 1, time.Minute) {
+		t.Fatalf("expected overflow bucket to enforce limit across unseen IPs when map at cap")
+	}
+	if len(lim.entries) > 4097 {
+		t.Fatalf("rate limiter map exceeded hard cap: %d", len(lim.entries))
 	}
 }

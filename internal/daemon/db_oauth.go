@@ -10,10 +10,11 @@ import (
 )
 
 var (
-	ErrOAuthCodeInvalid  = errors.New("invalid or expired authorization code")
-	ErrOAuthTokenInvalid = errors.New("invalid refresh token")
-	ErrOAuthTokenExpired = errors.New("expired refresh token")
-	ErrOAuthTokenReused  = errors.New("refresh token reuse detected")
+	ErrOAuthCodeInvalid    = errors.New("invalid or expired authorization code")
+	ErrOAuthTokenInvalid   = errors.New("invalid refresh token")
+	ErrOAuthTokenExpired   = errors.New("expired refresh token")
+	ErrOAuthTokenReused    = errors.New("refresh token reuse detected")
+	ErrOAuthClientCapacity = errors.New("oauth client registration capacity reached")
 )
 
 type OAuthClient struct {
@@ -91,7 +92,7 @@ func hashOAuthSecret(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (d *DB) SaveOAuthClient(c *OAuthClient, maxClients int) error {
+func (d *DB) SaveOAuthClient(c *OAuthClient, maxClients int, now int64) error {
 	if d == nil || d.db == nil {
 		return errors.New("database not initialized")
 	}
@@ -108,23 +109,42 @@ func (d *DB) SaveOAuthClient(c *OAuthClient, maxClients int) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if maxClients > 0 {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM oauth_clients`).Scan(&count); err != nil {
+			return err
+		}
+		if count >= maxClients {
+			toEvict := count - maxClients + 1
+			if _, err := tx.Exec(
+				`DELETE FROM oauth_clients WHERE client_id IN (
+					SELECT c.client_id FROM oauth_clients c
+					WHERE NOT EXISTS (
+						SELECT 1 FROM oauth_tokens t
+						WHERE t.client_id = c.client_id AND t.revoked = 0 AND t.expires_at >= ?
+					)
+					ORDER BY c.created_at ASC
+					LIMIT ?
+				)`,
+				now, toEvict,
+			); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM oauth_clients`).Scan(&count); err != nil {
+				return err
+			}
+			if count >= maxClients {
+				return ErrOAuthClientCapacity
+			}
+		}
+	}
+
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO oauth_clients (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, created_at)
 		 VALUES (?, ?, ?, ?, ?)`,
 		c.ClientID, c.ClientName, string(urisJSON), c.TokenEndpointAuthMethod, c.CreatedAt,
 	); err != nil {
 		return err
-	}
-
-	if maxClients > 0 {
-		if _, err := tx.Exec(
-			`DELETE FROM oauth_clients WHERE client_id IN (
-				SELECT client_id FROM oauth_clients ORDER BY created_at DESC LIMIT -1 OFFSET ?
-			)`,
-			maxClients,
-		); err != nil {
-			return err
-		}
 	}
 
 	return tx.Commit()
