@@ -95,7 +95,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/sessions/mark-read` | Marks a session as read (`is_unread = false`), clearing visual unread cues. |
 | `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (`format=ndjson` with `tail`/`before`/`limit`, `include_subagents`, `max_chars`, `offset`, `char_offset`, `role`, gzip, tmux fallback). |
 | `POST` | `/v1/uploads` | Uploads allowed images (including `HEIC`/`HEIF`), `PDF`, text/HTML, and XML/JSON/YAML/CSV attachments to `/tmp/ackbar-uploads/` ([`upload.go`](../internal/daemon/upload.go)). |
-| `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, `workspaces_root`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, handover, `ntfy_*`). |
+| `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, `workspaces_root`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, `web_chat_width`, handover, `ntfy_*`). |
 | `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite (supports `propagate_ntfy: "true"` to push `ntfy_topic` and `ntfy_server` to all connected fleet hosts). |
 | `POST` | `/v1/notifications/test` | Dispatches an immediate test push notification to `ntfy.sh` (or custom server) to verify mobile/desktop configuration. |
 | `GET` | `/v1/nodes` | Returns configured logical tree nodes and custom groups with host paths (supports `?federated=true`). |
@@ -277,7 +277,8 @@ When long-running autonomous sessions consume significant token context (`contex
 * `handover_threshold_pct`: Integer between `10` and `95` (default: `"60"`) — context window threshold for triggering warnings and quick-action chips.
 * `later_collapsed_by_default`: `"true"` | `"false"` (default: `"false"`) — whether the ⏳ Later subsections start collapsed by default.
 * `hide_session_tabs`: `"true"` | `"false"` (default: `"false"`) — hides the Web UI top session tab bar (`.tab-strip-wrapper`) and enables Single-View Mode where opening a session replaces the previously open view.
-* `web_theme`: `"warm-dark"` | `"paper-light"` | `"high-contrast-dark"` (default: `"warm-dark"`) — Web UI preset normalized by [`normalizeWebTheme`](../internal/daemon/server.go#L943-L950).
+* `web_theme`: `"warm-dark"` | `"paper-light"` | `"high-contrast-dark"` (default: `"warm-dark"`) — Web UI preset normalized by [`normalizeWebTheme`](../internal/daemon/server.go#L980-L987).
+* `web_chat_width`: `"narrow"` (`1×`) | `"medium"` (`1.5×`) | `"wide"` (`2×`) | `"fill"` (`100%`) (default: `"narrow"`) — conversation width normalized by [`normalizeWebChatWidth`](../internal/daemon/server.go#L989-L996).
 * `workspaces_root`: Path (default: `~/Ackbar/workspaces`) — root directory for managed checkouts; rejects `/`, `$HOME`, temp dirs, and sensitive dotfiles.
 
 ---
