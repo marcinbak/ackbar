@@ -986,6 +986,15 @@ func normalizeWebTheme(theme string) string {
 	}
 }
 
+func normalizeWebChatWidth(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "narrow", "medium", "wide", "fill":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "narrow"
+	}
+}
+
 func (s *Server) populateDefaultSettings(settings map[string]string) map[string]string {
 	if settings == nil {
 		settings = make(map[string]string)
@@ -1002,6 +1011,7 @@ func (s *Server) populateDefaultSettings(settings map[string]string) map[string]
 		"hide_session_tabs":           "false",
 		"ntfy_server":                 "https://ntfy.sh",
 		"ntfy_topic":                  "",
+		"web_chat_width":              "narrow",
 		"web_theme":                   "warm-dark",
 		"workspaces_root":             defaultWorkspacesRoot,
 	}
@@ -1014,6 +1024,7 @@ func (s *Server) populateDefaultSettings(settings map[string]string) map[string]
 		settings["workspaces_root"] = defaultWorkspacesRoot
 	}
 	settings["web_theme"] = normalizeWebTheme(settings["web_theme"])
+	settings["web_chat_width"] = normalizeWebChatWidth(settings["web_chat_width"])
 	settings["host_name"] = s.HostName()
 	if disp := s.DisplayName(); !strings.EqualFold(disp, "local") {
 		settings["display_name"] = disp
@@ -1052,6 +1063,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if theme, ok := req["web_theme"]; ok {
 			req["web_theme"] = normalizeWebTheme(theme)
+		}
+		if width, ok := req["web_chat_width"]; ok {
+			req["web_chat_width"] = normalizeWebChatWidth(width)
 		}
 		if rawRoot, ok := req["workspaces_root"]; ok {
 			cleanedRoot, err := s.validateWorkspacesRootSetting(rawRoot)

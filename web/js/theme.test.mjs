@@ -9,7 +9,14 @@ import {
   resolveThemeId,
   getStoredThemeId,
   getActiveThemeId,
-  applyTheme
+  applyTheme,
+  CHAT_WIDTH_STORAGE_KEY,
+  DEFAULT_CHAT_WIDTH_ID,
+  CHAT_WIDTHS,
+  resolveChatWidthId,
+  getStoredChatWidthId,
+  getActiveChatWidthId,
+  applyChatWidth
 } from './theme.js';
 
 function createMockDoc(initialTheme = '') {
@@ -181,6 +188,106 @@ test('applyTheme is safe in non-DOM environments and when storage throws on writ
   );
 });
 
+test('CHAT_WIDTHS defines the 4 ordered presets with expected metadata', () => {
+  assert.equal(CHAT_WIDTH_STORAGE_KEY, 'ackbar.web_chat_width');
+  assert.equal(DEFAULT_CHAT_WIDTH_ID, 'narrow');
+  assert.equal(Array.isArray(CHAT_WIDTHS), true);
+  assert.deepEqual(CHAT_WIDTHS, [
+    { id: 'narrow', label: 'Narrow', scale: '1×', description: 'Focused reading column' },
+    { id: 'medium', label: 'Medium', scale: '1.5×', description: 'Balanced wider layout' },
+    { id: 'wide', label: 'Wide', scale: '2×', description: 'Expansive multi-column view' },
+    { id: 'fill', label: 'Fill', scale: '100%', description: 'Full viewport width' }
+  ]);
+});
+
+test('resolveChatWidthId accepts valid widths and falls back to narrow for invalid or XSS strings', () => {
+  for (const valid of ['narrow', 'medium', 'wide', 'fill']) {
+    assert.equal(resolveChatWidthId(valid), valid);
+  }
+
+  for (const invalid of [
+    '',
+    ' ',
+    'wide ',
+    'WIDE',
+    'unknown',
+    null,
+    undefined,
+    123,
+    {},
+    'toString',
+    '__proto__',
+    'constructor',
+    '<script>alert(1)</script>',
+    'wide" onmouseover="alert(1)'
+  ]) {
+    assert.equal(resolveChatWidthId(invalid), DEFAULT_CHAT_WIDTH_ID);
+  }
+});
+
+test('getStoredChatWidthId and getActiveChatWidthId handle missing, valid, invalid, and throwing inputs', () => {
+  assert.equal(getStoredChatWidthId(null), DEFAULT_CHAT_WIDTH_ID);
+  assert.equal(getStoredChatWidthId(createMockStorage()), DEFAULT_CHAT_WIDTH_ID);
+  assert.equal(
+    getStoredChatWidthId(createMockStorage({ [CHAT_WIDTH_STORAGE_KEY]: 'wide' })),
+    'wide'
+  );
+  assert.equal(
+    getStoredChatWidthId(createMockStorage({ [CHAT_WIDTH_STORAGE_KEY]: '<script>xss</script>' })),
+    DEFAULT_CHAT_WIDTH_ID
+  );
+  assert.equal(
+    getStoredChatWidthId({
+      getItem() {
+        throw new Error('SecurityError');
+      }
+    }),
+    DEFAULT_CHAT_WIDTH_ID
+  );
+
+  assert.equal(getActiveChatWidthId(null), DEFAULT_CHAT_WIDTH_ID);
+  assert.equal(getActiveChatWidthId(createMockDoc()), DEFAULT_CHAT_WIDTH_ID);
+  const wideDoc = createMockDoc();
+  wideDoc.documentElement.dataset.chatWidth = 'wide';
+  assert.equal(getActiveChatWidthId(wideDoc), 'wide');
+  const invalidDoc = createMockDoc();
+  invalidDoc.documentElement.dataset.chatWidth = 'bogus';
+  assert.equal(getActiveChatWidthId(invalidDoc), DEFAULT_CHAT_WIDTH_ID);
+});
+
+test('applyChatWidth updates dataset.chatWidth, respects persist option, and handles restricted storage', () => {
+  const doc = createMockDoc();
+  const storage = createMockStorage();
+
+  const preview = applyChatWidth('medium', { persist: false, doc, storage });
+  assert.equal(preview, 'medium');
+  assert.equal(doc.documentElement.dataset.chatWidth, 'medium');
+  assert.equal(storage.setCalls.length, 0);
+
+  const persistedDefault = applyChatWidth('wide', { doc, storage });
+  assert.equal(persistedDefault, 'wide');
+  assert.equal(doc.documentElement.dataset.chatWidth, 'wide');
+  assert.deepEqual(storage.setCalls, [[CHAT_WIDTH_STORAGE_KEY, 'wide']]);
+
+  const fallback = applyChatWidth('<img src=x onerror=alert(1)>', { persist: true, doc, storage });
+  assert.equal(fallback, 'narrow');
+  assert.equal(doc.documentElement.dataset.chatWidth, 'narrow');
+  assert.deepEqual(storage.setCalls, [
+    [CHAT_WIDTH_STORAGE_KEY, 'wide'],
+    [CHAT_WIDTH_STORAGE_KEY, 'narrow']
+  ]);
+
+  const throwingStorage = {
+    setItem() {
+      throw new Error('QuotaExceededError');
+    }
+  };
+  assert.equal(
+    applyChatWidth('fill', { persist: true, doc: null, storage: throwingStorage }),
+    'fill'
+  );
+});
+
 test('index.html inline head script applies stored theme before style.css loads', async () => {
   const html = await fs.readFile(new URL('../index.html', import.meta.url), 'utf8');
   const styleLinkIdx = html.indexOf('<link rel="stylesheet" href="/style.css">');
@@ -189,22 +296,30 @@ test('index.html inline head script applies stored theme before style.css loads'
   assert.ok(scriptMatch, 'expected inline theme script in <head> before style.css');
 
   const doc = createMockDoc();
-  const storage = createMockStorage({ [THEME_STORAGE_KEY]: 'paper-light' });
+  const storage = createMockStorage({
+    [THEME_STORAGE_KEY]: 'paper-light',
+    [CHAT_WIDTH_STORAGE_KEY]: 'wide'
+  });
   vm.runInNewContext(scriptMatch[1], {
     document: doc,
     localStorage: storage
   });
   assert.equal(doc.documentElement.dataset.theme, 'paper-light');
+  assert.equal(doc.documentElement.dataset.chatWidth, 'wide');
   assert.equal(doc.documentElement.style.colorScheme, 'light');
   assert.equal(doc.metaTag.content, '#ece9e1');
 
   const xssDoc = createMockDoc();
-  const xssStorage = createMockStorage({ [THEME_STORAGE_KEY]: '"><script>alert(1)</script>' });
+  const xssStorage = createMockStorage({
+    [THEME_STORAGE_KEY]: '"><script>alert(1)</script>',
+    [CHAT_WIDTH_STORAGE_KEY]: '"><script>alert(1)</script>'
+  });
   vm.runInNewContext(scriptMatch[1], {
     document: xssDoc,
     localStorage: xssStorage
   });
   assert.equal(xssDoc.documentElement.dataset.theme, 'warm-dark');
+  assert.equal(xssDoc.documentElement.dataset.chatWidth, 'narrow');
   assert.equal(xssDoc.documentElement.style.colorScheme, 'dark');
   assert.equal(xssDoc.metaTag.content, '#17191e');
 });
@@ -227,6 +342,9 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
       value: '',
       checked: false,
       disabled: false,
+      hidden: false,
+      scrollTop: 0,
+      focused: false,
       textContent: '',
       _innerHTML: '',
       style: {},
@@ -249,7 +367,14 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
           String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
         }
       },
+      removeAttribute: (k) => {
+        attrs.delete(k);
+        if (k === 'class') classes.clear();
+      },
       getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      focus: () => {
+        node.focused = true;
+      },
       addEventListener: (type, fn) => {
         if (!listeners.has(type)) listeners.set(type, []);
         listeners.get(type).push(fn);
@@ -257,6 +382,11 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
       dispatchClick: async () => {
         for (const fn of listeners.get('click') || []) {
           await fn({ target: node, preventDefault() {}, stopPropagation() {} });
+        }
+      },
+      dispatchKeydown: async (key) => {
+        for (const fn of listeners.get('keydown') || []) {
+          await fn({ key, target: node, preventDefault() {}, stopPropagation() {} });
         }
       },
       querySelectorAll: () => [],
@@ -276,6 +406,10 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
 
   let dynamicIds = new Map();
   let presetCards = [];
+  let widthCards = [];
+  let settingsNavItems = [];
+  let settingsPanels = [];
+  let settingsContentNode = null;
   const metaTheme = {
     content: '#121316',
     setAttribute(attr, val) {
@@ -283,32 +417,57 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
     }
   };
 
+  function applyAttrsFromStr(node, attrsStr) {
+    const attrRegex = /([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g;
+    let am;
+    while ((am = attrRegex.exec(attrsStr)) !== null) {
+      const name = am[1];
+      const val = am[2] !== undefined ? am[2] : '';
+      if (name === 'checked') node.checked = true;
+      else if (name === 'hidden') {
+        node.hidden = true;
+        node.setAttribute('hidden', '');
+      } else if (name === 'value') node.value = val;
+      else if (name === 'id') node.id = val;
+      node.setAttribute(name, val);
+    }
+  }
+
   function indexModalHtml(html) {
     dynamicIds = new Map();
     presetCards = [];
-    const cardRegex = /<button\b([^>]*class="[^"]*theme-preset-card[^"]*"[^>]*)>/g;
+    widthCards = [];
+    settingsNavItems = [];
+    settingsPanels = [];
+    settingsContentNode = /class="[^"]*settings-content[^"]*"/.test(html) ? makeNode('div') : null;
+
+    const btnRegex = /<button\b([^>]*)>/g;
     let m;
-    while ((m = cardRegex.exec(html)) !== null) {
+    while ((m = btnRegex.exec(html)) !== null) {
       const attrsStr = m[1];
-      const card = makeNode('button');
-      const idAttr = attrsStr.match(/data-theme-id="([^"]*)"/);
-      const pressedAttr = attrsStr.match(/aria-pressed="([^"]*)"/);
-      const classAttr = attrsStr.match(/class="([^"]*)"/);
-      if (classAttr) card.setAttribute('class', classAttr[1]);
-      if (idAttr) card.setAttribute('data-theme-id', idAttr[1]);
-      if (pressedAttr) card.setAttribute('aria-pressed', pressedAttr[1]);
-      presetCards.push(card);
+      const btn = makeNode('button');
+      applyAttrsFromStr(btn, attrsStr);
+      if (btn.id) dynamicIds.set(btn.id, btn);
+      if (btn.classList.contains('theme-preset-card')) presetCards.push(btn);
+      if (btn.classList.contains('chat-width-card')) widthCards.push(btn);
+      if (btn.classList.contains('settings-nav-item')) settingsNavItems.push(btn);
     }
 
-    const elemRegex = /<(input|select|button)\b([^>]*\bid="([^"]+)"[^>]*)>/g;
+    const panelRegex = /<div\b([^>]*class="[^"]*settings-panel[^"]*"[^>]*)>/g;
+    while ((m = panelRegex.exec(html)) !== null) {
+      const panel = makeNode('div');
+      applyAttrsFromStr(panel, m[1]);
+      if (panel.id) dynamicIds.set(panel.id, panel);
+      settingsPanels.push(panel);
+    }
+
+    const elemRegex = /<(input|select)\b([^>]*\bid="([^"]+)"[^>]*)>/g;
     while ((m = elemRegex.exec(html)) !== null) {
       const tag = m[1];
       const attrsStr = m[2];
       const id = m[3];
       const elNode = makeNode(tag, id);
-      const valMatch = attrsStr.match(/\bvalue="([^"]*)"/);
-      if (valMatch) elNode.value = valMatch[1];
-      if (/\bchecked\b/.test(attrsStr)) elNode.checked = true;
+      applyAttrsFromStr(elNode, attrsStr);
       dynamicIds.set(id, elNode);
     }
   }
@@ -344,8 +503,18 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
     documentElement: { dataset: {}, style: {} },
     body: makeNode('body'),
     getElementById: (id) => staticIds.get(id) || dynamicIds.get(id) || null,
-    querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? metaTheme : null),
-    querySelectorAll: (sel) => (sel === '#themePresetGrid .theme-preset-card' ? presetCards : []),
+    querySelector: (sel) => {
+      if (sel === 'meta[name="theme-color"]') return metaTheme;
+      if (sel === '.settings-content') return settingsContentNode;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '#themePresetGrid .theme-preset-card') return presetCards;
+      if (sel === '#chatWidthGrid .chat-width-card') return widthCards;
+      if (sel === '.settings-nav .settings-nav-item') return settingsNavItems;
+      if (sel === '.settings-content .settings-panel') return settingsPanels;
+      return [];
+    },
     addEventListener: () => {},
     createElement: (tag) => makeNode(tag)
   };
@@ -364,7 +533,8 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
       done_collapsed_by_default: 'true',
       later_collapsed_by_default: 'false',
       hide_session_tabs: 'false',
-      web_theme: 'warm-dark'
+      web_theme: 'warm-dark',
+      web_chat_width: 'narrow'
     };
 
     const postedPayloads = [];
@@ -385,73 +555,132 @@ test('api.js fetchSettings/updateSettings and modals.js showSettingsModal previe
       return { ok: true, json: async () => ({}) };
     };
 
-    // 1. fetchSettings applies and persists server web_theme
+    // 1. fetchSettings applies and persists server web_theme and web_chat_width
     await fetchSettings();
     assert.equal(globalThis.document.documentElement.dataset.theme, 'warm-dark');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'narrow');
     assert.equal(mockStorage.getItem(THEME_STORAGE_KEY), 'warm-dark');
+    assert.equal(mockStorage.getItem(CHAT_WIDTH_STORAGE_KEY), 'narrow');
 
-    // 2. Preview Paper Light then cancel -> reverts without persisting
+    // 2. Categorized settings modal renders 6 categories, switches tabs, and previews theme + width without persisting on cancel
     showSettingsModal();
+    assert.equal(staticIds.get('modalCard').classList.contains('modal-card-wide'), true);
+    assert.deepEqual(
+      settingsNavItems.map(n => n.getAttribute('data-settings-tab')),
+      ['general', 'appearance', 'lifecycle', 'notifications', 'accounts', 'integrations']
+    );
+    assert.equal(settingsNavItems[0].getAttribute('aria-selected'), 'true');
+    assert.equal(settingsPanels[0].hidden, false);
+    assert.equal(settingsPanels[1].hidden, true);
+
+    settingsContentNode.scrollTop = 140;
+    await settingsNavItems[1].dispatchClick();
+    assert.equal(settingsContentNode.scrollTop, 0);
+    assert.equal(settingsNavItems[0].getAttribute('aria-selected'), 'false');
+    assert.equal(settingsNavItems[1].getAttribute('aria-selected'), 'true');
+    assert.equal(settingsPanels[0].hidden, true);
+    assert.equal(settingsPanels[1].hidden, false);
+
+    // Keyboard tab navigation (ArrowDown, ArrowUp, End, Home)
+    await settingsNavItems[1].dispatchKeydown('ArrowDown');
+    assert.equal(settingsNavItems[2].getAttribute('aria-selected'), 'true');
+    assert.equal(settingsNavItems[2].focused, true);
+    await settingsNavItems[2].dispatchKeydown('End');
+    assert.equal(settingsNavItems[5].getAttribute('aria-selected'), 'true');
+    await settingsNavItems[5].dispatchKeydown('Home');
+    assert.equal(settingsNavItems[0].getAttribute('aria-selected'), 'true');
+    await settingsNavItems[0].dispatchKeydown('ArrowRight');
+    assert.equal(settingsNavItems[1].getAttribute('aria-selected'), 'true');
+
     assert.equal(presetCards.length, 3);
+    assert.equal(widthCards.length, 4);
     const paperCard = presetCards.find(c => c.getAttribute('data-theme-id') === 'paper-light');
+    const wideCard = widthCards.find(c => c.getAttribute('data-chat-width-id') === 'wide');
     assert.ok(paperCard);
+    assert.ok(wideCard);
     await paperCard.dispatchClick();
+    await wideCard.dispatchClick();
 
     assert.equal(paperCard.classList.contains('active'), true);
     assert.equal(paperCard.getAttribute('aria-pressed'), 'true');
+    assert.equal(wideCard.classList.contains('active'), true);
+    assert.equal(wideCard.getAttribute('aria-pressed'), 'true');
     assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'wide');
     assert.equal(globalThis.document.documentElement.style.colorScheme, 'light');
     assert.equal(mockStorage.getItem(THEME_STORAGE_KEY), 'warm-dark');
+    assert.equal(mockStorage.getItem(CHAT_WIDTH_STORAGE_KEY), 'narrow');
 
     const cancelBtn = dynamicIds.get('btnCancelSettings');
     assert.ok(cancelBtn);
     await cancelBtn.dispatchClick();
     assert.equal(staticIds.get('modalOverlay').style.display, 'none');
     assert.equal(globalThis.document.documentElement.dataset.theme, 'warm-dark');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'narrow');
     assert.equal(globalThis.document.documentElement.style.colorScheme, 'dark');
 
-    // 3. Preview High-Contrast Dark then hideModal() (Escape/backdrop/closeX path) -> reverts
+    // 3. Preview High-Contrast Dark + Fill then hideModal() (Escape/backdrop/closeX path) -> reverts both
     showSettingsModal();
     const hcCard = presetCards.find(c => c.getAttribute('data-theme-id') === 'high-contrast-dark');
+    const fillCard = widthCards.find(c => c.getAttribute('data-chat-width-id') === 'fill');
     await hcCard.dispatchClick();
+    await fillCard.dispatchClick();
     assert.equal(globalThis.document.documentElement.dataset.theme, 'high-contrast-dark');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'fill');
     hideModal();
     assert.equal(globalThis.document.documentElement.dataset.theme, 'warm-dark');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'narrow');
 
-    // 4. Preview Paper Light then Save -> persists in POST payload & localStorage, stays active
+    // 4. Preview Paper Light + Medium then Save -> persists in POST payload & localStorage, stays active
     showSettingsModal();
     const paperCard2 = presetCards.find(c => c.getAttribute('data-theme-id') === 'paper-light');
+    const mediumCard = widthCards.find(c => c.getAttribute('data-chat-width-id') === 'medium');
     await paperCard2.dispatchClick();
+    await mediumCard.dispatchClick();
     const saveBtn = dynamicIds.get('btnSaveSettings');
     assert.ok(saveBtn);
     await saveBtn.dispatchClick();
 
     assert.equal(postedPayloads.length, 1);
     assert.equal(postedPayloads[0].web_theme, 'paper-light');
+    assert.equal(postedPayloads[0].web_chat_width, 'medium');
     assert.equal(state.settings.web_theme, 'paper-light');
+    assert.equal(state.settings.web_chat_width, 'medium');
     assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'medium');
     assert.equal(mockStorage.getItem(THEME_STORAGE_KEY), 'paper-light');
+    assert.equal(mockStorage.getItem(CHAT_WIDTH_STORAGE_KEY), 'medium');
 
-    // 5. fetchSettings failure falls back to stored theme from localStorage
+    // 5. fetchSettings failure falls back to stored theme & chat width from localStorage
     globalThis.fetch = async () => {
       throw new Error('offline');
     };
     await fetchSettings();
     assert.equal(state.settings.web_theme, 'paper-light');
+    assert.equal(state.settings.web_chat_width, 'medium');
     assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'medium');
 
-    // 6. When state.settings omits web_theme, showSettingsModal preserves active DOM theme on preview+cancel
+    // 6. When state.settings omits web_theme/web_chat_width, showSettingsModal preserves active DOM values on preview+cancel
     delete state.settings.web_theme;
+    delete state.settings.web_chat_width;
     showSettingsModal();
     const activePaper = presetCards.find(c => c.getAttribute('data-theme-id') === 'paper-light');
     const previewHc = presetCards.find(c => c.getAttribute('data-theme-id') === 'high-contrast-dark');
+    const activeMedium = widthCards.find(c => c.getAttribute('data-chat-width-id') === 'medium');
+    const previewWide = widthCards.find(c => c.getAttribute('data-chat-width-id') === 'wide');
     assert.equal(activePaper.classList.contains('active'), true);
     assert.equal(activePaper.getAttribute('aria-pressed'), 'true');
+    assert.equal(activeMedium.classList.contains('active'), true);
+    assert.equal(activeMedium.getAttribute('aria-pressed'), 'true');
     await previewHc.dispatchClick();
+    await previewWide.dispatchClick();
     assert.equal(globalThis.document.documentElement.dataset.theme, 'high-contrast-dark');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'wide');
     const cancelBtn2 = dynamicIds.get('btnCancelSettings');
     await cancelBtn2.dispatchClick();
     assert.equal(globalThis.document.documentElement.dataset.theme, 'paper-light');
+    assert.equal(globalThis.document.documentElement.dataset.chatWidth, 'medium');
     assert.equal(globalThis.document.documentElement.style.colorScheme, 'light');
   } finally {
     globalThis.window = prevWindow;
