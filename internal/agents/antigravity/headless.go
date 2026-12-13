@@ -91,7 +91,11 @@ func (*Plugin) FormatStdinTurn(in agent.PersistentTurnInput) (string, error) {
 }
 
 func (p *Plugin) ComputeUsage(sessionID, cwd, _ string) (agent.TranscriptUsage, bool) {
-	return p.ComputeTranscriptUsage("", cwd, sessionID, 1000000)
+	nativeID := sessionID
+	if parts := strings.SplitN(sessionID, ":", 3); len(parts) == 3 && parts[2] != "" {
+		nativeID = parts[2]
+	}
+	return p.ComputeTranscriptUsage("", cwd, nativeID, 1000000)
 }
 
 func (*Plugin) InspectSubcommandArgs(kind string) ([]string, bool) {

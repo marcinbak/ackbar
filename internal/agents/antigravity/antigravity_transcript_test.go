@@ -396,3 +396,77 @@ func TestInspectStatusUpdatesContextPctFromTranscript(t *testing.T) {
 		t.Fatalf("sess.ContextPct = %d, want 32", sess.ContextPct)
 	}
 }
+
+func TestComputeTranscriptUsageProfileAndCompositeSessionID(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	convID := "aaaaaaaa-1111-2222-3333-444444444444"
+	logDir := filepath.Join(home, ".gemini-profiles", "work", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Profile task"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":12000,"cache_read_tokens":88000,"output_tokens":400}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	usage, ok := p.ComputeTranscriptUsage(home, "", convID, 1000000)
+	if !ok || usage.InputTokens != 12000 || usage.CacheReadTokens != 88000 || usage.LastTurnContextTokens != 100000 || usage.OutputTokens != 400 {
+		t.Fatalf("profile ComputeTranscriptUsage mismatch: %+v ok=%v", usage, ok)
+	}
+
+	compUsage, ok := p.ComputeUsage("antigravity:myhost:"+convID, "", "")
+	if !ok || compUsage.InputTokens != 12000 || compUsage.CacheReadTokens != 88000 || compUsage.LastTurnContextTokens != 100000 {
+		t.Fatalf("composite ComputeUsage mismatch: %+v ok=%v", compUsage, ok)
+	}
+}
+
+func TestTranscriptSymlinkRejectedAndHugeTokenClamped(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+
+	targetFile := filepath.Join(home, "outside.jsonl")
+	if err := os.WriteFile(targetFile, []byte(`{"step_index":0,"type":"PLANNER_RESPONSE","input_tokens":200000,"cache_read_tokens":300000}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symConvID := "bbbbbbbb-1111-2222-3333-444444444444"
+	symLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", symConvID, ".system_generated", "logs")
+	if err := os.MkdirAll(symLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetFile, filepath.Join(symLogDir, "transcript.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	symUsage, ok := p.ComputeTranscriptUsage(home, "", symConvID, 1000000)
+	if !ok || symUsage.InputTokens != 0 || symUsage.CacheReadTokens != 0 || symUsage.LastTurnContextTokens != 0 {
+		t.Fatalf("expected symlink transcript rejected in ComputeTranscriptUsage, got %+v ok=%v", symUsage, ok)
+	}
+	if symMeta := p.ReadSessionMetadata(home, "", symConvID); symMeta != nil && symMeta.ContextPct != 0 {
+		t.Fatalf("expected symlink transcript rejected in ReadSessionMetadata, got %+v", symMeta)
+	}
+
+	hugeConvID := "cccccccc-1111-2222-3333-444444444444"
+	hugeLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", hugeConvID, ".system_generated", "logs")
+	if err := os.MkdirAll(hugeLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hugeLine := `{"step_index":0,"type":"PLANNER_RESPONSE","input_tokens":1e20,"cache_read_tokens":1e20,"cache_creation_input_tokens":1e20,"output_tokens":100}` + "\n"
+	if err := os.WriteFile(filepath.Join(hugeLogDir, "transcript.jsonl"), []byte(hugeLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hugeMeta := p.ReadSessionMetadata(home, "", hugeConvID)
+	if hugeMeta == nil || hugeMeta.ContextPct != 100 {
+		t.Fatalf("expected ContextPct=100 for huge token values, got %+v", hugeMeta)
+	}
+	hugeUsage, ok := p.ComputeTranscriptUsage(home, "", hugeConvID, 1000000)
+	if !ok || hugeUsage.InputTokens <= 0 || hugeUsage.LastTurnContextTokens <= 0 || hugeUsage.CostUSD <= 0 || math.IsNaN(hugeUsage.CostUSD) || math.IsInf(hugeUsage.CostUSD, 0) {
+		t.Fatalf("expected positive clamped usage for huge token values, got %+v ok=%v", hugeUsage, ok)
+	}
+}
