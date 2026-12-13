@@ -47,6 +47,7 @@ Ackbar supports the major agent ecosystems:
 * **Session File Cleanup (`CleanSessionFiles`):** Removes `brain/<session-id>/`, `conversations/<session-id>.*`, `annotations/<session-id>.*`, `presence/<session-id>.*`, and prunes `<session-id>` from `cache/conversation_metadata.json` across default (`~/.gemini/antigravity`, `~/.gemini/antigravity-cli`, `~/.antigravity`) and `~/.gemini-profiles/*` directories.
 * **Headless Worker Plugin Environment (`buildWorkerEnv`):** Prepends `~/.gemini/antigravity-cli/bin` and `~/.gemini/antigravity/bin` to `PATH` and exports `ANTIGRAVITY_APP_DATA_DIR` so shims resolve cached binaries.
 * **Plugin Status Probing (`probeWorkspacePlugins`):** Probes compiled `plugin_data/<tool>/bin/<tool>-*` binaries with `auth status --json` to prevent network downloads during status checks.
+* **Context Usage & `ContextPct` ([`transcript_ops.go`](../internal/agents/antigravity/transcript_ops.go), [`title.go`](../internal/agents/antigravity/title.go), [`headless.go`](../internal/agents/antigravity/headless.go), [`tmux.go`](../internal/agents/antigravity/tmux.go)):** `ComputeTranscriptUsage`, `ComputeUsage`, `ReadSessionMetadata`, and `InspectStatus` sum `PLANNER_RESPONSE` `input_tokens` (uncached), `cache_read_tokens`, and `cache_creation_input_tokens` across default and `~/.gemini-profiles/*` regular `transcript.jsonl` files to report context usage and live `ContextPct`.
 
 ### OpenAI Codex
 * **Session Index:** `~/.codex/session_index.jsonl` contains thread titles (`thread_name`), native IDs (`id`), and update timestamps.
