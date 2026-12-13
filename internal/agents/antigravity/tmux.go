@@ -115,6 +115,10 @@ func (p *Plugin) InspectStatus(ctx context.Context, sess *agent.Session) bool {
 		}
 		activeLogPath = logPath
 		tLines := strings.Split(string(data), "\n")
+		if pct := parseContextPctFromTranscriptLines(tLines, 1000000); pct > 0 && pct != sess.ContextPct {
+			sess.ContextPct = pct
+			changed = true
+		}
 		lastValidIdx := lastValidTranscriptIdx(tLines, logPath, &lastStep, &hasLastStep)
 		if lastValidIdx != -1 {
 			if blocked, activity, ok, answered := inspectTranscriptBlocked(logPath, tLines, lastValidIdx, blockSince); ok {

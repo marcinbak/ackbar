@@ -90,8 +90,8 @@ func (*Plugin) FormatStdinTurn(in agent.PersistentTurnInput) (string, error) {
 	return string(b), nil
 }
 
-func (*Plugin) ComputeUsage(_, _, _ string) (agent.TranscriptUsage, bool) {
-	return agent.TranscriptUsage{}, false
+func (p *Plugin) ComputeUsage(sessionID, cwd, _ string) (agent.TranscriptUsage, bool) {
+	return p.ComputeTranscriptUsage("", cwd, sessionID, 1000000)
 }
 
 func (*Plugin) InspectSubcommandArgs(kind string) ([]string, bool) {

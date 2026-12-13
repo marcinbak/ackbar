@@ -1,10 +1,14 @@
 package antigravity
 
 import (
+	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ackbar/internal/agent"
 )
 
 func TestTitlesMetadataAndWorkspaceDocs(t *testing.T) {
@@ -58,7 +62,7 @@ func TestTranscriptExtractStatUsageRewindAndClean(t *testing.T) {
 		t.Fatalf("StatTranscript size = %d (want %d) err=%v", size, len(compact)+len(full), err)
 	}
 	usage, ok := p.ComputeTranscriptUsage(home, "", convID, 200000)
-	if !ok || usage.ContextLimitTokens != 1000000 || usage.TurnCount != 1 || usage.OutputTokens != 50 || usage.LastTurnContextTokens != 1000 {
+	if !ok || usage.ContextLimitTokens != 1000000 || usage.TurnCount != 1 || usage.InputTokens != 1500 || usage.CacheReadTokens != 300 || usage.OutputTokens != 50 || usage.LastTurnContextTokens != 1200 {
 		t.Fatalf("unexpected usage: %+v ok=%v", usage, ok)
 	}
 	turns, err := p.ListRewindTurns(home, "", convID)
@@ -276,5 +280,119 @@ func TestExtractTranscript_NonTruncatedSkipsFullFile(t *testing.T) {
 	}
 	if !strings.Contains(tr.Messages[1].Content, "Compact answer") {
 		t.Fatalf("expected compact answer, got %q", tr.Messages[1].Content)
+	}
+}
+
+func TestComputeTranscriptUsageCachedMultiTurn(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	convID := "66666666-2222-3333-4444-555555555555"
+	logDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Start"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":17204,"cache_read_tokens":0,"output_tokens":100}`,
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Next"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":4802,"cache_read_tokens":17205,"output_tokens":200}`,
+		`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Third"}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":4895,"cache_read_tokens":26751,"cache_creation_input_tokens":500,"output_tokens":300}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	usage, ok := p.ComputeTranscriptUsage(home, "", convID, 1000000)
+	if !ok {
+		t.Fatal("expected ComputeTranscriptUsage ok=true")
+	}
+	wantInput := 17204 + 4802 + 4895
+	wantCacheRead := 17205 + 26751
+	wantCacheWrite := 500
+	wantOutput := 600
+	wantLastCtx := 4895 + 26751 + 500
+	wantCost := (float64(wantInput)*3.0 + float64(wantOutput)*15.0 + float64(wantCacheRead)*0.30 + float64(wantCacheWrite)*3.75) / 1000000.0
+	if usage.InputTokens != wantInput || usage.CacheReadTokens != wantCacheRead || usage.CacheWriteTokens != wantCacheWrite ||
+		usage.OutputTokens != wantOutput || usage.LastTurnContextTokens != wantLastCtx || usage.TurnCount != 3 {
+		t.Fatalf("unexpected multi-turn usage: %+v", usage)
+	}
+	if math.Abs(usage.CostUSD-wantCost) > 1e-9 {
+		t.Fatalf("CostUSD = %v, want %v", usage.CostUSD, wantCost)
+	}
+}
+
+func TestReadSessionMetadataContextPctAndComputeUsage(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	convWithTitle := "77777777-2222-3333-4444-555555555555"
+	logDirWithTitle := filepath.Join(home, ".gemini", "antigravity", "brain", convWithTitle, ".system_generated", "logs")
+	if err := os.MkdirAll(logDirWithTitle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	contentWithTitle := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Build context bar"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":50000,"cache_read_tokens":200000,"output_tokens":100}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDirWithTitle, "transcript.jsonl"), []byte(contentWithTitle), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := p.ReadSessionMetadata(home, "", convWithTitle)
+	if meta == nil || meta.Title != "Build context bar" || meta.ContextPct != 25 {
+		t.Fatalf("expected title and ContextPct=25, got %+v", meta)
+	}
+
+	usage, ok := p.ComputeUsage(convWithTitle, "", "")
+	if !ok || usage.InputTokens != 50000 || usage.CacheReadTokens != 200000 || usage.LastTurnContextTokens != 250000 || usage.ContextLimitTokens != 1000000 {
+		t.Fatalf("ComputeUsage delegation mismatch: %+v ok=%v", usage, ok)
+	}
+
+	convNoTitle := "88888888-2222-3333-4444-555555555555"
+	logDirNoTitle := filepath.Join(home, ".gemini", "antigravity", "brain", convNoTitle, ".system_generated", "logs")
+	if err := os.MkdirAll(logDirNoTitle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	contentNoTitle := `{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":100000,"cache_read_tokens":50000,"cache_creation_input_tokens":20000}` + "\n"
+	if err := os.WriteFile(filepath.Join(logDirNoTitle, "transcript.jsonl"), []byte(contentNoTitle), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	metaNoTitle := p.ReadSessionMetadata(home, "", convNoTitle)
+	if metaNoTitle == nil || metaNoTitle.Title != "" || metaNoTitle.ContextPct != 17 {
+		t.Fatalf("expected ContextPct=17 without title, got %+v", metaNoTitle)
+	}
+}
+
+func TestInspectStatusUpdatesContextPctFromTranscript(t *testing.T) {
+	p := New()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	convID := "99999999-2222-3333-4444-555555555555"
+	logDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Check usage"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":40000,"cache_read_tokens":280000,"output_tokens":50}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := &agent.Session{
+		ID:       "antigravity:local:" + convID,
+		Agent:    "antigravity",
+		NativeID: convID,
+		State:    agent.StateIdle,
+	}
+	if !p.InspectStatus(context.Background(), sess) {
+		t.Fatal("expected InspectStatus to report changed=true")
+	}
+	if sess.ContextPct != 32 {
+		t.Fatalf("sess.ContextPct = %d, want 32", sess.ContextPct)
 	}
 }
