@@ -37,7 +37,16 @@ import { rotateSessionTabInPlace } from './chat-commands.js';
 import { openDocViewerTab } from './details.js';
 import { showUploadToast } from './terminal.js';
 import { openFleetUpdateModal, notifyUpdateModalClosed } from './fleet-update.js';
-import { THEMES, applyTheme, getActiveThemeId, resolveThemeId } from './theme.js';
+import {
+  THEMES,
+  applyTheme,
+  getActiveThemeId,
+  resolveThemeId,
+  CHAT_WIDTHS,
+  applyChatWidth,
+  getActiveChatWidthId,
+  resolveChatWidthId
+} from './theme.js';
 import {
   getActiveWorkspace,
   resolveWorkspaceSpawnDefaultsUI,
@@ -60,11 +69,14 @@ function showSettingsModal() {
     done_collapsed_by_default: 'true',
     later_collapsed_by_default: 'false',
     hide_session_tabs: 'false',
-    web_theme: getActiveThemeId()
+    web_theme: getActiveThemeId(),
+    web_chat_width: getActiveChatWidthId()
   };
 
   const initialTheme = resolveThemeId(s.web_theme || getActiveThemeId());
+  const initialChatWidth = resolveChatWidthId(s.web_chat_width || getActiveChatWidthId());
   let selectedTheme = initialTheme;
+  let selectedChatWidth = initialChatWidth;
   let saved = false;
 
   const autoDoneEnabled = s.auto_done_enabled !== 'false';
@@ -78,6 +90,34 @@ function showSettingsModal() {
   const handoverThresholdPct = s.handover_threshold_pct || '60';
   const ntfyTopic = s.ntfy_topic || '';
   const ntfyServer = s.ntfy_server || 'https://ntfy.sh';
+
+  const SETTINGS_TABS = [
+    { id: 'general', icon: '🖥️', label: 'General' },
+    { id: 'appearance', icon: '🎨', label: 'Appearance' },
+    { id: 'lifecycle', icon: '🔄', label: 'Lifecycle' },
+    { id: 'notifications', icon: '🔔', label: 'Notifications' },
+    { id: 'accounts', icon: '👤', label: 'Accounts' },
+    { id: 'integrations', icon: '🔌', label: 'Integrations' }
+  ];
+
+  const settingsNavHtml = SETTINGS_TABS.map((tab, index) => {
+    const isActive = index === 0;
+    return `
+      <button
+        type="button"
+        class="settings-nav-item${isActive ? ' active' : ''}"
+        id="settings-tab-${tab.id}"
+        data-settings-tab="${tab.id}"
+        role="tab"
+        aria-selected="${isActive ? 'true' : 'false'}"
+        aria-controls="settings-panel-${tab.id}"
+        tabindex="${isActive ? '0' : '-1'}"
+      >
+        <span aria-hidden="true">${tab.icon}</span>
+        <span>${tab.label}</span>
+      </button>
+    `;
+  }).join('');
 
   const themeCardsHtml = THEMES.map(theme => {
     const isActive = theme.id === selectedTheme;
@@ -102,215 +142,266 @@ function showSettingsModal() {
     `;
   }).join('');
 
+  const WIDTH_BAR_PCT = { narrow: '34%', medium: '54%', wide: '76%', fill: '100%' };
+  const widthCardsHtml = CHAT_WIDTHS.map(w => {
+    const isActive = w.id === selectedChatWidth;
+    const barPct = WIDTH_BAR_PCT[w.id] || '34%';
+    return `
+      <button
+        type="button"
+        class="chat-width-card${isActive ? ' active' : ''}"
+        data-chat-width-id="${escapeHtml(w.id)}"
+        aria-pressed="${isActive ? 'true' : 'false'}"
+        title="${escapeHtml(w.description)}"
+      >
+        <div class="chat-width-preview" aria-hidden="true">
+          <span class="chat-width-bar" style="width: ${barPct};"></span>
+          <span class="chat-width-bar chat-width-bar-short" style="width: ${w.id === 'fill' ? '82%' : barPct};"></span>
+        </div>
+        <div class="chat-width-meta">
+          <span class="chat-width-label">${escapeHtml(w.label)}</span>
+          <span class="chat-width-scale">${escapeHtml(w.scale)}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+
   const bodyHtml = `
     <div class="settings-modal-content">
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🎨</span> Appearance &amp; Reading Theme</div>
-        <div class="settings-section-desc">Choose a color palette and reading typography optimized for long sessions. Click a preset to preview live; save to persist across reloads.</div>
-        <div class="theme-preset-grid" id="themePresetGrid" role="group" aria-label="Appearance & Reading Theme">
-          ${themeCardsHtml}
-        </div>
-      </div>
+      <div class="settings-layout">
+        <nav class="settings-nav" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          ${settingsNavHtml}
+        </nav>
+        <div class="settings-content">
+          <div class="settings-panel active" id="settings-panel-general" data-settings-panel="general" role="tabpanel" aria-labelledby="settings-tab-general">
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🖥️</span> Host Identity &amp; Display Name</div>
+              <div class="settings-section-desc">Configure the canonical machine identifier and human-friendly display name for this machine across the Ackbar control plane.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingHostName">Host Identifier</label>
+                <div class="settings-input-group" style="flex: 1; max-width: 250px;">
+                  <input type="text" id="settingHostName" class="form-input" value="${escapeHtml(s.host_name || getSelfHostName())}" placeholder="e.g. macbook" />
+                </div>
+              </div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingDisplayName">Display Name (Optional Alias)</label>
+                <div class="settings-input-group" style="flex: 1; max-width: 250px;">
+                  <input type="text" id="settingDisplayName" class="form-input" value="${escapeHtml(s.display_name !== undefined ? s.display_name : (state.selfHost ? state.selfHost.displayName : ''))}" placeholder="e.g. MacBook Air" />
+                </div>
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🖥️</span> Host Identity & Display Name</div>
-        <div class="settings-section-desc">Configure the canonical machine identifier and human-friendly display name for this machine across the Ackbar control plane.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingHostName">Host Identifier</label>
-          <div class="settings-input-group" style="flex: 1; max-width: 250px;">
-            <input type="text" id="settingHostName" class="form-input" value="${s.host_name || getSelfHostName()}" placeholder="e.g. macbook" />
+            <div class="settings-section" id="settingsWorkspaceSection">
+              <div class="settings-section-title"><span>🗂️</span> Active Workspace Defaults</div>
+              <div class="settings-section-desc">Configure default agent and per-agent account profile for the selected workspace, or create a new workspace.</div>
+              <div id="settingsWorkspaceBody" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <input type="text" id="settingWsName" class="form-input" placeholder="Workspace name" maxlength="64" style="flex: 1; min-width: 140px;" />
+                  <select id="settingWsDefaultAgent" class="form-input" style="flex: 1; min-width: 140px;">
+                    <option value="">No default agent</option>
+                    <option value="claude-code">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="codex">OpenAI Codex</option>
+                    <option value="grok">xAI Grok</option>
+                    <option value="opencode">OpenCode</option>
+                  </select>
+                  <select id="settingWsDefaultAccount" class="form-input" style="flex: 1; min-width: 150px;">
+                    <option value="">Host default profile</option>
+                  </select>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <button class="btn btn-secondary btn-sm" id="btnSaveWorkspaceDefaults" type="button">Save Workspace Defaults</button>
+                  <button class="btn btn-secondary btn-sm" id="btnDeleteWorkspace" type="button" style="color: #ff5555;">Delete Workspace</button>
+                  <input type="text" id="settingNewWsName" class="form-input" placeholder="New workspace name..." maxlength="64" style="width: 180px;" />
+                  <button class="btn btn-secondary btn-sm" id="btnCreateWorkspace" type="button">＋ New Workspace</button>
+                  <span id="wsSettingsStatus" style="font-size: 11px; color: var(--text-muted);"></span>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingDisplayName">Display Name (Optional Alias)</label>
-          <div class="settings-input-group" style="flex: 1; max-width: 250px;">
-            <input type="text" id="settingDisplayName" class="form-input" value="${s.display_name !== undefined ? s.display_name : (state.selfHost ? state.selfHost.displayName : '')}" placeholder="e.g. MacBook Air" />
-          </div>
-        </div>
-      </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🗂️</span> Workspace Tab Bar</div>
-        <div class="settings-section-desc">Hide the top session tab bar to reclaim vertical space. When enabled, selecting a session in the sidebar tree opens it in the same single window, replacing the previously open view.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingHideSessionTabs">Hide Session Tabs (Single-View Mode)</label>
-          <input type="checkbox" id="settingHideSessionTabs" ${hideSessionTabs ? 'checked' : ''} />
-        </div>
-      </div>
+          <div class="settings-panel" id="settings-panel-appearance" data-settings-panel="appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" hidden>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🎨</span> Reading Theme</div>
+              <div class="settings-section-desc">Choose a color palette and reading typography optimized for long sessions. Click a preset to preview live; save to persist across reloads.</div>
+              <div class="theme-preset-grid" id="themePresetGrid" role="group" aria-label="Appearance & Reading Theme">
+                ${themeCardsHtml}
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🔔</span> Push Notifications (ntfy.sh)</div>
-        <div class="settings-section-desc">Receive instant mobile push notifications with direct <code>ackbar://</code> session deep-links when tasks reach PR review or sessions block on permissions/questions.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingNtfyTopic">ntfy Topic</label>
-          <div class="settings-input-group" style="flex: 1; max-width: 280px;">
-            <input type="text" id="settingNtfyTopic" class="form-input" value="${escapeHtml(ntfyTopic)}" placeholder="e.g. ackbar-marcin-9f8a7b6" autocomplete="off" />
-          </div>
-        </div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingNtfyServer">ntfy Server URL</label>
-          <div class="settings-input-group" style="flex: 1; max-width: 280px;">
-            <input type="text" id="settingNtfyServer" class="form-input" value="${escapeHtml(ntfyServer)}" placeholder="https://ntfy.sh" />
-          </div>
-        </div>
-        <div class="settings-row" style="margin-top: 6px;">
-          <label class="settings-row-label" for="settingNtfyPropagateAll" style="cursor: pointer;">Propagate topic to all connected fleet hosts</label>
-          <input type="checkbox" id="settingNtfyPropagateAll" checked />
-        </div>
-        <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;">
-          <button type="button" class="btn btn-secondary btn-sm" id="btnTestNtfyNotification">🔔 Send Test Notification</button>
-          <span id="ntfyTestStatus" style="font-size: 11px; color: var(--text-muted);"></span>
-        </div>
-      </div>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>↔️</span> Conversation Width</div>
+              <div class="settings-section-desc">Adjust the maximum reading and composer column width inside headless chat sessions. Click a preset to preview live; save to persist across reloads.</div>
+              <div class="chat-width-grid" id="chatWidthGrid" role="group" aria-label="Conversation width">
+                ${widthCardsHtml}
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>⚡</span> TypeSafe AI (Jev) Integration</div>
-        <div class="settings-section-desc">Configure your TypeSafe API Key for ultra-fast (70–200ms) System-1 dispatch routing and decision making. If omitted, Ackbar automatically uses local project heuristics.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingTypesafeApiKey">TypeSafe API Key</label>
-          <div class="settings-input-group" style="flex: 1; max-width: 320px;">
-            <input type="password" id="settingTypesafeApiKey" class="form-input" value="${s.typesafe_api_key || ''}" placeholder="Enter API key..." autocomplete="off" />
-          </div>
-        </div>
-      </div>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🗂️</span> Workspace Tab Bar</div>
+              <div class="settings-section-desc">Hide the top session tab bar to reclaim vertical space. When enabled, selecting a session in the sidebar tree opens it in the same single window, replacing the previously open view.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingHideSessionTabs">Hide Session Tabs (Single-View Mode)</label>
+                <input type="checkbox" id="settingHideSessionTabs" ${hideSessionTabs ? 'checked' : ''} />
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🔄</span> Context Handover & Rotation</div>
-        <div class="settings-section-desc">Configure automated context rotation suggestions when agent token usage reaches high thresholds.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingHandoverSuggestionEnabled">Enable Handover Suggestions</label>
-          <input type="checkbox" id="settingHandoverSuggestionEnabled" ${handoverSuggestionEnabled ? 'checked' : ''} />
-        </div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingHandoverThresholdPct">Suggestion Threshold</label>
-          <div class="settings-input-group">
-            <input type="number" id="settingHandoverThresholdPct" class="settings-number-input" min="10" max="95" value="${handoverThresholdPct}" />
-            <span style="font-size: 12px; color: var(--text-muted);">% context</span>
-          </div>
-        </div>
-      </div>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>📂</span> Done Section Presentation</div>
+              <div class="settings-section-desc">Configure the initial display state of the Done section in the session sidebar tree.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingDoneCollapsed">Start Done Sections Collapsed</label>
+                <input type="checkbox" id="settingDoneCollapsed" ${doneCollapsed ? 'checked' : ''} />
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>✓</span> Auto-Move to Done</div>
-        <div class="settings-section-desc">Automatically move inactive sessions from the Active list into the per-group Done section. Submitting a prompt or active agent behavior automatically revives them back to Active.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingAutoDoneEnabled">Enable Auto-Move to Done</label>
-          <input type="checkbox" id="settingAutoDoneEnabled" ${autoDoneEnabled ? 'checked' : ''} />
-        </div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingAutoDoneHours">Inactivity Threshold</label>
-          <div class="settings-input-group">
-            <input type="number" id="settingAutoDoneHours" class="settings-number-input" min="1" max="720" value="${autoDoneHours}" />
-            <span style="font-size: 12px; color: var(--text-muted);">hours</span>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>⏳</span> Later Section Presentation</div>
+              <div class="settings-section-desc">Configure the initial display state of the Later section in the session sidebar tree.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingLaterCollapsed">Start Later Sections Collapsed</label>
+                <input type="checkbox" id="settingLaterCollapsed" ${laterCollapsed ? 'checked' : ''} />
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>📦</span> Auto-Archive from Done</div>
-        <div class="settings-section-desc">Automatically hide sessions that have remained in Done for an extended period. Archived sessions can still be viewed by toggling "Show Archived".</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingAutoArchiveEnabled">Enable Auto-Archive</label>
-          <input type="checkbox" id="settingAutoArchiveEnabled" ${autoArchiveEnabled ? 'checked' : ''} />
-        </div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingAutoArchiveDays">Archive Inactivity Threshold</label>
-          <div class="settings-input-group">
-            <input type="number" id="settingAutoArchiveDays" class="settings-number-input" min="1" max="365" value="${autoArchiveDays}" />
-            <span style="font-size: 12px; color: var(--text-muted);">days</span>
-          </div>
-        </div>
-      </div>
+          <div class="settings-panel" id="settings-panel-lifecycle" data-settings-panel="lifecycle" role="tabpanel" aria-labelledby="settings-tab-lifecycle" hidden>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🔄</span> Context Handover &amp; Rotation</div>
+              <div class="settings-section-desc">Configure automated context rotation suggestions when agent token usage reaches high thresholds.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingHandoverSuggestionEnabled">Enable Handover Suggestions</label>
+                <input type="checkbox" id="settingHandoverSuggestionEnabled" ${handoverSuggestionEnabled ? 'checked' : ''} />
+              </div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingHandoverThresholdPct">Suggestion Threshold</label>
+                <div class="settings-input-group">
+                  <input type="number" id="settingHandoverThresholdPct" class="settings-number-input" min="10" max="95" value="${escapeHtml(handoverThresholdPct)}" />
+                  <span style="font-size: 12px; color: var(--text-muted);">% context</span>
+                </div>
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>📂</span> Done Section Presentation</div>
-        <div class="settings-section-desc">Configure the initial display state of the Done section in the session sidebar tree.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingDoneCollapsed">Start Done Sections Collapsed</label>
-          <input type="checkbox" id="settingDoneCollapsed" ${doneCollapsed ? 'checked' : ''} />
-        </div>
-      </div>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>✓</span> Auto-Move to Done</div>
+              <div class="settings-section-desc">Automatically move inactive sessions from the Active list into the per-group Done section. Submitting a prompt or active agent behavior automatically revives them back to Active.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingAutoDoneEnabled">Enable Auto-Move to Done</label>
+                <input type="checkbox" id="settingAutoDoneEnabled" ${autoDoneEnabled ? 'checked' : ''} />
+              </div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingAutoDoneHours">Inactivity Threshold</label>
+                <div class="settings-input-group">
+                  <input type="number" id="settingAutoDoneHours" class="settings-number-input" min="1" max="720" value="${escapeHtml(autoDoneHours)}" />
+                  <span style="font-size: 12px; color: var(--text-muted);">hours</span>
+                </div>
+              </div>
+            </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>⏳</span> Later Section Presentation</div>
-        <div class="settings-section-desc">Configure the initial display state of the Later section in the session sidebar tree.</div>
-        <div class="settings-row">
-          <label class="settings-row-label" for="settingLaterCollapsed">Start Later Sections Collapsed</label>
-          <input type="checkbox" id="settingLaterCollapsed" ${laterCollapsed ? 'checked' : ''} />
-        </div>
-      </div>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>📦</span> Auto-Archive from Done</div>
+              <div class="settings-section-desc">Automatically hide sessions that have remained in Done for an extended period. Archived sessions can still be viewed by toggling "Show Archived".</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingAutoArchiveEnabled">Enable Auto-Archive</label>
+                <input type="checkbox" id="settingAutoArchiveEnabled" ${autoArchiveEnabled ? 'checked' : ''} />
+              </div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingAutoArchiveDays">Archive Inactivity Threshold</label>
+                <div class="settings-input-group">
+                  <input type="number" id="settingAutoArchiveDays" class="settings-number-input" min="1" max="365" value="${escapeHtml(autoArchiveDays)}" />
+                  <span style="font-size: 12px; color: var(--text-muted);">days</span>
+                </div>
+              </div>
+            </div>
+          </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>👤</span> Agent Accounts & Profiles</div>
-        <div class="settings-section-desc">Manage multi-account profiles for Claude Code and Antigravity across local and fleet machines.</div>
-        <div id="settingsAccountsList" style="margin-top: 10px; font-size: 13px;">
-          <em style="color: var(--text-muted);">Loading accounts...</em>
-        </div>
-        
-        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
-          <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--text-dim);">Add New Account Profile</div>
-          <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
-            <select id="newAccAgent" class="form-input" style="flex: 1; min-width: 120px;">
-              <option value="claude-code">Claude Code</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="codex">OpenAI Codex</option>
-              <option value="grok">xAI Grok</option>
-              <option value="opencode">OpenCode</option>
-            </select>
-            <input type="text" id="newAccName" class="form-input" placeholder="profile-name (e.g. work)" style="flex: 1; min-width: 140px;" />
-            <input type="text" id="newAccDisplayName" class="form-input" placeholder="Display Name (optional)" style="flex: 1; min-width: 160px;" />
+          <div class="settings-panel" id="settings-panel-notifications" data-settings-panel="notifications" role="tabpanel" aria-labelledby="settings-tab-notifications" hidden>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🔔</span> Push Notifications (ntfy.sh)</div>
+              <div class="settings-section-desc">Receive instant mobile push notifications with direct <code>ackbar://</code> session deep-links when tasks reach PR review or sessions block on permissions/questions.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingNtfyTopic">ntfy Topic</label>
+                <div class="settings-input-group" style="flex: 1; max-width: 280px;">
+                  <input type="text" id="settingNtfyTopic" class="form-input" value="${escapeHtml(ntfyTopic)}" placeholder="e.g. ackbar-marcin-9f8a7b6" autocomplete="off" />
+                </div>
+              </div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingNtfyServer">ntfy Server URL</label>
+                <div class="settings-input-group" style="flex: 1; max-width: 280px;">
+                  <input type="text" id="settingNtfyServer" class="form-input" value="${escapeHtml(ntfyServer)}" placeholder="https://ntfy.sh" />
+                </div>
+              </div>
+              <div class="settings-row" style="margin-top: 6px;">
+                <label class="settings-row-label" for="settingNtfyPropagateAll" style="cursor: pointer;">Propagate topic to all connected fleet hosts</label>
+                <input type="checkbox" id="settingNtfyPropagateAll" checked />
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnTestNtfyNotification">🔔 Send Test Notification</button>
+                <span id="ntfyTestStatus" style="font-size: 11px; color: var(--text-muted);"></span>
+              </div>
+            </div>
           </div>
-          <div style="display: flex; gap: 8px; margin-bottom: 8px;">
-            <input type="password" id="newAccApiKey" class="form-input" placeholder="Optional API Key (e.g. ANTHROPIC_API_KEY)" style="flex: 1;" />
-          </div>
-          <div style="display: flex; gap: 16px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--text-dim);">
-            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-              <input type="checkbox" id="newAccDefault" /> Set as Default
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-              <input type="checkbox" id="newAccAllHosts" /> Propagate to all connected fleet hosts
-            </label>
-          </div>
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <button class="btn btn-secondary btn-sm" id="btnAddNewAccount">＋ Create Profile</button>
-            <span id="accountAddStatus" style="font-size: 11px; color: var(--text-muted);"></span>
-          </div>
-        </div>
-      </div>
 
-      <div class="settings-section" id="settingsWorkspaceSection">
-        <div class="settings-section-title"><span>🗂️</span> Active Workspace Defaults</div>
-        <div class="settings-section-desc">Configure default agent and per-agent account profile for the selected workspace, or create a new workspace.</div>
-        <div id="settingsWorkspaceBody" style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
-          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <input type="text" id="settingWsName" class="form-input" placeholder="Workspace name" maxlength="64" style="flex: 1; min-width: 140px;" />
-            <select id="settingWsDefaultAgent" class="form-input" style="flex: 1; min-width: 140px;">
-              <option value="">No default agent</option>
-              <option value="claude-code">Claude Code</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="codex">OpenAI Codex</option>
-              <option value="grok">xAI Grok</option>
-              <option value="opencode">OpenCode</option>
-            </select>
-            <select id="settingWsDefaultAccount" class="form-input" style="flex: 1; min-width: 150px;">
-              <option value="">Host default profile</option>
-            </select>
-          </div>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <button class="btn btn-secondary btn-sm" id="btnSaveWorkspaceDefaults" type="button">Save Workspace Defaults</button>
-            <button class="btn btn-secondary btn-sm" id="btnDeleteWorkspace" type="button" style="color: #ff5555;">Delete Workspace</button>
-            <input type="text" id="settingNewWsName" class="form-input" placeholder="New workspace name..." maxlength="64" style="width: 180px;" />
-            <button class="btn btn-secondary btn-sm" id="btnCreateWorkspace" type="button">＋ New Workspace</button>
-            <span id="wsSettingsStatus" style="font-size: 11px; color: var(--text-muted);"></span>
-          </div>
-        </div>
-      </div>
+          <div class="settings-panel" id="settings-panel-accounts" data-settings-panel="accounts" role="tabpanel" aria-labelledby="settings-tab-accounts" hidden>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>👤</span> Agent Accounts &amp; Profiles</div>
+              <div class="settings-section-desc">Manage multi-account profiles for Claude Code and Antigravity across local and fleet machines.</div>
+              <div id="settingsAccountsList" style="margin-top: 10px; font-size: 13px;">
+                <em style="color: var(--text-muted);">Loading accounts...</em>
+              </div>
 
-      <div class="settings-section">
-        <div class="settings-section-title"><span>🤖</span> Agent Tools &amp; Skills Setup</div>
-        <div class="settings-section-desc">Provision the Ackbar Tasks MCP server and workflow skills across your coding agents (Claude Code, Antigravity, OpenAI Codex, etc.).</div>
-        <div style="margin-top: 10px;">
-          <button class="btn btn-secondary btn-sm" id="btnOpenAgentSetupFromSettings">⚙️ Agent Tool &amp; Skill Setup</button>
+              <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
+                <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--text-dim);">Add New Account Profile</div>
+                <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
+                  <select id="newAccAgent" class="form-input" style="flex: 1; min-width: 120px;">
+                    <option value="claude-code">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="codex">OpenAI Codex</option>
+                    <option value="grok">xAI Grok</option>
+                    <option value="opencode">OpenCode</option>
+                  </select>
+                  <input type="text" id="newAccName" class="form-input" placeholder="profile-name (e.g. work)" style="flex: 1; min-width: 140px;" />
+                  <input type="text" id="newAccDisplayName" class="form-input" placeholder="Display Name (optional)" style="flex: 1; min-width: 160px;" />
+                </div>
+                <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                  <input type="password" id="newAccApiKey" class="form-input" placeholder="Optional API Key (e.g. ANTHROPIC_API_KEY)" style="flex: 1;" />
+                </div>
+                <div style="display: flex; gap: 16px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--text-dim);">
+                  <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                    <input type="checkbox" id="newAccDefault" /> Set as Default
+                  </label>
+                  <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                    <input type="checkbox" id="newAccAllHosts" /> Propagate to all connected fleet hosts
+                  </label>
+                </div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <button class="btn btn-secondary btn-sm" id="btnAddNewAccount">＋ Create Profile</button>
+                  <span id="accountAddStatus" style="font-size: 11px; color: var(--text-muted);"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-panel" id="settings-panel-integrations" data-settings-panel="integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" hidden>
+            <div class="settings-section">
+              <div class="settings-section-title"><span>⚡</span> TypeSafe AI (Jev) Integration</div>
+              <div class="settings-section-desc">Configure your TypeSafe API Key for ultra-fast (70–200ms) System-1 dispatch routing and decision making. If omitted, Ackbar automatically uses local project heuristics.</div>
+              <div class="settings-row">
+                <label class="settings-row-label" for="settingTypesafeApiKey">TypeSafe API Key</label>
+                <div class="settings-input-group" style="flex: 1; max-width: 320px;">
+                  <input type="password" id="settingTypesafeApiKey" class="form-input" value="${escapeHtml(s.typesafe_api_key || '')}" placeholder="Enter API key..." autocomplete="off" />
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title"><span>🤖</span> Agent Tools &amp; Skills Setup</div>
+              <div class="settings-section-desc">Provision the Ackbar Tasks MCP server and workflow skills across your coding agents (Claude Code, Antigravity, OpenAI Codex, etc.).</div>
+              <div style="margin-top: 10px;">
+                <button class="btn btn-secondary btn-sm" id="btnOpenAgentSetupFromSettings">⚙️ Agent Tool &amp; Skill Setup</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -321,27 +412,93 @@ function showSettingsModal() {
     <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
   `;
 
-  showModal('⚙️ Workspace & Lifecycle Settings', bodyHtml, footerHtml, {
+  showModal('⚙️ Settings', bodyHtml, footerHtml, {
+    wide: true,
     onClose: () => {
       if (!saved) {
         applyTheme(initialTheme, { persist: false });
+        applyChatWidth(initialChatWidth, { persist: false });
       }
     }
   });
 
   document.getElementById('btnCancelSettings')?.addEventListener('click', hideModal);
 
-  const themeCards = Array.from(document.querySelectorAll('#themePresetGrid .theme-preset-card'));
-  themeCards.forEach(card => {
-    card.addEventListener('click', () => {
-      selectedTheme = resolveThemeId(card.getAttribute('data-theme-id'));
-      themeCards.forEach(btn => {
-        const active = btn.getAttribute('data-theme-id') === selectedTheme;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
-      applyTheme(selectedTheme, { persist: false });
+  const settingsContent = document.querySelector('.settings-content');
+  const navItems = Array.from(document.querySelectorAll('.settings-nav .settings-nav-item'));
+  const panels = Array.from(document.querySelectorAll('.settings-content .settings-panel'));
+
+  function activateSettingsTab(tabId, { focusTab = false } = {}) {
+    navItems.forEach(btn => {
+      const active = btn.getAttribute('data-settings-tab') === tabId;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.setAttribute('tabindex', active ? '0' : '-1');
+      if (active && focusTab && typeof btn.focus === 'function') {
+        btn.focus();
+      }
     });
+    panels.forEach(panel => {
+      const active = panel.getAttribute('data-settings-panel') === tabId;
+      panel.classList.toggle('active', active);
+      if (active) {
+        panel.hidden = false;
+        panel.removeAttribute?.('hidden');
+      } else {
+        panel.hidden = true;
+        panel.setAttribute?.('hidden', '');
+      }
+    });
+    if (settingsContent) {
+      settingsContent.scrollTop = 0;
+    }
+  }
+
+  navItems.forEach((btn, idx) => {
+    btn.addEventListener('click', () => {
+      activateSettingsTab(btn.getAttribute('data-settings-tab'));
+    });
+    btn.addEventListener('keydown', (e) => {
+      let nextIdx = -1;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+        nextIdx = (idx + 1) % navItems.length;
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        nextIdx = (idx - 1 + navItems.length) % navItems.length;
+      } else if (e.key === 'Home') {
+        nextIdx = 0;
+      } else if (e.key === 'End') {
+        nextIdx = navItems.length - 1;
+      }
+      if (nextIdx >= 0 && navItems[nextIdx]) {
+        e.preventDefault?.();
+        activateSettingsTab(navItems[nextIdx].getAttribute('data-settings-tab'), { focusTab: true });
+      }
+    });
+  });
+
+  function bindPresetGrid(selector, attrName, resolveFn, onSelect) {
+    const cards = Array.from(document.querySelectorAll(selector));
+    cards.forEach(card => {
+      card.addEventListener('click', () => {
+        const nextId = resolveFn(card.getAttribute(attrName));
+        cards.forEach(btn => {
+          const active = btn.getAttribute(attrName) === nextId;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        onSelect(nextId);
+      });
+    });
+  }
+
+  bindPresetGrid('#themePresetGrid .theme-preset-card', 'data-theme-id', resolveThemeId, (id) => {
+    selectedTheme = id;
+    applyTheme(selectedTheme, { persist: false });
+  });
+
+  bindPresetGrid('#chatWidthGrid .chat-width-card', 'data-chat-width-id', resolveChatWidthId, (id) => {
+    selectedChatWidth = id;
+    applyChatWidth(selectedChatWidth, { persist: false });
   });
 
   document.getElementById('btnOpenAgentSetupFromSettings')?.addEventListener('click', () => {
@@ -674,6 +831,7 @@ function showSettingsModal() {
       btnSave.textContent = 'Saving...';
       const newSettings = {
         web_theme: selectedTheme,
+        web_chat_width: selectedChatWidth,
         host_name: document.getElementById('settingHostName')?.value?.trim() || getSelfHostName(),
         display_name: document.getElementById('settingDisplayName')?.value?.trim() || '',
         auto_done_enabled: document.getElementById('settingAutoDoneEnabled')?.checked ? 'true' : 'false',

@@ -44,7 +44,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * Full keyboard fidelity, ANSI color rendering, mouse wheel scrolling, and window resize propagation.
 * **No redundant redraws:** `sendTerminalResize` only sends a resize when the size differs from the last one sent on that socket. Reconnects always re-send. Switching a tab from chat to terminal view repaints the xterm viewport locally (`terminal.refresh`) and never sends Ctrl+L to the agent. Each extra resize or Ctrl+L made agents such as Antigravity clear and replay their whole transcript. See [daemon PTY sizing](daemon.md#pty-terminal-sizing-v1sessionspty).
 * **Mutually Exclusive Execution Modes (`headless` Chat ↔ `tmux` Terminal):** Each session runs in either turn-by-turn **Headless Chat mode** (`engine_type = "headless"`, mounted strictly with `.session-chat-view` and zero `xterm.js` instances; supported across Claude Code, Antigravity, and Grok) or interactive **Tmux Terminal mode** (`engine_type = "tmux"`, mounted strictly with `.session-term-view` and `xterm.js`). Users can switch a session between modes at any time via **`🏎️ Take the Wheel in Terminal`** (`POST /v1/sessions/take-wheel`, which stops any active headless turn and resumes `native_id` in `tmux`), **`💬 Switch to Headless Mode`** (`POST /v1/sessions/switch-headless`, which stops the `tmux` session and transitions the tab to headless chat), the sidebar context menu, or the statusbar engine badge (`#sbModelBadge`).
-* **Single-View Mode (`hide_session_tabs` Setting):** Configurable under **⚙️ Settings → Workspace Tab Bar (`Hide Session Tabs (Single-View Mode)`)**. When enabled (`hide_session_tabs = "true"`), `.tab-strip-wrapper` is hidden to reclaim vertical space, and selecting a session, details panel, transcript, or document in the sidebar tree opens it in the same single window (closing previously open views and hiding `↗ Open in New Tab` in the context menu).
+* **Single-View Mode (`hide_session_tabs` Setting):** Configurable under **⚙️ Settings → Appearance → Workspace Tab Bar (`Hide Session Tabs (Single-View Mode)`)**. When enabled (`hide_session_tabs = "true"`), `.tab-strip-wrapper` is hidden to reclaim vertical space, and selecting a session, details panel, transcript, or document in the sidebar tree opens it in the same single window (closing previously open views and hiding `↗ Open in New Tab` in the context menu).
 * **Browser Back/Forward Session History ([`session-history.js`](../web/js/session-history.js)):** Tracks up to 20 visited sessions in memory via `window.history` (`pushState`/`replaceState`/`popstate`) so mouse Back/Forward buttons, `Cmd+[`/`Cmd+]`, and trackpad swipes jump between sessions, automatically switching workspaces, reopening closed tabs, and skipping deleted sessions.
 * **Headless Chat Focus, Undo & Dictation ([`chat.js`](../web/js/chat.js)):** Eliminates `.xterm-helper-textarea` focus competition and preserves undo across paste/insertions:
   * [`replacePromptInputRange`](../web/js/chat.js) uses `execCommand('insertText')` with a `Cmd+Z`/`Ctrl+Z` (`Cmd+Shift+Z`/`Ctrl+Y`) fallback undo stack.
@@ -209,15 +209,23 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 * **Background Execution & Version Pill Sync:** Dismissing the modal keeps updates running while `#appVersion` switches its leading icon (`#appVersionIcon`) to a spinner with live tooltip `Updating k/N · <host> (m:ss)` and re-attaches on click.
 * **Deferred UI Reload:** Switches `#appVersion` to green (`is-ready`, `↻` icon) with tooltip `Updated to v<ver> — Click to Reload` after background restarts; open modals reload automatically.
 
-### 🎨 13. Appearance & Reading Themes ([`theme.js`](../web/js/theme.js), [`style.css`](../web/style.css))
+### 🎨 13. Settings Navigation, Reading Themes & Conversation Width ([`theme.js`](../web/js/theme.js), [`modals.js`](../web/js/modals.js), [`style.css`](../web/style.css))
 | Preset ID | Label | Reading Width / Prose | Role |
 | :--- | :--- | :--- | :--- |
 | `warm-dark` | Warm Dark | `46rem` / `15px` | Default charcoal dark palette |
 | `paper-light` | Warm Light (Paper) | `46rem` / `15px` | Daylight paper light palette |
 | `high-contrast-dark` | High-Contrast Dark | `54rem` / `13.5px` | Compact classic Ackbar palette |
 
-* **No-Flash Boot:** Inline [`index.html`](../web/index.html) script applies `ackbar.web_theme` from `localStorage` before CSS paint.
-* **Settings Live Preview:** [`modals.js`](../web/js/modals.js) previews selected cards immediately, reverts on cancel/close, and saves `web_theme` to `/v1/settings` and `localStorage`.
+| Width ID | Label | Scale | `--chat-max-width` |
+| :--- | :--- | :--- | :--- |
+| `narrow` | Narrow | `1×` | `46rem` (`54rem` on `high-contrast-dark`, default) |
+| `medium` | Medium | `1.5×` | `69rem` (`81rem` on `high-contrast-dark`) |
+| `wide` | Wide | `2×` | `92rem` (`108rem` on `high-contrast-dark`) |
+| `fill` | Fill | `100%` | `100%` (keeps `20px` inline gutter) |
+
+* **Categorized Settings Rail:** `.settings-layout` renders 6 keyboard-accessible tabs (`General`, `Appearance`, `Lifecycle`, `Notifications`, `Accounts`, `Integrations`), collapsing horizontally at `<= 680px`.
+* **No-Flash Boot:** Inline [`index.html`](../web/index.html) script restores `ackbar.web_theme` and `ackbar.web_chat_width` from `localStorage` before paint.
+* **Live Preview & Revert:** [`modals.js`](../web/js/modals.js) previews theme and width cards immediately, reverts on cancel/close, and saves via `/v1/settings`.
 
 
 ---
@@ -267,8 +275,8 @@ The web frontend is organized as zero-build native ECMAScript modules (`<script 
 * **`palette.js`**: Command palette fuzzy search (`Cmd+K` / `Ctrl+K`) and workspace-aware dispatcher launcher.
 * **`context-menu.js`**: Context menus for sessions, groups, tabs, notes, and chat files.
 * **[`session-rename.js`](../web/js/session-rename.js)**: Sidebar tree session rename modal (`showRenameSessionModal`) and optimistic `action=rename` update (`renameSession`) with rollback.
-* **[`theme.js`](../web/js/theme.js):** Theme preset registry (`THEMES`), `applyTheme`, `resolveThemeId`, `getActiveThemeId`, and `localStorage` / `<meta name="theme-color">` sync.
-* **`modals.js`:** Modals for workspace-scoped sessions, projects/subprojects, hosts, handover, and settings (theme preview, `ntfy.sh` push, fleet sync).
+* **[`theme.js`](../web/js/theme.js):** Theme (`THEMES`, `applyTheme`) and width (`CHAT_WIDTHS`, `applyChatWidth`) registries with `localStorage` and `<meta name="theme-color">` sync.
+* **[`modals.js`](../web/js/modals.js):** Modals for sessions, projects, hosts, handover, and 6-tab settings (theme/width live preview, `ntfy.sh`, fleet sync).
 * **`workspaces.js`**: Active workspace switcher, hierarchy target resolution, and session spawn payload builder.
 * **[`fleet-update.js`](../web/js/fleet-update.js)**: Leaf singleton controller for fleet and single-host update SSE streams, `100ms` timer, `1/N` progress, and `#appVersion` background sync.
 * **`statusbar.js`**: Status bar indicators.

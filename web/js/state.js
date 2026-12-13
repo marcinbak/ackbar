@@ -273,6 +273,7 @@ export const el = {
   newSessionEngine: document.getElementById('newSessionEngine'),
   // Modal elements
   modalOverlay: document.getElementById('modalOverlay'),
+  modalCard: document.getElementById('modalCard'),
   modalTitle: document.getElementById('modalTitle'),
   modalBody: document.getElementById('modalBody'),
   modalFooter: document.getElementById('modalFooter'),
