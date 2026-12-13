@@ -40,13 +40,14 @@ func (p *Plugin) ReadSessionMetadata(homeDir, cwd, nativeID string) *agent.Sessi
 	home := effectiveHome(homeDir)
 	anno := ReadAnnotationTitle(home, nativeID)
 	title := p.ResolveSessionTitle(home, cwd, nativeID)
-	if title == "" && anno == "" {
+	ctxPct := readTranscriptContextPct(home, nativeID, 1000000)
+	if title == "" && anno == "" && ctxPct == 0 {
 		return nil
 	}
 	if title == "" {
 		title = anno
 	}
-	return &agent.SessionMeta{Title: title, AITitle: anno}
+	return &agent.SessionMeta{Title: title, AITitle: anno, ContextPct: ctxPct}
 }
 
 func (p *Plugin) ResolveSessionTitle(homeDir, _, nativeID string) string {

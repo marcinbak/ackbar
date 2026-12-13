@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,33 @@ import (
 	"ackbar/internal/agent"
 	"ackbar/internal/agentutil"
 )
+
+const maxSafeTokenInt = math.MaxInt / 4
+
+func isRegularNonSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func safeTokenInt(v float64) int {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	if v >= float64(maxSafeTokenInt) {
+		return maxSafeTokenInt
+	}
+	return int(v)
+}
+
+func addClampedTokens(sum, delta int) int {
+	if delta <= 0 {
+		return sum
+	}
+	if sum >= math.MaxInt-delta {
+		return math.MaxInt
+	}
+	return sum + delta
+}
 
 var metaCacheMu sync.Mutex
 
@@ -55,13 +83,9 @@ func (*Plugin) ComputeTranscriptUsage(homeDir, _, nativeID string, defaultLimit 
 	}
 	var logFile string
 	if home := effectiveHome(homeDir); home != "" {
-		cleanID := filepath.Base(filepath.Clean(nativeID))
-		for _, c := range []string{
-			filepath.Join(home, ".gemini", "antigravity-cli", "brain", cleanID, ".system_generated", "logs", "transcript.jsonl"),
-			filepath.Join(home, ".gemini", "antigravity", "brain", cleanID, ".system_generated", "logs", "transcript.jsonl"),
-			filepath.Join(home, ".antigravity", "brain", cleanID, ".system_generated", "logs", "transcript.jsonl"),
-		} {
-			if agentutil.FileExists(c) {
+		for _, dir := range transcriptCandidateDirs(home, nativeID) {
+			c := filepath.Join(dir, "transcript.jsonl")
+			if isRegularNonSymlink(c) {
 				logFile = c
 				break
 			}
@@ -76,7 +100,10 @@ func (*Plugin) ComputeTranscriptUsage(homeDir, _, nativeID string, defaultLimit 
 		return agent.TranscriptUsage{ContextLimitTokens: limitTokens}, true
 	}
 	defer f.Close()
-	var sumInput, output, cacheRead, turnCount, lastTurnContext int
+	if info, statErr := f.Stat(); statErr != nil || !info.Mode().IsRegular() {
+		return agent.TranscriptUsage{ContextLimitTokens: limitTokens}, true
+	}
+	var sumInput, output, cacheRead, cacheWrite, turnCount, lastTurnContext int
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1024*1024), 10*1024*1024)
 	for sc.Scan() {
@@ -85,34 +112,98 @@ func (*Plugin) ComputeTranscriptUsage(homeDir, _, nativeID string, defaultLimit 
 			continue
 		}
 		msgType, _ := raw["type"].(string)
-		if inT, ok := raw["input_tokens"].(float64); ok && inT > 0 {
-			if msgType == "PLANNER_RESPONSE" {
-				lastTurnContext = int(inT)
-			}
-			crT, _ := raw["cache_read_tokens"].(float64)
-			if uncached := int(inT) - int(crT); uncached > 0 {
-				sumInput += uncached
-			}
-			cacheRead += int(crT)
+		// Antigravity emits input_tokens as uncached input separate from cache_read_tokens and cache_creation_input_tokens.
+		var inTokens, crTokens, cInTokens int
+		if inT, ok := raw["input_tokens"].(float64); ok {
+			inTokens = safeTokenInt(inT)
+			sumInput = addClampedTokens(sumInput, inTokens)
 		}
-		if outT, ok := raw["output_tokens"].(float64); ok && outT > 0 {
-			output += int(outT)
+		if crT, ok := raw["cache_read_tokens"].(float64); ok {
+			crTokens = safeTokenInt(crT)
+			cacheRead = addClampedTokens(cacheRead, crTokens)
+		}
+		if cIn, ok := raw["cache_creation_input_tokens"].(float64); ok {
+			cInTokens = safeTokenInt(cIn)
+			cacheWrite = addClampedTokens(cacheWrite, cInTokens)
+		}
+		if msgType == "PLANNER_RESPONSE" && inTokens+crTokens+cInTokens > 0 {
+			lastTurnContext = inTokens + crTokens + cInTokens
+		}
+		if outT, ok := raw["output_tokens"].(float64); ok {
+			output = addClampedTokens(output, safeTokenInt(outT))
 		}
 		if raw["source"] == "USER" || raw["type"] == "USER_INPUT" {
 			turnCount++
 		}
 	}
 
-	costUSD := (float64(sumInput)*3.0 + float64(output)*15.0 + float64(cacheRead)*0.30) / 1000000.0
+	costUSD := (float64(sumInput)*3.0 + float64(output)*15.0 + float64(cacheRead)*0.30 + float64(cacheWrite)*3.75) / 1000000.0
 	return agent.TranscriptUsage{
 		InputTokens:           sumInput,
 		OutputTokens:          output,
 		CacheReadTokens:       cacheRead,
+		CacheWriteTokens:      cacheWrite,
 		LastTurnContextTokens: lastTurnContext,
 		ContextLimitTokens:    limitTokens,
 		TurnCount:             turnCount,
 		CostUSD:               costUSD,
 	}, true
+}
+
+func parseContextPctFromTranscriptLines(lines []string, limitTokens int) int {
+	if limitTokens < 1000000 {
+		limitTokens = 1000000
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Type                     string  `json:"type"`
+			InputTokens              float64 `json:"input_tokens"`
+			CacheReadTokens          float64 `json:"cache_read_tokens"`
+			CacheCreationInputTokens float64 `json:"cache_creation_input_tokens"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.Type != "PLANNER_RESPONSE" {
+			continue
+		}
+		total := safeTokenInt(entry.InputTokens) + safeTokenInt(entry.CacheReadTokens) + safeTokenInt(entry.CacheCreationInputTokens)
+		if total <= 0 {
+			continue
+		}
+		if total >= limitTokens {
+			return 100
+		}
+		if total > math.MaxInt/100 {
+			pct := int((float64(total) * 100.0) / float64(limitTokens))
+			if pct > 100 {
+				return 100
+			}
+			return pct
+		}
+		return (total * 100) / limitTokens
+	}
+	return 0
+}
+
+func readTranscriptContextPct(homeDir, nativeID string, defaultLimit int) int {
+	if !agentutil.IsSafeSessionID(nativeID) {
+		return 0
+	}
+	home := effectiveHome(homeDir)
+	for _, dir := range transcriptCandidateDirs(home, nativeID) {
+		logPath := filepath.Join(dir, "transcript.jsonl")
+		if !isRegularNonSymlink(logPath) {
+			continue
+		}
+		data, err := agentutil.ReadTail(logPath, 256*1024)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		return parseContextPctFromTranscriptLines(strings.Split(string(data), "\n"), defaultLimit)
+	}
+	return 0
 }
 
 func (p *Plugin) ListRewindTurns(homeDir, cwd, nativeID string) ([]agent.RewindTurn, error) {
