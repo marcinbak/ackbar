@@ -1,5 +1,7 @@
 export const THEME_STORAGE_KEY = 'ackbar.web_theme';
 export const DEFAULT_THEME_ID = 'warm-dark';
+export const CHAT_WIDTH_STORAGE_KEY = 'ackbar.web_chat_width';
+export const DEFAULT_CHAT_WIDTH_ID = 'narrow';
 
 export const THEMES = Object.freeze([
   Object.freeze({
@@ -43,31 +45,70 @@ export const THEMES = Object.freeze([
   })
 ]);
 
+export const CHAT_WIDTHS = Object.freeze([
+  Object.freeze({ id: 'narrow', label: 'Narrow', scale: '1×', description: 'Focused reading column' }),
+  Object.freeze({ id: 'medium', label: 'Medium', scale: '1.5×', description: 'Balanced wider layout' }),
+  Object.freeze({ id: 'wide', label: 'Wide', scale: '2×', description: 'Expansive multi-column view' }),
+  Object.freeze({ id: 'fill', label: 'Fill', scale: '100%', description: 'Full viewport width' })
+]);
+
 const THEME_BY_ID = new Map(THEMES.map(theme => [theme.id, theme]));
+const CHAT_WIDTH_BY_ID = new Map(CHAT_WIDTHS.map(width => [width.id, width]));
+
+function readStoredId(storage, key, resolveFn) {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.getItem !== 'function') {
+      return resolveFn();
+    }
+    return resolveFn(store.getItem(key));
+  } catch {
+    return resolveFn();
+  }
+}
+
+function writeStoredId(opts, key, value) {
+  try {
+    const store = 'storage' in opts ? opts.storage : globalThis.localStorage;
+    if (store && typeof store.setItem === 'function') {
+      store.setItem(key, value);
+    }
+  } catch {
+    // Restricted contexts (private browsing / sandboxed frames) may throw on localStorage writes.
+  }
+}
+
+function readActiveRootAttr(doc, datasetProp, attrName, resolveFn) {
+  const targetDoc = doc === undefined ? globalThis.document : doc;
+  const raw = targetDoc?.documentElement?.dataset?.[datasetProp] ??
+    (typeof targetDoc?.documentElement?.getAttribute === 'function'
+      ? targetDoc.documentElement.getAttribute(attrName)
+      : undefined);
+  return resolveFn(raw);
+}
 
 export function resolveThemeId(id) {
   return typeof id === 'string' && THEME_BY_ID.has(id) ? id : DEFAULT_THEME_ID;
 }
 
 export function getStoredThemeId(storage) {
-  try {
-    const store = storage === undefined ? globalThis.localStorage : storage;
-    if (!store || typeof store.getItem !== 'function') {
-      return DEFAULT_THEME_ID;
-    }
-    return resolveThemeId(store.getItem(THEME_STORAGE_KEY));
-  } catch {
-    return DEFAULT_THEME_ID;
-  }
+  return readStoredId(storage, THEME_STORAGE_KEY, resolveThemeId);
 }
 
 export function getActiveThemeId(doc) {
-  const targetDoc = doc === undefined ? globalThis.document : doc;
-  const rawTheme = targetDoc?.documentElement?.dataset?.theme ??
-    (typeof targetDoc?.documentElement?.getAttribute === 'function'
-      ? targetDoc.documentElement.getAttribute('data-theme')
-      : undefined);
-  return resolveThemeId(rawTheme);
+  return readActiveRootAttr(doc, 'theme', 'data-theme', resolveThemeId);
+}
+
+export function resolveChatWidthId(id) {
+  return typeof id === 'string' && CHAT_WIDTH_BY_ID.has(id) ? id : DEFAULT_CHAT_WIDTH_ID;
+}
+
+export function getStoredChatWidthId(storage) {
+  return readStoredId(storage, CHAT_WIDTH_STORAGE_KEY, resolveChatWidthId);
+}
+
+export function getActiveChatWidthId(doc) {
+  return readActiveRootAttr(doc, 'chatWidth', 'data-chat-width', resolveChatWidthId);
 }
 
 export function applyTheme(id, options = {}) {
@@ -102,15 +143,30 @@ export function applyTheme(id, options = {}) {
   }
 
   if (persist) {
-    try {
-      const store = 'storage' in opts ? opts.storage : globalThis.localStorage;
-      if (store && typeof store.setItem === 'function') {
-        store.setItem(THEME_STORAGE_KEY, themeId);
-      }
-    } catch {
-      // Restricted contexts (private browsing / sandboxed frames) may throw on localStorage writes.
-    }
+    writeStoredId(opts, THEME_STORAGE_KEY, themeId);
   }
 
   return themeId;
+}
+
+export function applyChatWidth(id, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const persist = opts.persist === undefined ? true : Boolean(opts.persist);
+  const widthId = resolveChatWidthId(id);
+
+  const doc = 'doc' in opts ? opts.doc : globalThis.document;
+  const root = doc?.documentElement;
+  if (root) {
+    if (root.dataset) {
+      root.dataset.chatWidth = widthId;
+    } else if (typeof root.setAttribute === 'function') {
+      root.setAttribute('data-chat-width', widthId);
+    }
+  }
+
+  if (persist) {
+    writeStoredId(opts, CHAT_WIDTH_STORAGE_KEY, widthId);
+  }
+
+  return widthId;
 }

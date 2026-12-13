@@ -14,7 +14,7 @@ import { renderTree, getSessionTimestamp, sortSessionsByInteraction } from './tr
 import { updateOpenTabsState, applyTabStripVisibility } from './tabs.js';
 import { showModal, hideModal, showHostSummaryModal, showUpdateModal } from './modals.js';
 import { isFleetUpdateBadgeActive, syncNavbarUpdateBadge, configureFleetUpdateUI, runSingleHostUpdate } from './fleet-update.js';
-import { applyTheme, getStoredThemeId } from './theme.js';
+import { applyTheme, getStoredThemeId, applyChatWidth, getStoredChatWidthId } from './theme.js';
 import { resolveActiveWorkspace, saveStoredWorkspaceId } from './workspaces.js';
 
 // Fetch Providers
@@ -435,10 +435,12 @@ async function fetchSettings() {
       done_collapsed_by_default: 'true',
       later_collapsed_by_default: 'false',
       hide_session_tabs: 'false',
-      web_theme: getStoredThemeId()
+      web_theme: getStoredThemeId(),
+      web_chat_width: getStoredChatWidthId()
     };
   }
   applyTheme(state.settings?.web_theme || getStoredThemeId(), { persist: true });
+  applyChatWidth(state.settings?.web_chat_width || getStoredChatWidthId(), { persist: true });
   applyTabStripVisibility();
 }
 
@@ -454,6 +456,7 @@ async function updateSettings(newSettings) {
       if (state.settings.host_name) state.selfHost.name = state.settings.host_name;
       if (state.settings.display_name !== undefined) state.selfHost.displayName = state.settings.display_name;
       applyTheme(state.settings.web_theme, { persist: true });
+      applyChatWidth(state.settings?.web_chat_width || getStoredChatWidthId(), { persist: true });
       applyTabStripVisibility();
       renderHosts();
       renderTree();

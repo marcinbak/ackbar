@@ -9,18 +9,23 @@
   <script>
     (function () {
       var valid = ['warm-dark', 'paper-light', 'high-contrast-dark'];
+      var validWidths = ['narrow', 'medium', 'wide', 'fill'];
       var metaColors = {
         'warm-dark': '#17191e',
         'paper-light': '#ece9e1',
         'high-contrast-dark': '#121316'
       };
       var id = 'warm-dark';
+      var chatWidth = 'narrow';
       try {
         var stored = localStorage.getItem('ackbar.web_theme');
         if (valid.indexOf(stored) !== -1) id = stored;
+        var storedChatWidth = localStorage.getItem('ackbar.web_chat_width');
+        if (validWidths.indexOf(storedChatWidth) !== -1) chatWidth = storedChatWidth;
       } catch (e) {}
       var root = document.documentElement;
       root.dataset.theme = id;
+      root.dataset.chatWidth = chatWidth;
       root.style.colorScheme = id === 'paper-light' ? 'light' : 'dark';
       try {
         var rawWidth = localStorage.getItem('ackbar_sidebar_width');

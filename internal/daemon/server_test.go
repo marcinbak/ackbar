@@ -2475,7 +2475,7 @@ func TestSettings_GetAndSetEndpoints(t *testing.T) {
 	if err := json.Unmarshal(wGet.Body.Bytes(), &defaults); err != nil {
 		t.Fatalf("Failed to parse defaults: %v", err)
 	}
-	if defaults["auto_done_enabled"] != "true" || defaults["auto_done_hours"] != "24" || defaults["later_collapsed_by_default"] != "false" || defaults["hide_session_tabs"] != "false" || defaults["web_theme"] != "warm-dark" {
+	if defaults["auto_done_enabled"] != "true" || defaults["auto_done_hours"] != "24" || defaults["later_collapsed_by_default"] != "false" || defaults["hide_session_tabs"] != "false" || defaults["web_theme"] != "warm-dark" || defaults["web_chat_width"] != "narrow" {
 		t.Errorf("Unexpected default settings: %+v", defaults)
 	}
 
@@ -2485,6 +2485,7 @@ func TestSettings_GetAndSetEndpoints(t *testing.T) {
 		"auto_done_hours":   "48",
 		"hide_session_tabs": "true",
 		"web_theme":         "paper-light",
+		"web_chat_width":    "wide",
 	})
 	reqPost := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(payload))
 	wPost := httptest.NewRecorder()
@@ -2498,13 +2499,14 @@ func TestSettings_GetAndSetEndpoints(t *testing.T) {
 	if err := json.Unmarshal(wPost.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("Failed to parse updated settings: %v", err)
 	}
-	if updated["auto_done_enabled"] != "false" || updated["auto_done_hours"] != "48" || updated["hide_session_tabs"] != "true" || updated["web_theme"] != "paper-light" {
+	if updated["auto_done_enabled"] != "false" || updated["auto_done_hours"] != "48" || updated["hide_session_tabs"] != "true" || updated["web_theme"] != "paper-light" || updated["web_chat_width"] != "wide" {
 		t.Errorf("Expected updated settings, got: %+v", updated)
 	}
 
-	// 3. POST invalid web_theme normalizes to warm-dark
+	// 3. POST invalid web_theme and web_chat_width normalize to defaults
 	invalidPayload, _ := json.Marshal(map[string]string{
-		"web_theme": "<script>alert(1)</script>",
+		"web_theme":      "<script>alert(1)</script>",
+		"web_chat_width": "<script>alert(1)</script>",
 	})
 	reqInvalid := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(invalidPayload))
 	wInvalid := httptest.NewRecorder()
@@ -2520,6 +2522,29 @@ func TestSettings_GetAndSetEndpoints(t *testing.T) {
 	}
 	if normalized["web_theme"] != "warm-dark" {
 		t.Errorf("Expected invalid web_theme to normalize to 'warm-dark', got %q", normalized["web_theme"])
+	}
+	if normalized["web_chat_width"] != "narrow" {
+		t.Errorf("Expected invalid web_chat_width to normalize to 'narrow', got %q", normalized["web_chat_width"])
+	}
+
+	// 4. POST mixed-case/padded web_chat_width normalizes cleanly
+	paddedPayload, _ := json.Marshal(map[string]string{
+		"web_chat_width": "  MEDIUM ",
+	})
+	reqPadded := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(paddedPayload))
+	wPadded := httptest.NewRecorder()
+	server.handleSettings(wPadded, reqPadded)
+
+	if wPadded.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK, got %d", wPadded.Code)
+	}
+
+	var padded map[string]string
+	if err := json.Unmarshal(wPadded.Body.Bytes(), &padded); err != nil {
+		t.Fatalf("Failed to parse padded settings: %v", err)
+	}
+	if padded["web_chat_width"] != "medium" {
+		t.Errorf("Expected padded web_chat_width to normalize to 'medium', got %q", padded["web_chat_width"])
 	}
 }
 
