@@ -55,6 +55,9 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	if !slices.Contains(spec.Env, "CLAUDE_CODE_ARTIFACT=1") {
 		t.Fatalf("BuildTurnSpec persistent missing CLAUDE_CODE_ARTIFACT=1: %v", spec.Env)
 	}
+	if !slices.Contains(spec.Env, "MCP_CONNECTION_NONBLOCKING=0") {
+		t.Fatalf("BuildTurnSpec persistent missing MCP_CONNECTION_NONBLOCKING=0: %v", spec.Env)
+	}
 	for _, want := range []string{"--input-format", "stdio", "--include-partial-messages", "--allow-dangerously-skip-permissions", "--permission-mode", "plan", "--session-id", testUUID, "--model", "claude-sonnet-4-6", "--effort", "high", "--append-system-prompt", "SUP", "--add-dir", "/extra/a"} {
 		if !slices.Contains(spec.Args, want) {
 			t.Fatalf("persistent args missing %q: %v", want, spec.Args)
@@ -75,6 +78,9 @@ func TestHeadlessBuildTurnSpecAndControls(t *testing.T) {
 	}
 	if !slices.Contains(oneshot.Env, "CLAUDE_CODE_ARTIFACT=1") {
 		t.Fatalf("BuildTurnSpec oneshot missing CLAUDE_CODE_ARTIFACT=1: %v", oneshot.Env)
+	}
+	if !slices.Contains(oneshot.Env, "MCP_CONNECTION_NONBLOCKING=0") {
+		t.Fatalf("BuildTurnSpec oneshot missing MCP_CONNECTION_NONBLOCKING=0: %v", oneshot.Env)
 	}
 	if !slices.Contains(oneshot.Args, "-p") || !slices.Contains(oneshot.Args, "Fix bug") || !slices.Contains(oneshot.Args, "--resume") || !slices.Contains(oneshot.Args, "default") {
 		t.Fatalf("unexpected oneshot args: %v", oneshot.Args)

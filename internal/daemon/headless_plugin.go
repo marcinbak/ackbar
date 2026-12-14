@@ -430,6 +430,7 @@ func buildWorkerEnvWithRegistry(reg *agent.Registry, sess *Session, db *DB, home
 	}
 	if isClaudeAgentName(sess.Agent) {
 		env = applyClaudeArtifactDefault(env)
+		env = applyClaudeMCPBlockingDefault(env)
 	}
 	return augmentWorkerPluginEnv(env, home)
 }

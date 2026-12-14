@@ -397,6 +397,101 @@ func TestBuildWorkerEnvAndResolveAccountEnv_ClaudeArtifactAndScrub(t *testing.T)
 	})
 }
 
+func TestBuildWorkerEnv_ClaudeMCPBlockingDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	unsetTestEnv(t, "MCP_CONNECTION_NONBLOCKING")
+
+	_, db := setupTestServer(t)
+	reg := agent.NewRegistry()
+	_ = reg.Register(claude.New())
+	_ = reg.Register(antigravity.New())
+
+	t.Run("defaults MCP_CONNECTION_NONBLOCKING=0 for claude agents and omits for non-claude", func(t *testing.T) {
+		unsetTestEnv(t, "MCP_CONNECTION_NONBLOCKING")
+		for _, agentName := range []string{"claude-code", "claude"} {
+			for _, r := range []*agent.Registry{reg, nil} {
+				env := buildWorkerEnvWithRegistry(r, &Session{ID: "s-mcp-default", Agent: agentName, Cwd: home}, db, home)
+				if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"0"}) {
+					t.Fatalf("agent=%s reg=%v: MCP_CONNECTION_NONBLOCKING=%v, want [0]", agentName, r != nil, vals)
+				}
+			}
+		}
+		for _, agentName := range []string{"antigravity", "grok"} {
+			env := buildWorkerEnvWithRegistry(reg, &Session{ID: "s-mcp-other", Agent: agentName, Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); len(vals) != 0 {
+				t.Fatalf("agent=%s: expected no MCP_CONNECTION_NONBLOCKING, got %v", agentName, vals)
+			}
+		}
+	})
+
+	t.Run("preserves explicit host MCP_CONNECTION_NONBLOCKING=1 through build and merge", func(t *testing.T) {
+		t.Setenv("MCP_CONNECTION_NONBLOCKING", "1")
+		for _, r := range []*agent.Registry{reg, nil} {
+			env := buildWorkerEnvWithRegistry(r, &Session{ID: "s-mcp-host", Agent: "claude-code", Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: buildWorkerEnvWithRegistry MCP_CONNECTION_NONBLOCKING=%v, want [1]", r != nil, vals)
+			}
+			merged := mergeWorkerExtraEnv(env, []string{"MCP_CONNECTION_NONBLOCKING=0"})
+			if vals := envValuesForKey(merged, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: mergeWorkerExtraEnv clobbered host MCP_CONNECTION_NONBLOCKING=1: %v", r != nil, vals)
+			}
+		}
+	})
+
+	t.Run("preserves explicit account MCP_CONNECTION_NONBLOCKING=1 through build and merge", func(t *testing.T) {
+		unsetTestEnv(t, "MCP_CONNECTION_NONBLOCKING")
+		acc := &AgentAccount{
+			ID:        "claude-code:mcp-nonblocking",
+			Agent:     "claude-code",
+			Name:      "mcp-nonblocking",
+			ConfigDir: filepath.Join(home, ".claude-mcp-nb"),
+			Env:       map[string]string{"MCP_CONNECTION_NONBLOCKING": "1"},
+		}
+		if err := db.SaveAccount(acc); err != nil {
+			t.Fatalf("SaveAccount: %v", err)
+		}
+		for _, r := range []*agent.Registry{reg, nil} {
+			env := buildWorkerEnvWithRegistry(r, &Session{ID: "s-mcp-acc", Agent: "claude-code", AccountID: acc.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: buildWorkerEnvWithRegistry MCP_CONNECTION_NONBLOCKING=%v, want [1]", r != nil, vals)
+			}
+			merged := mergeWorkerExtraEnv(env, []string{"MCP_CONNECTION_NONBLOCKING=0"})
+			if vals := envValuesForKey(merged, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: mergeWorkerExtraEnv clobbered account MCP_CONNECTION_NONBLOCKING=1: %v", r != nil, vals)
+			}
+		}
+	})
+
+	t.Run("blank MCP_CONNECTION_NONBLOCKING in host falls back to 0 and blank in account preserves host", func(t *testing.T) {
+		t.Setenv("MCP_CONNECTION_NONBLOCKING", "  ")
+		for _, r := range []*agent.Registry{reg, nil} {
+			env := buildWorkerEnvWithRegistry(r, &Session{ID: "s-mcp-host-blank", Agent: "claude-code", Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"0"}) {
+				t.Fatalf("reg=%v: blank host MCP_CONNECTION_NONBLOCKING=%v, want [0]", r != nil, vals)
+			}
+		}
+
+		accBlank := &AgentAccount{
+			ID:        "claude-code:mcp-blank",
+			Agent:     "claude-code",
+			Name:      "mcp-blank",
+			ConfigDir: filepath.Join(home, ".claude-mcp-blank"),
+			Env:       map[string]string{"MCP_CONNECTION_NONBLOCKING": " "},
+		}
+		if err := db.SaveAccount(accBlank); err != nil {
+			t.Fatalf("SaveAccount blank: %v", err)
+		}
+		t.Setenv("MCP_CONNECTION_NONBLOCKING", "1")
+		for _, r := range []*agent.Registry{reg, nil} {
+			env := buildWorkerEnvWithRegistry(r, &Session{ID: "s-mcp-acc-blank", Agent: "claude-code", AccountID: accBlank.ID, Cwd: home}, db, home)
+			if vals := envValuesForKey(env, "MCP_CONNECTION_NONBLOCKING"); !slices.Equal(vals, []string{"1"}) {
+				t.Fatalf("reg=%v: blank account MCP_CONNECTION_NONBLOCKING clobbered host =1: %v", r != nil, vals)
+			}
+		}
+	})
+}
+
 func TestHeadlessRunner_SubscribeAndEmit(t *testing.T) {
 	runner := NewHeadlessRunner(nil, nil)
 	sessionID := "test-session-123"
