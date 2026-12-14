@@ -84,8 +84,8 @@ func applyAccountEnvMap(env []string, vars map[string]string, skipKeys ...string
 		if skip[k] {
 			continue
 		}
-		// Blank account artifact entries have no opinion and must not clobber host settings.
-		if (k == "CLAUDE_CODE_ARTIFACT" || k == "CLAUDE_CODE_DISABLE_ARTIFACT") && strings.TrimSpace(v) == "" {
+		// Blank account artifact and MCP blocking entries have no opinion and must not clobber host settings.
+		if (k == "CLAUDE_CODE_ARTIFACT" || k == "CLAUDE_CODE_DISABLE_ARTIFACT" || k == "MCP_CONNECTION_NONBLOCKING") && strings.TrimSpace(v) == "" {
 			continue
 		}
 		keys = append(keys, k)
@@ -96,6 +96,23 @@ func applyAccountEnvMap(env []string, vars map[string]string, skipKeys ...string
 	}
 	if dec, ok := agentutil.EvalClaudeArtifactMap(vars); ok {
 		env = applyClaudeArtifactDecisionToSlice(env, dec)
+	}
+	return env
+}
+
+func hasExplicitEnvSetting(env []string, key string) bool {
+	prefix := key + "="
+	for i := len(env) - 1; i >= 0; i-- {
+		if strings.HasPrefix(env[i], prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(env[i], prefix)) != ""
+		}
+	}
+	return false
+}
+
+func applyClaudeMCPBlockingDefault(env []string) []string {
+	if !hasExplicitEnvSetting(env, "MCP_CONNECTION_NONBLOCKING") {
+		return upsertEnv(env, "MCP_CONNECTION_NONBLOCKING", "0")
 	}
 	return env
 }
@@ -120,6 +137,9 @@ func mergeWorkerExtraEnv(cleanEnv, extraEnv []string) []string {
 			continue
 		}
 		if k == "CLAUDE_CODE_ARTIFACT" && hasExplicitClaudeArtifactSetting(out) {
+			continue
+		}
+		if k == "MCP_CONNECTION_NONBLOCKING" && hasExplicitEnvSetting(out, "MCP_CONNECTION_NONBLOCKING") {
 			continue
 		}
 		out = upsertEnv(out, k, v)
