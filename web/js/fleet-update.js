@@ -162,20 +162,158 @@ export function notifyUpdateModalClosed() {
 
 const isFleetModalMounted = () => typeof document !== 'undefined' && modalOpen && Boolean(document.getElementById('fleetExecRoot')?.isConnected && document.getElementById('modalOverlay')?.style.display !== 'none');
 
+const STEP_ICON_SPECS = {
+  running: { className: 'fleet-step-spinner', text: '', ariaHidden: true },
+  done: { className: 'fleet-step-icon is-done', text: '✓' },
+  up_to_date: { className: 'fleet-step-icon is-done', text: '✓' },
+  skipped_offline: { className: 'fleet-step-icon is-muted', text: '○' },
+  restart_deferred: { className: 'fleet-step-icon is-warn', text: '⏳' },
+  error: { className: 'fleet-step-icon is-error', text: '✗' }
+};
+const DEFAULT_STEP_ICON_SPEC = { className: 'fleet-step-icon', text: '•' };
+
+const formatStepDurText = (step, nowMs) => {
+  const status = step.status || 'running';
+  if (status === 'up_to_date' || status === 'skipped_offline') return '';
+  const durMs = status === 'running' ? Math.max(0, nowMs - (step.startedAtMs || nowMs)) : (step.elapsedMs || 0);
+  return formatStepDuration(durMs);
+};
+
 function renderStepRowsHtml(runState, nowMs) {
-  const icons = { running: '<span class="fleet-step-spinner" aria-hidden="true"></span>', done: '<span class="fleet-step-icon is-done">✓</span>', up_to_date: '<span class="fleet-step-icon is-done">✓</span>', skipped_offline: '<span class="fleet-step-icon is-muted">○</span>', restart_deferred: '<span class="fleet-step-icon is-warn">⏳</span>', error: '<span class="fleet-step-icon is-error">✗</span>' };
   return (runState.steps || []).map(step => {
-    const durMs = step.status === 'running' ? Math.max(0, nowMs - (step.startedAtMs || nowMs)) : (step.elapsedMs || 0);
-    const dur = (step.status === 'up_to_date' || step.status === 'skipped_offline') ? '' : formatStepDuration(durMs);
+    const status = step.status || 'running';
+    const spec = STEP_ICON_SPECS[status] || DEFAULT_STEP_ICON_SPEC;
+    const iconHtml = `<span class="${spec.className}"${spec.ariaHidden ? ' aria-hidden="true"' : ''}>${spec.text}</span>`;
     const det = step.detail ? `<span class="fleet-exec-detail">${esc(step.detail)}</span>` : '';
-    return `<div class="fleet-exec-step is-${esc(step.status || 'running')}">${icons[step.status] || '<span class="fleet-step-icon">•</span>'}<div class="fleet-exec-step-text"><span class="fleet-exec-label">${esc(step.label)}</span>${det}</div><span class="fleet-exec-dur">${esc(dur)}</span></div>`;
+    return `<div class="fleet-exec-step is-${esc(status)}">${iconHtml}<div class="fleet-exec-step-text"><span class="fleet-exec-label">${esc(step.label)}</span>${det}</div><span class="fleet-exec-dur">${esc(formatStepDurText(step, nowMs))}</span></div>`;
   }).join('');
+}
+
+function createStepIconEl(status) {
+  const spec = STEP_ICON_SPECS[status] || DEFAULT_STEP_ICON_SPEC;
+  const el = document.createElement('span');
+  el.className = spec.className;
+  if (spec.ariaHidden) el.setAttribute('aria-hidden', 'true');
+  if (spec.text) el.textContent = spec.text;
+  return el;
+}
+
+function createStepRowEl(step) {
+  const status = step.status || 'running';
+  const row = document.createElement('div');
+  row.className = `fleet-exec-step is-${status}`;
+  row.setAttribute('data-step-id', String(step.step_id || ''));
+  row.setAttribute('data-step-status', status);
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'fleet-exec-step-text';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'fleet-exec-label';
+  labelEl.textContent = String(step.label ?? '');
+  textWrap.appendChild(labelEl);
+  if (step.detail) {
+    const detailEl = document.createElement('span');
+    detailEl.className = 'fleet-exec-detail';
+    detailEl.textContent = String(step.detail);
+    textWrap.appendChild(detailEl);
+  }
+
+  const durEl = document.createElement('span');
+  durEl.className = 'fleet-exec-dur';
+
+  row.appendChild(createStepIconEl(status));
+  row.appendChild(textWrap);
+  row.appendChild(durEl);
+  return row;
+}
+
+function updateStepRowEl(row, step, nowMs) {
+  const status = step.status || 'running';
+  const nextRowClass = `fleet-exec-step is-${status}`;
+  if (row.className !== nextRowClass) row.className = nextRowClass;
+
+  // Preserve the spinner DOM node across ticks/detail edits so CSS rotation does not restart.
+  if (row.getAttribute('data-step-status') !== status) {
+    row.setAttribute('data-step-status', status);
+    const oldIcon = row.children[0];
+    const nextIcon = createStepIconEl(status);
+    if (oldIcon) {
+      row.insertBefore(nextIcon, oldIcon);
+      row.removeChild(oldIcon);
+    } else {
+      row.appendChild(nextIcon);
+    }
+  }
+
+  const textWrap = row.children[1];
+  if (textWrap) {
+    const labelEl = textWrap.children[0];
+    const nextLabel = String(step.label ?? '');
+    if (labelEl && labelEl.textContent !== nextLabel) labelEl.textContent = nextLabel;
+
+    const detailEl = textWrap.children[1];
+    if (step.detail) {
+      const nextDetail = String(step.detail);
+      if (detailEl) {
+        if (detailEl.textContent !== nextDetail) detailEl.textContent = nextDetail;
+      } else {
+        const nextDetailEl = document.createElement('span');
+        nextDetailEl.className = 'fleet-exec-detail';
+        nextDetailEl.textContent = nextDetail;
+        textWrap.appendChild(nextDetailEl);
+      }
+    } else if (detailEl) {
+      textWrap.removeChild(detailEl);
+    }
+  }
+
+  const durEl = row.children[2];
+  if (durEl) {
+    const nextDur = formatStepDurText(step, nowMs);
+    if (durEl.textContent !== nextDur) durEl.textContent = nextDur;
+  }
+}
+
+function syncStepRowsDOM(listEl, runState, nowMs) {
+  const steps = runState.steps || [];
+  if (typeof document.createElement !== 'function' || typeof listEl.appendChild !== 'function') {
+    const sig = JSON.stringify(steps.map(s => [s.step_id || '', s.status || '', s.label || '', s.detail || '']));
+    const prevSig = listEl.getAttribute?.('data-step-sig');
+    if (prevSig !== sig || !listEl.innerHTML) {
+      listEl.setAttribute?.('data-step-sig', sig);
+      listEl.innerHTML = renderStepRowsHtml(runState, nowMs);
+    }
+    return;
+  }
+
+  const wantedIds = new Set(steps.map(s => String(s.step_id || '')));
+  const existingById = new Map();
+  for (const child of Array.from(listEl.children || [])) {
+    const sid = child.getAttribute?.('data-step-id');
+    if (sid != null && wantedIds.has(sid) && !existingById.has(sid)) existingById.set(sid, child);
+    else listEl.removeChild(child);
+  }
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const sid = String(step.step_id || '');
+    let row = existingById.get(sid);
+    if (row) existingById.delete(sid);
+    else row = createStepRowEl(step);
+    updateStepRowEl(row, step, nowMs);
+
+    const currentAtI = (listEl.children || [])[i];
+    if (currentAtI !== row) {
+      if (currentAtI) listEl.insertBefore(row, currentAtI);
+      else listEl.appendChild(row);
+    }
+  }
 }
 
 function renderExecLogDOM(listId, timerId, summaryId, runState, active, nowMs) {
   const listEl = document.getElementById(listId), timerEl = document.getElementById(timerId), summaryEl = document.getElementById(summaryId);
   if (timerEl) timerEl.textContent = formatTimerClock(computeRunElapsedMs(runState, nowMs));
-  if (listEl) listEl.innerHTML = renderStepRowsHtml(runState, nowMs);
+  if (listEl) syncStepRowsDOM(listEl, runState, nowMs);
   if (summaryEl) {
     const msg = runState.status === 'error' ? runState.errorMessage : (runState.result?.message || '');
     summaryEl.style.display = msg && !active ? 'block' : 'none';
@@ -235,7 +373,8 @@ function syncFleetModalDOM() {
     const key = span.getAttribute('data-fleet-host-status');
     const def = span.getAttribute('data-default-html') || span.innerHTML;
     if (!span.hasAttribute('data-default-html')) span.setAttribute('data-default-html', def);
-    span.innerHTML = renderHostBadgeHtml(fleetRunState.hostStatuses?.[key], def);
+    const nextHtml = renderHostBadgeHtml(fleetRunState.hostStatuses?.[key], def);
+    if (span.innerHTML !== nextHtml) span.innerHTML = nextHtml;
   });
   if (execBtn) {
     execBtn.textContent = formatUpdateButtonLabel(fleetRunState, root?.getAttribute('data-latest-ver') || fleetRunState.targetVersion || 'latest');

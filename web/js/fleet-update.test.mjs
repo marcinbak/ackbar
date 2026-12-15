@@ -547,3 +547,240 @@ test('mixed error+remoteDeferred keeps Retry enabled, reloadPending+remoteDeferr
     delete globalThis.fetch;
   }
 });
+
+function createReconcilingDOM() {
+  const elements = new Map();
+  let hostStatusEls = [];
+  const makeEl = (tagName = 'div', id = '') => {
+    const attrs = new Map();
+    const listeners = {};
+    const _children = [];
+    let _text = '';
+    let _html = '';
+    let _htmlWrites = 0;
+    const node = {
+      tagName: String(tagName).toUpperCase(),
+      id,
+      isConnected: true,
+      parentNode: null,
+      style: { display: 'none' },
+      className: '',
+      disabled: false,
+      title: '',
+      onclick: null,
+      classList: {
+        add: (...c) => { node.className = Array.from(new Set([...node.className.split(/\s+/).filter(Boolean), ...c])).join(' '); },
+        remove: (...c) => { node.className = node.className.split(/\s+/).filter(x => x && !c.includes(x)).join(' '); }
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      hasAttribute: (k) => attrs.has(k),
+      addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+      click: () => { node.onclick?.(); (listeners.click || []).forEach(fn => fn()); },
+      querySelectorAll: (sel) => (id === 'fleetExecRoot' && sel === '[data-fleet-host-status]' ? hostStatusEls : []),
+      appendChild(child) {
+        if (child.parentNode && child.parentNode !== node) child.parentNode.removeChild(child);
+        const idx = _children.indexOf(child);
+        if (idx >= 0) _children.splice(idx, 1);
+        _children.push(child);
+        child.parentNode = node;
+        return child;
+      },
+      insertBefore(newChild, refChild) {
+        if (!refChild) return node.appendChild(newChild);
+        if (newChild.parentNode && newChild.parentNode !== node) newChild.parentNode.removeChild(newChild);
+        const oldIdx = _children.indexOf(newChild);
+        if (oldIdx >= 0) _children.splice(oldIdx, 1);
+        const refIdx = _children.indexOf(refChild);
+        if (refIdx < 0) _children.push(newChild);
+        else _children.splice(refIdx, 0, newChild);
+        newChild.parentNode = node;
+        return newChild;
+      },
+      removeChild(child) {
+        const idx = _children.indexOf(child);
+        if (idx >= 0) {
+          _children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      },
+      get children() { return _children; },
+      set textContent(v) { _text = String(v); },
+      get textContent() { return _text; },
+      set innerHTML(v) {
+        _htmlWrites++;
+        _html = String(v);
+        for (const m of _html.matchAll(/id="([^"]+)"/g)) {
+          elements.set(m[1], makeEl('div', m[1]));
+        }
+        const verMatch = _html.match(/data-latest-ver="([^"]+)"/);
+        if (verMatch && elements.has('fleetExecRoot')) {
+          elements.get('fleetExecRoot').setAttribute('data-latest-ver', verMatch[1]);
+        }
+        if (id === 'modalBody') {
+          hostStatusEls = [];
+          for (const m of _html.matchAll(/data-fleet-host-status="([^"]+)"[^>]*>(<span[^>]*>.*?<\/span>)<\/span>/g)) {
+            const span = makeEl('span');
+            span.setAttribute('data-fleet-host-status', m[1]);
+            span._setInitialHtml(m[2]);
+            hostStatusEls.push(span);
+          }
+        }
+      },
+      _setInitialHtml(v) { _html = String(v); },
+      get innerHTMLWrites() { return _htmlWrites; },
+      get innerHTML() { return _html; }
+    };
+    return node;
+  };
+  for (const id of ['modalOverlay', 'modalBody', 'modalFooter', 'appVersion', 'appVersionIcon', 'appVersionText']) {
+    elements.set(id, makeEl('div', id));
+  }
+  return {
+    elements,
+    getHostStatusEls: () => hostStatusEls,
+    document: {
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements.get(id) || null
+    }
+  };
+}
+
+function createPushableSSE() {
+  const encoder = new TextEncoder();
+  const queue = [];
+  let notify = null;
+  let closed = false;
+  return {
+    push(str) {
+      queue.push(encoder.encode(str));
+      if (notify) { const r = notify; notify = null; r(); }
+    },
+    close() {
+      closed = true;
+      if (notify) { const r = notify; notify = null; r(); }
+    },
+    body: {
+      getReader() {
+        return {
+          async read() {
+            while (queue.length === 0 && !closed) {
+              await new Promise(r => { notify = r; });
+            }
+            if (queue.length > 0) return { done: false, value: queue.shift() };
+            return { done: true };
+          }
+        };
+      }
+    }
+  };
+}
+
+const findByClass = (root, cls) => {
+  if (String(root?.className || '').split(/\s+/).includes(cls)) return root;
+  for (const child of root?.children || []) {
+    const hit = findByClass(child, cls);
+    if (hit) return hit;
+  }
+  return null;
+};
+
+test('in-place step row reconciliation preserves spinner node identity across 100ms ticks, detail edits, sibling updates, transitions, and retries', async () => {
+  resetFleetRunState();
+  const { elements, getHostStatusEls, document } = createReconcilingDOM();
+  globalThis.document = document;
+  globalThis.window = { location: { reload: () => {} } };
+
+  let stream = createPushableSSE();
+  globalThis.fetch = async () => ({
+    ok: true,
+    headers: { get: () => 'text/event-stream' },
+    body: stream.body
+  });
+
+  const modalOverlay = elements.get('modalOverlay');
+  const modalBody = elements.get('modalBody');
+  const modalFooter = elements.get('modalFooter');
+  const deps = {
+    showModal: (_t, body, footer) => { modalBody.innerHTML = body; modalFooter.innerHTML = footer; modalOverlay.style.display = 'flex'; },
+    hideModal: () => { modalOverlay.style.display = 'none'; notifyUpdateModalClosed(); },
+    showToast: () => {},
+    fetchVersion: async () => {},
+    fetchHosts: async () => {},
+    getSnapshot: () => ({ version: '20261120.01', latestVersion: '20261120.02', selfHostName: 'legion', hosts: [{ name: 'macmini', online: true, version: '20261120.01' }] })
+  };
+
+  try {
+    openFleetUpdateModal({ latest_version: '20261120.02' }, deps);
+    elements.get('btnExecuteUpdate').click();
+
+    stream.push('data: {"type":"step","step_id":"compile:darwin/arm64","phase":"compiling","label":"Compiling binaries","status":"running","completed_steps":0,"total_steps":2}\n\n');
+    await new Promise(r => setTimeout(r, 20));
+
+    const listEl = elements.get('fleetExecList');
+    assert.equal(listEl.children.length, 1);
+    const buildRow = listEl.children[0];
+    assert.equal(buildRow.getAttribute('data-step-id'), 'compile:darwin/arm64');
+    const spinnerNode = findByClass(buildRow, 'fleet-step-spinner');
+    assert.ok(spinnerNode);
+    const durEl = findByClass(buildRow, 'fleet-exec-dur');
+    const initialDur = durEl.textContent;
+    const hostSpan = getHostStatusEls().find(el => el.getAttribute('data-fleet-host-status') === 'macmini');
+    assert.ok(hostSpan);
+    const initialBadgeWrites = hostSpan.innerHTMLWrites;
+
+    // a. Multiple 100ms timer ticks keep spinner node strictly identical while duration updates and unchanged host badges are not rewritten
+    await new Promise(r => setTimeout(r, 260));
+    assert.equal(listEl.children[0], buildRow);
+    assert.equal(findByClass(buildRow, 'fleet-step-spinner'), spinnerNode);
+    assert.notEqual(durEl.textContent, initialDur);
+    assert.equal(hostSpan.innerHTMLWrites, initialBadgeWrites);
+
+    // b. Updating running step detail and adding/completing a sibling step keeps the running spinner strictly identical
+    stream.push('data: {"type":"step","step_id":"compile:darwin/arm64","phase":"compiling","label":"Compiling binaries","detail":"building ackbard","status":"running","completed_steps":0,"total_steps":2}\n\n');
+    stream.push('data: {"type":"step","step_id":"host:macmini","phase":"updating_host","host":"macmini","label":"Updating macmini","status":"running","completed_steps":0,"total_steps":2}\n\n');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(listEl.children.length, 2);
+    assert.equal(findByClass(buildRow, 'fleet-step-spinner'), spinnerNode);
+    assert.equal(findByClass(buildRow, 'fleet-exec-detail')?.textContent, 'building ackbard');
+    assert.equal(hostSpan.innerHTMLWrites, initialBadgeWrites + 1);
+
+    stream.push('data: {"type":"step","step_id":"host:macmini","phase":"updating_host","host":"macmini","label":"Updated macmini","status":"done","completed_steps":1,"total_steps":2,"step_elapsed_ms":1200}\n\n');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(findByClass(buildRow, 'fleet-step-spinner'), spinnerNode);
+    assert.equal(findByClass(listEl.children[1], 'fleet-step-icon')?.textContent, '✓');
+
+    // c. Transitioning running step to done replaces spinner with ✓ .fleet-step-icon.is-done
+    stream.push('data: {"type":"step","step_id":"compile:darwin/arm64","phase":"compiling","label":"Compiled binaries","status":"done","completed_steps":2,"total_steps":2,"step_elapsed_ms":1500}\n\n');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(findByClass(buildRow, 'fleet-step-spinner'), null);
+    assert.equal(findByClass(buildRow, 'fleet-exec-detail'), null);
+    const doneIcon = findByClass(buildRow, 'fleet-step-icon');
+    assert.ok(doneIcon);
+    assert.equal(doneIcon.className, 'fleet-step-icon is-done');
+    assert.equal(doneIcon.textContent, '✓');
+
+    // d. Resetting/retrying with a new step list removes stale step rows
+    stream.push('data: {"type":"error","message":"transient failure"}\n\n');
+    stream.close();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(elements.get('btnExecuteUpdate').disabled, false);
+
+    stream = createPushableSSE();
+    elements.get('btnExecuteUpdate').click();
+    stream.push('data: {"type":"step","step_id":"retry-preflight","phase":"preflight","label":"Retrying failed hosts","status":"running","completed_steps":0,"total_steps":1}\n\n');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(listEl.children.length, 1);
+    assert.equal(listEl.children[0].getAttribute('data-step-id'), 'retry-preflight');
+
+    stream.push('data: {"type":"complete","phase":"complete","status":"done","completed_steps":1,"total_steps":1,"result":{"new_version":"20261120.02","restarting_local":false,"host_results":[{"host":"macmini","status":"success","new_version":"20261120.02"}]}}\n\n');
+    stream.close();
+    await new Promise(r => setTimeout(r, 20));
+  } finally {
+    resetFleetRunState();
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.fetch;
+  }
+});
