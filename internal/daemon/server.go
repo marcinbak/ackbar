@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -577,20 +578,20 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 
 		// Allow healthz, version, OAuth discovery/flow routes, static assets, and CORS preflight OPTIONS without token
-		path := r.URL.Path
-		if r.Method == http.MethodOptions || path == "/healthz" || path == "/v1/version" ||
-			path == "/.well-known/oauth-protected-resource" ||
-			path == "/.well-known/oauth-protected-resource/v1/mcp" ||
-			path == "/.well-known/oauth-authorization-server" ||
-			path == "/oauth/register" ||
-			path == "/oauth/authorize" ||
-			path == "/oauth/token" ||
-			path == "/oauth/revoke" {
+		reqPath := r.URL.Path
+		if r.Method == http.MethodOptions || reqPath == "/healthz" || reqPath == "/v1/version" ||
+			reqPath == "/.well-known/oauth-protected-resource" ||
+			reqPath == "/.well-known/oauth-protected-resource/v1/mcp" ||
+			reqPath == "/.well-known/oauth-authorization-server" ||
+			reqPath == "/oauth/register" ||
+			reqPath == "/oauth/authorize" ||
+			reqPath == "/oauth/token" ||
+			reqPath == "/oauth/revoke" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Allow static web assets so the UI and favicon load before entering token
-		if path == "/" || path == "/index.html" || path == "/style.css" || path == "/app.js" || path == "/manifest.json" || path == "/favicon.ico" || path == "/apple-touch-icon.png" || strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/icons/") {
+		// Allow read-only static web assets (including ES modules under /js/) so the UI and auth prompt load before entering token
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicStaticWebPath(reqPath) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -604,7 +605,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			// OAuth access tokens are confined strictly to /v1/mcp.
-			if path == "/v1/mcp" && s.db != nil {
+			if reqPath == "/v1/mcp" && s.db != nil {
 				if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, time.Now().Unix()); err == nil && oauthTok != nil && isValidMCPResource(s.publicOrigin(r), oauthTok.Resource) {
 					next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), oauthTok.Scope, true)))
 					return
@@ -625,7 +626,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		if path == "/v1/mcp" {
+		if reqPath == "/v1/mcp" {
 			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="ackbar", resource_metadata="%s/.well-known/oauth-protected-resource/v1/mcp"`, s.publicOrigin(r)))
 		} else {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ackbar"`)
@@ -635,6 +636,24 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			"error": "Unauthorized: missing or invalid authentication token",
 		})
 	})
+}
+
+func isPublicStaticWebPath(rawPath string) bool {
+	if strings.Contains(rawPath, "\\") {
+		return false
+	}
+	// Clean before prefix checks so traversal paths like /js/../v1/sessions never bypass auth.
+	cleanPath := path.Clean("/" + rawPath)
+	return cleanPath == "/" ||
+		cleanPath == "/index.html" ||
+		cleanPath == "/style.css" ||
+		cleanPath == "/app.js" ||
+		cleanPath == "/manifest.json" ||
+		cleanPath == "/favicon.ico" ||
+		cleanPath == "/apple-touch-icon.png" ||
+		strings.HasPrefix(cleanPath, "/js/") ||
+		strings.HasPrefix(cleanPath, "/static/") ||
+		strings.HasPrefix(cleanPath, "/icons/")
 }
 
 func (s *Server) Mux() http.Handler {

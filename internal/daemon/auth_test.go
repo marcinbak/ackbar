@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"testing/fstest"
 )
 
 func TestAuthMiddleware(t *testing.T) {
@@ -88,5 +89,66 @@ func TestAuthMiddleware_DisabledWhenEmpty(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("Expected 200 OK when token is empty, got %d", rec.Code)
+	}
+}
+
+func TestAuthMiddleware_StaticWebAssets(t *testing.T) {
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to init DB: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+	server.SetToken("secret-token-123")
+	server.SetWebFS(fstest.MapFS{
+		"index.html":     {Data: []byte("<html></html>")},
+		"style.css":      {Data: []byte("body{}")},
+		"js/app.js":      {Data: []byte("export {};")},
+		"js/auth.js":     {Data: []byte("export {};")},
+		"icons/icon.png": {Data: []byte("png")},
+		"manifest.json":  {Data: []byte("{}")},
+	})
+
+	mux := server.Mux()
+
+	allowed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/style.css"},
+		{http.MethodGet, "/js/app.js"},
+		{http.MethodGet, "/js/auth.js"},
+		{http.MethodHead, "/js/app.js"},
+		{http.MethodGet, "/icons/icon.png"},
+		{http.MethodGet, "/manifest.json"},
+	}
+	for _, tc := range allowed {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s %s: expected 200 OK without token, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v1/hosts"},
+		{http.MethodGet, "/js/../v1/sessions"},
+		{http.MethodGet, "/icons/../v1/hosts"},
+		{http.MethodGet, "/js/..\\v1/sessions"},
+		{http.MethodPost, "/js/app.js"},
+	}
+	for _, tc := range blocked {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: expected 401 Unauthorized without token, got %d", tc.method, tc.path, rec.Code)
+		}
 	}
 }
