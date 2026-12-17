@@ -103,6 +103,15 @@ function decodeBase64Utf8(b64) {
   }
 }
 
+function clearTabTimerHandle(id, isRaf) {
+  if (!id) return;
+  if (isRaf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(id);
+    return;
+  }
+  clearTimeout(id);
+}
+
 function teardownChatInTab(tab) {
   if (!tab) return;
   const sessionId = tab.id || (tab.session && tab.session.id);
@@ -110,6 +119,22 @@ function teardownChatInTab(tab) {
     saveChatDraft(sessionId, tab.chatInputEl ? tab.chatInputEl.value : undefined, tab.pendingAttachments);
   }
   disconnectChatStream(tab);
+  if (tab._chatAbortController && typeof tab._chatAbortController.abort === 'function') {
+    try { tab._chatAbortController.abort(); } catch (_) {}
+    tab._chatAbortController = null;
+  }
+  if (tab.scheduledQueueTimer) {
+    clearInterval(tab.scheduledQueueTimer);
+    tab.scheduledQueueTimer = null;
+  }
+  clearTabTimerHandle(tab._streamRenderRafId, true);
+  tab._streamRenderRafId = null;
+  clearTabTimerHandle(tab._streamRenderTimerId, false);
+  tab._streamRenderTimerId = null;
+  clearTabTimerHandle(tab._thoughtRenderRafId, true);
+  tab._thoughtRenderRafId = null;
+  clearTabTimerHandle(tab._thoughtRenderTimerId, false);
+  tab._thoughtRenderTimerId = null;
   hideInStreamActivity(tab);
   if (tab.chatReconnectTimer) {
     clearTimeout(tab.chatReconnectTimer);

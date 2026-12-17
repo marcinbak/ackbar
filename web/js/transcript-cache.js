@@ -6,6 +6,22 @@ const STORAGE_KEY_PREFIX = 'ackbar_transcript_tail_v1:';
 const STORAGE_INDEX_KEY = 'ackbar_transcript_tail_index_v1';
 
 const memCache = new Map();
+const pendingIdleWrites = new Map();
+
+function cancelPendingWrite(sessionId) {
+  const cancel = pendingIdleWrites.get(sessionId);
+  if (cancel) {
+    pendingIdleWrites.delete(sessionId);
+    cancel();
+  }
+}
+
+function cancelAllPendingWrites() {
+  for (const cancel of pendingIdleWrites.values()) {
+    cancel();
+  }
+  pendingIdleWrites.clear();
+}
 
 function getSessionStorage() {
   try {
@@ -131,6 +147,7 @@ function getCachedTranscriptTail(sessionId) {
 
 function setCachedTranscriptTail(sessionId, entry) {
   if (!sessionId || typeof sessionId !== 'string') return;
+  cancelPendingWrite(sessionId);
   const normalized = normalizeEntry(entry);
   if (!normalized) return;
 
@@ -160,8 +177,33 @@ function setCachedTranscriptTail(sessionId, entry) {
   } catch (_) {}
 }
 
+function scheduleCachedTranscriptTail(sessionId, entry) {
+  if (!sessionId || typeof sessionId !== 'string') return;
+  cancelPendingWrite(sessionId);
+  const runWrite = () => {
+    pendingIdleWrites.delete(sessionId);
+    setCachedTranscriptTail(sessionId, entry);
+  };
+  const ric = typeof globalThis !== 'undefined' && typeof globalThis.requestIdleCallback === 'function'
+    ? globalThis.requestIdleCallback
+    : null;
+  const cic = typeof globalThis !== 'undefined' && typeof globalThis.cancelIdleCallback === 'function'
+    ? globalThis.cancelIdleCallback
+    : null;
+  if (ric) {
+    const id = ric(runWrite);
+    pendingIdleWrites.set(sessionId, () => {
+      if (cic) cic(id);
+    });
+  } else {
+    const id = setTimeout(runWrite, 0);
+    pendingIdleWrites.set(sessionId, () => clearTimeout(id));
+  }
+}
+
 function clearCachedTranscriptTail(sessionId) {
   if (!sessionId || typeof sessionId !== 'string') return;
+  cancelPendingWrite(sessionId);
   memCache.delete(sessionId);
 
   const storage = getSessionStorage();
@@ -170,6 +212,7 @@ function clearCachedTranscriptTail(sessionId) {
 }
 
 function clearAllCachedTranscriptTails() {
+  cancelAllPendingWrites();
   memCache.clear();
 
   const storage = getSessionStorage();
@@ -208,6 +251,7 @@ export {
   STORAGE_INDEX_KEY,
   getCachedTranscriptTail,
   setCachedTranscriptTail,
+  scheduleCachedTranscriptTail,
   clearCachedTranscriptTail,
   clearAllCachedTranscriptTails
 };
