@@ -131,6 +131,7 @@ function toggleLaterSection(groupKey, sectionEl) {
     state.expandedLaterGroups.delete(groupKey);
   }
   saveCollapsedLaterGroups();
+  renderTree();
 }
 
 function renderLaterSection(groupKey, laterSessions) {
@@ -193,9 +194,11 @@ function renderLaterSection(groupKey, laterSessions) {
 
   const childrenListEl = document.createElement('div');
   childrenListEl.className = 'tree-later-children';
-  laterSessions.forEach(sess => {
-    childrenListEl.appendChild(createSessionRowElement(sess));
-  });
+  if (!isCollapsed) {
+    laterSessions.forEach(sess => {
+      childrenListEl.appendChild(createSessionRowElement(sess));
+    });
+  }
 
   sectionEl.appendChild(headerEl);
   sectionEl.appendChild(childrenListEl);
@@ -226,6 +229,7 @@ function toggleDoneSection(groupKey, sectionEl) {
     state.expandedDoneGroups.delete(groupKey);
   }
   saveCollapsedDoneGroups();
+  renderTree();
 }
 
 function renderDoneSection(groupKey, doneSessions) {
@@ -288,9 +292,11 @@ function renderDoneSection(groupKey, doneSessions) {
 
   const childrenListEl = document.createElement('div');
   childrenListEl.className = 'tree-done-children';
-  doneSessions.forEach(sess => {
-    childrenListEl.appendChild(createSessionRowElement(sess));
-  });
+  if (!isCollapsed) {
+    doneSessions.forEach(sess => {
+      childrenListEl.appendChild(createSessionRowElement(sess));
+    });
+  }
 
   sectionEl.appendChild(headerEl);
   sectionEl.appendChild(childrenListEl);
@@ -441,7 +447,26 @@ function renderTree() {
     renderTreeRafId = null;
   }
   if (!el.treeContainer) return;
-  el.treeContainer.innerHTML = '';
+  const hasFragment = typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function';
+  const treeRoot = hasFragment ? document.createDocumentFragment() : document.createElement('div');
+  const commitTree = () => {
+    if (hasFragment) {
+      if (typeof el.treeContainer.replaceChildren === 'function') {
+        el.treeContainer.replaceChildren(treeRoot);
+      } else {
+        el.treeContainer.innerHTML = '';
+        el.treeContainer.appendChild(treeRoot);
+      }
+      return;
+    }
+    const nodes = Array.from(treeRoot.children || treeRoot.childNodes || []);
+    if (typeof el.treeContainer.replaceChildren === 'function') {
+      el.treeContainer.replaceChildren(...nodes);
+    } else {
+      el.treeContainer.innerHTML = '';
+      nodes.forEach(n => el.treeContainer.appendChild(n));
+    }
+  };
 
   const query = state.searchQuery.toLowerCase().trim();
   const supervisorsOnly = state.sidebarViewMode === 'supervisors';
@@ -569,7 +594,8 @@ function renderTree() {
     emptySup.style.padding = '16px 12px';
     emptySup.style.textAlign = 'center';
     emptySup.textContent = 'No ⚓ Supervisor sessions yet. Click "+ ⚓ New Supervisor" above to launch one with zero input.';
-    el.treeContainer.appendChild(emptySup);
+    treeRoot.appendChild(emptySup);
+    commitTree();
     return;
   }
 
@@ -651,53 +677,55 @@ function renderTree() {
     const childrenEl = document.createElement('div');
     childrenEl.className = 'tree-group-children';
 
-    // 3a. Direct Sessions matching this exact path (partitioned into active, later, and done)
-    const directSessions = sortSessionsByInteraction(sessionsByPath.get(path) || []);
-    const activeSessions = [];
-    const laterSessions = [];
-    const doneSessions = [];
+    if (!isCollapsed) {
+      // 3a. Direct Sessions matching this exact path (partitioned into active, later, and done)
+      const directSessions = sortSessionsByInteraction(sessionsByPath.get(path) || []);
+      const activeSessions = [];
+      const laterSessions = [];
+      const doneSessions = [];
 
-    directSessions.forEach(sess => {
-      if (isSessionDone(sess)) {
-        doneSessions.push(sess);
-      } else if (isSessionLater(sess)) {
-        laterSessions.push(sess);
-      } else {
-        activeSessions.push(sess);
-      }
-    });
-
-    appendCategorizedActiveSessions(childrenEl, path, activeSessions);
-
-    // 3b. Later Subsection (if any sessions in Later state)
-    if (laterSessions.length > 0) {
-      childrenEl.appendChild(renderLaterSection(path, laterSessions));
-    }
-
-    // 3c. Done Subsection (if any sessions in Done state)
-    if (doneSessions.length > 0) {
-      childrenEl.appendChild(renderDoneSection(path, doneSessions));
-    }
-
-    // 3d. Direct Child Subgroups (nested recursive call)
-    let childSubgroupsCount = 0;
-    sortedGroupPaths.forEach(childPath => {
-      if (childPath.startsWith(path + '/')) {
-        const subparts = childPath.substring(path.length + 1).split('/');
-        if (subparts.length === 1) { // direct descendant
-          childSubgroupsCount++;
-          const childEl = renderGroupBranch(childPath, indentLevel + 1);
-          childrenEl.appendChild(childEl);
+      directSessions.forEach(sess => {
+        if (isSessionDone(sess)) {
+          doneSessions.push(sess);
+        } else if (isSessionLater(sess)) {
+          laterSessions.push(sess);
+        } else {
+          activeSessions.push(sess);
         }
-      }
-    });
+      });
 
-    // 3e. Empty group placeholder hint
-    if (activeSessions.length === 0 && laterSessions.length === 0 && doneSessions.length === 0 && childSubgroupsCount === 0) {
-      const emptyHint = document.createElement('div');
-      emptyHint.className = 'tree-group-empty-hint';
-      emptyHint.textContent = 'Empty group (drag sessions here or right-click to spawn)';
-      childrenEl.appendChild(emptyHint);
+      appendCategorizedActiveSessions(childrenEl, path, activeSessions);
+
+      // 3b. Later Subsection (if any sessions in Later state)
+      if (laterSessions.length > 0) {
+        childrenEl.appendChild(renderLaterSection(path, laterSessions));
+      }
+
+      // 3c. Done Subsection (if any sessions in Done state)
+      if (doneSessions.length > 0) {
+        childrenEl.appendChild(renderDoneSection(path, doneSessions));
+      }
+
+      // 3d. Direct Child Subgroups (nested recursive call)
+      let childSubgroupsCount = 0;
+      sortedGroupPaths.forEach(childPath => {
+        if (childPath.startsWith(path + '/')) {
+          const subparts = childPath.substring(path.length + 1).split('/');
+          if (subparts.length === 1) { // direct descendant
+            childSubgroupsCount++;
+            const childEl = renderGroupBranch(childPath, indentLevel + 1);
+            childrenEl.appendChild(childEl);
+          }
+        }
+      });
+
+      // 3e. Empty group placeholder hint
+      if (activeSessions.length === 0 && laterSessions.length === 0 && doneSessions.length === 0 && childSubgroupsCount === 0) {
+        const emptyHint = document.createElement('div');
+        emptyHint.className = 'tree-group-empty-hint';
+        emptyHint.textContent = 'Empty group (drag sessions here or right-click to spawn)';
+        childrenEl.appendChild(emptyHint);
+      }
     }
 
     groupEl.appendChild(childrenEl);
@@ -730,19 +758,19 @@ function renderTree() {
       btn.textContent = '+ New Project';
       btn.addEventListener('click', () => showNewGroupModal(`${activeWorkspace.name}/`));
       emptyBox.appendChild(btn);
-      el.treeContainer.appendChild(emptyBox);
+      treeRoot.appendChild(emptyBox);
     } else {
       if (directWsSessions.length > 0) {
-        appendCategorizedActiveSessions(el.treeContainer, activeWorkspace.name, sortSessionsByInteraction(directWsSessions));
+        appendCategorizedActiveSessions(treeRoot, activeWorkspace.name, sortSessionsByInteraction(directWsSessions));
       }
       projectPaths.forEach(path => {
-        el.treeContainer.appendChild(renderGroupBranch(path, 0));
+        treeRoot.appendChild(renderGroupBranch(path, 0));
       });
     }
   } else {
     sortedGroupPaths.forEach(path => {
       if (!path.includes('/')) {
-        el.treeContainer.appendChild(renderGroupBranch(path, 0));
+        treeRoot.appendChild(renderGroupBranch(path, 0));
       }
     });
   }
@@ -772,34 +800,37 @@ function renderTree() {
 
     const childrenEl = document.createElement('div');
     childrenEl.className = 'tree-group-children';
-    const sortedUnassigned = sortSessionsByInteraction(unassigned);
-    const activeUnassigned = [];
-    const laterUnassigned = [];
-    const doneUnassigned = [];
+    if (!isCollapsed) {
+      const sortedUnassigned = sortSessionsByInteraction(unassigned);
+      const activeUnassigned = [];
+      const laterUnassigned = [];
+      const doneUnassigned = [];
 
-    sortedUnassigned.forEach(sess => {
-      if (isSessionDone(sess)) {
-        doneUnassigned.push(sess);
-      } else if (isSessionLater(sess)) {
-        laterUnassigned.push(sess);
-      } else {
-        activeUnassigned.push(sess);
+      sortedUnassigned.forEach(sess => {
+        if (isSessionDone(sess)) {
+          doneUnassigned.push(sess);
+        } else if (isSessionLater(sess)) {
+          laterUnassigned.push(sess);
+        } else {
+          activeUnassigned.push(sess);
+        }
+      });
+
+      appendCategorizedActiveSessions(childrenEl, 'Unassigned', activeUnassigned);
+
+      if (laterUnassigned.length > 0) {
+        childrenEl.appendChild(renderLaterSection('Unassigned', laterUnassigned));
       }
-    });
 
-    appendCategorizedActiveSessions(childrenEl, 'Unassigned', activeUnassigned);
-
-    if (laterUnassigned.length > 0) {
-      childrenEl.appendChild(renderLaterSection('Unassigned', laterUnassigned));
-    }
-
-    if (doneUnassigned.length > 0) {
-      childrenEl.appendChild(renderDoneSection('Unassigned', doneUnassigned));
+      if (doneUnassigned.length > 0) {
+        childrenEl.appendChild(renderDoneSection('Unassigned', doneUnassigned));
+      }
     }
 
     groupEl.appendChild(childrenEl);
-    el.treeContainer.appendChild(groupEl);
+    treeRoot.appendChild(groupEl);
   }
+  commitTree();
 }
 
 // Create Interactive Draggable Session Card with Agent Badge & Context Menu

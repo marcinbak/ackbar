@@ -86,7 +86,7 @@ function applySessionUpdateBatch(batch) {
   if (changedSessions.length === 0) return;
 
   state.sessions = deduplicateSessions(state.sessions);
-  scheduleRenderTree(100);
+  scheduleRenderTree(250);
   updateOpenTabsState();
   triggerTaskBoardRefresh();
 
@@ -196,7 +196,7 @@ function connectSSE() {
             if (survivingTab?.type === 'terminal' && survivingTab.session?.id) {
               recordSessionVisit(survivingTab.session, state.activeWorkspaceId);
             }
-            scheduleRenderTree(100);
+            scheduleRenderTree(250);
             return;
           }
 

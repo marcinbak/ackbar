@@ -854,6 +854,30 @@ function formatHostLabel(hostName) {
   return parts[parts.length - 1] || hostName;
 }
 
+let cachedShortDateFormatter = null;
+let cachedFullDateTimeFormatter = null;
+
+function getShortDateFormatter() {
+  if (!cachedShortDateFormatter && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+    cachedShortDateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  }
+  return cachedShortDateFormatter;
+}
+
+function getFullDateTimeFormatter() {
+  if (!cachedFullDateTimeFormatter && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+    cachedFullDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
+  }
+  return cachedFullDateTimeFormatter;
+}
+
 // Format relative timestamp (e.g. "2m", "1h", "yesterday", "Aug 18")
 function formatRelativeTime(dateStr) {
   if (!dateStr) return '';
@@ -870,7 +894,8 @@ function formatRelativeTime(dateStr) {
   const diffDays = Math.floor(diffHour / 24);
   if (diffDays === 1) return 'yesterday';
   if (diffDays < 7) return `${diffDays}d`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const fmt = getShortDateFormatter();
+  return fmt ? fmt.format(d) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 // Format absolute date and time (e.g. "Aug 18, 2026, 10:45 AM")
@@ -878,6 +903,8 @@ function formatFullDateTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
   if (isNaN(d.getTime()) || d.getTime() === 0) return '';
+  const fmt = getFullDateTimeFormatter();
+  if (fmt) return fmt.format(d);
   return d.toLocaleString(undefined, {
     year: 'numeric',
     month: 'short',

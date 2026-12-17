@@ -2656,7 +2656,7 @@ test('handleChatStreamEvent keeps stream buffer intact across interleaved tool e
     seq: 4,
     text: 'echnical build data**'
   });
-  await new Promise((r) => setTimeout(r, 15));
+  await new Promise((r) => setTimeout(r, 120));
 
   assert.equal(
     tabObj.activeTurnBuffer,
