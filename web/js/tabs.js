@@ -135,6 +135,7 @@ function teardownChatInTab(tab) {
   tab._thoughtRenderRafId = null;
   clearTabTimerHandle(tab._thoughtRenderTimerId, false);
   tab._thoughtRenderTimerId = null;
+  tab._pendingThinkingDelta = '';
   hideInStreamActivity(tab);
   if (tab.chatReconnectTimer) {
     clearTimeout(tab.chatReconnectTimer);

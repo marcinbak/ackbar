@@ -6231,6 +6231,7 @@ function ensureActiveAssistantMessage(tabObj) {
       thinkBlock.open = false;
       thinkBlock.innerHTML = `<summary>💭 Thinking</summary><div class="thinking-text">${escapeHtml(tabObj.activeTurnThinking)}</div>`;
       slot.appendChild(thinkBlock);
+      tabObj._pendingThinkingDelta = '';
     }
   }
 
@@ -6525,25 +6526,33 @@ function clearTabChatTimers(tabObj) {
   if (!tabObj) return;
   if (tabObj.scheduledQueueTimer) {
     clearInterval(tabObj.scheduledQueueTimer);
-    tabObj.scheduledQueueTimer = null;
   }
+  tabObj.scheduledQueueTimer = null;
   clearChatRafHandle(tabObj._streamRenderRafId);
   tabObj._streamRenderRafId = null;
   if (tabObj._streamRenderTimerId) {
     clearTimeout(tabObj._streamRenderTimerId);
-    tabObj._streamRenderTimerId = null;
   }
+  tabObj._streamRenderTimerId = null;
   clearChatRafHandle(tabObj._thoughtRenderRafId);
   tabObj._thoughtRenderRafId = null;
   if (tabObj._thoughtRenderTimerId) {
     clearTimeout(tabObj._thoughtRenderTimerId);
-    tabObj._thoughtRenderTimerId = null;
   }
+  tabObj._thoughtRenderTimerId = null;
 }
 
 function disconnectChatStream(tabObj) {
   if (!tabObj) return;
   tabObj._lastPromptDispatchedAt = 0;
+  if (tabObj.activeTurnMsgEl && tabObj.activeTurnMsgEl.isConnected) {
+    if (tabObj._pendingThinkingDelta) {
+      flushActiveTurnThinkingRender(tabObj);
+    }
+    if (tabObj._streamRenderTimerId || tabObj._streamRenderRafId) {
+      flushActiveTurnStreamRender(tabObj, { streaming: true });
+    }
+  }
   clearTabChatTimers(tabObj);
   if (tabObj.chatReconnectTimer) {
     clearTimeout(tabObj.chatReconnectTimer);

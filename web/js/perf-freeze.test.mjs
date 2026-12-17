@@ -366,7 +366,6 @@ test('scheduleActiveTurnStreamRender throttles mid-stream renders (~100ms) and s
   };
 
   try {
-    // Leading-edge chunk renders on rAF; subsequent rapid chunks coalesce into the 100ms throttle window
     let linkifyAnchorQueries = 0;
     const origQsa = bodyEl.querySelectorAll.bind(bodyEl);
     bodyEl.querySelectorAll = (sel) => {
@@ -395,7 +394,6 @@ test('scheduleActiveTurnStreamRender throttles mid-stream renders (~100ms) and s
     assert.equal(mermaidRenderCalls, 0, 'non-mermaid code fence must not invoke mermaid renderer mid-stream');
     assert.equal(linkifyAnchorQueries, 0, 'linkifyChatFiles deferred until final flush');
 
-    // Explicit final flush executes immediately and runs linkifyChatFiles + mermaid when present
     tabObj.activeTurnBuffer = 'See `web/js/chat.js`\n```mermaid\nflowchart TD\nA-->B\n```';
     chat.flushActiveTurnStreamRender(tabObj);
     await new Promise(r => setTimeout(r, 10));
@@ -419,7 +417,6 @@ test('thought_delta batches DOM updates via Text.appendData, avoids repeated sho
     session: { id: 'claude-code:local:thought-batch', agent: 'claude-code', engine_type: 'headless', state: 1 }
   };
 
-  // 1. Without activeTurnMsgEl: repeated thought_delta reuses existing thinking indicator without recreating/churning
   chat.handleChatStreamEvent(tabObj, { type: 'thought_delta', turn_id: 't1', thinking: 'Step 1 ' });
   const initialActivityEl = tabObj.activeInStreamActivityEl;
   assert.ok(initialActivityEl && initialActivityEl.isConnected);
@@ -435,7 +432,6 @@ test('thought_delta batches DOM updates via Text.appendData, avoids repeated sho
   chat.handleChatStreamEvent(tabObj, { type: 'thought_delta', turn_id: 't1', thinking: 'Step 3 ' });
   assert.equal(textWrites, 0, 'repeated thought_delta must not re-update existing thinking activity indicator');
 
-  // 2. With activeTurnMsgEl: thought_delta buffers into _pendingThinkingDelta and flushes via Text.appendData
   const msgEl = new MockElement('div');
   msgEl.className = 'chat-msg assistant-msg in-flight';
   const thinkSlot = new MockElement('div');
@@ -456,7 +452,6 @@ test('thought_delta batches DOM updates via Text.appendData, avoids repeated sho
   assert.equal(thinkTextEl.lastChild.nodeType, 3, 'thinking-text must use a Text node');
   assert.equal(thinkTextEl.lastChild.data, 'Alpha ');
 
-  // Rapid consecutive chunks within 80ms batch into a single appendData call
   chat.handleChatStreamEvent(tabObj, { type: 'thought_delta', turn_id: 't1', thinking: 'Beta ' });
   chat.handleChatStreamEvent(tabObj, { type: 'thought_delta', turn_id: 't1', thinking: 'Gamma ' });
   assert.equal(tabObj._pendingThinkingDelta, 'Beta Gamma ');
@@ -466,7 +461,6 @@ test('thought_delta batches DOM updates via Text.appendData, avoids repeated sho
   assert.equal(thinkTextEl.lastChild.data, 'Alpha Beta Gamma ');
   assert.equal(thinkTextEl.lastChild.appendDataCalls, 1, 'batched flush uses single appendData on Text node');
 
-  // Buffered delta arriving right before tool_start flushes synchronously before tool card renders
   chat.handleChatStreamEvent(tabObj, { type: 'thought_delta', turn_id: 't1', thinking: 'FinalThought' });
   const toolsSlot = new MockElement('div');
   toolsSlot.className = 'chat-tools-slot';
@@ -517,26 +511,21 @@ test('renderTree uses single swap, skips row DOM creation for collapsed Done/Lat
     tree.renderTree();
 
     assert.equal(container.replaceChildrenCalls, 1, 'renderTree swaps built DocumentFragment in a single replaceChildren call');
-    // Only the active session row under ProjOpen is created; Done (2), Later (1), and ProjCollapsed (1) rows are skipped
     const rows = container.querySelectorAll('.session-item');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].dataset.sessionId, 's-active');
 
-    // Headers still display accurate counts
     assert.equal(container.querySelector('.tree-done-count').textContent, '(2)');
     assert.equal(container.querySelector('.tree-later-count').textContent, '(1)');
 
-    // Toggling Done header expands and triggers renderTree() to create the Done rows
     const doneHeader = container.querySelector('.tree-done-header');
     doneHeader.click();
     assert.equal(container.querySelectorAll('.session-item').length, 3, 'expanding Done renders its 2 rows');
 
-    // Toggling Later header expands and triggers renderTree() to create the Later row
     const laterHeader = container.querySelector('.tree-later-header');
     laterHeader.click();
     assert.equal(container.querySelectorAll('.session-item').length, 4, 'expanding Later renders its 1 row');
 
-    // Active search query expands collapsed groups so matching rows render
     state.searchQuery = 'Hidden';
     tree.renderTree();
     const searchRows = container.querySelectorAll('.session-item');
@@ -581,6 +570,7 @@ test('teardownChatInTab aborts document listeners and clears all stream, thought
     tabObj._streamRenderRafId = setTimeout(() => { fired += 1; }, 20);
     tabObj._thoughtRenderTimerId = setTimeout(() => { fired += 1; }, 20);
     tabObj._thoughtRenderRafId = setTimeout(() => { fired += 1; }, 20);
+    tabObj._pendingThinkingDelta = 'buffered-before-teardown';
 
     tabs.teardownChatInTab(tabObj);
 
@@ -591,6 +581,7 @@ test('teardownChatInTab aborts document listeners and clears all stream, thought
     assert.equal(tabObj._streamRenderRafId, null);
     assert.equal(tabObj._thoughtRenderTimerId, null);
     assert.equal(tabObj._thoughtRenderRafId, null);
+    assert.equal(tabObj._pendingThinkingDelta, '');
     assert.equal(fired, 0);
   } finally {
     globalThis.fetch = prevFetch;
@@ -682,7 +673,6 @@ test('scheduleCachedTranscriptTail defers writes and cancels cleanly on clearCac
     messages: [{ role: 'user', content: 'hi' }],
     savedAt: Date.now()
   });
-  // Before idle/timeout fires, clearing must cancel the pending deferred write
   transcriptCache.clearCachedTranscriptTail(sid);
   await new Promise(r => setTimeout(r, 20));
   assert.equal(transcriptCache.getCachedTranscriptTail(sid), null);
@@ -696,4 +686,86 @@ test('scheduleCachedTranscriptTail defers writes and cancels cleanly on clearCac
   await new Promise(r => setTimeout(r, 20));
   assert.equal(transcriptCache.getCachedTranscriptTail(sid).messages[0].content, 'persisted');
   transcriptCache.clearAllCachedTranscriptTails();
+});
+
+test('ensureActiveAssistantMessage clears _pendingThinkingDelta so rebuilt bubbles do not duplicate thinking', () => {
+  const container = new MockElement('div');
+  container.className = 'chat-messages-container';
+  const tabObj = {
+    id: 'tab-rebuild-thinking',
+    viewMode: 'chat',
+    chatMessagesEl: container,
+    activeTurnId: 'turn-rebuild',
+    activeTurnThinking: 'Initial thought. Pending thought.',
+    _pendingThinkingDelta: 'Pending thought.',
+    activeTurnBuffer: '',
+    session: { id: 'claude-code:local:rebuild-thinking', agent: 'claude-code', engine_type: 'headless', state: 1 }
+  };
+
+  chat.ensureActiveAssistantMessage(tabObj);
+  assert.equal(tabObj._pendingThinkingDelta, '');
+
+  chat.handleChatStreamEvent(tabObj, {
+    type: 'text_delta',
+    turn_id: 'turn-rebuild',
+    text: 'Answer text'
+  });
+  chat.handleChatStreamEvent(tabObj, {
+    type: 'tool_start',
+    turn_id: 'turn-rebuild',
+    tool_name: 'read_file',
+    tool_input: { path: 'a.js' }
+  });
+
+  const thinkEl = container.querySelector('.chat-thinking .thinking-text');
+  assert.equal(thinkEl.textContent, 'Initial thought. Pending thought.');
+  chat.resetChatComposer(tabObj);
+});
+
+test('disconnectChatStream flushes pending stream and thinking deltas into connected bubble before clearing timers', async () => {
+  const container = new MockElement('div');
+  container.className = 'chat-messages-container';
+  const tabObj = {
+    id: 'tab-disconnect-flush',
+    viewMode: 'chat',
+    chatMessagesEl: container,
+    activeTurnId: 'turn-dc',
+    session: { id: 'claude-code:local:disconnect-flush', agent: 'claude-code', engine_type: 'headless', state: 1 }
+  };
+
+  chat.handleChatStreamEvent(tabObj, {
+    type: 'text_delta',
+    turn_id: 'turn-dc',
+    seq: 1,
+    text: 'Leading'
+  });
+  await new Promise(r => setTimeout(r, 15));
+
+  chat.handleChatStreamEvent(tabObj, {
+    type: 'text_delta',
+    turn_id: 'turn-dc',
+    seq: 2,
+    text: ' Trailing'
+  });
+  chat.handleChatStreamEvent(tabObj, {
+    type: 'thought_delta',
+    turn_id: 'turn-dc',
+    seq: 3,
+    thinking: 'QueuedThought'
+  });
+
+  assert.ok(tabObj._streamRenderTimerId || tabObj._streamRenderRafId);
+  assert.equal(tabObj._pendingThinkingDelta, 'QueuedThought');
+
+  chat.disconnectChatStream(tabObj);
+
+  assert.equal(tabObj._streamRenderTimerId, null);
+  assert.equal(tabObj._streamRenderRafId, null);
+  assert.equal(tabObj._thoughtRenderTimerId, null);
+  assert.equal(tabObj._thoughtRenderRafId, null);
+  assert.equal(tabObj._pendingThinkingDelta, '');
+  assert.equal(tabObj.activeTurnMsgEl.querySelector('.thinking-text').textContent, 'QueuedThought');
+  assert.ok(tabObj.activeTurnMsgEl.querySelector('.chat-msg-body').innerHTML.includes('Leading Trailing'));
+
+  chat.resetChatComposer(tabObj);
 });
