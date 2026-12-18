@@ -94,6 +94,9 @@ function formatMCPError(err, hostLabel = 'this host') {
     }
     return `Remote MCP token management is not supported on ${hostLabel} (update daemon to the latest version).`;
   }
+  if (status === 502 && code === 'upstream_auth_failed') {
+    return `Authentication failed on ${hostLabel}. Verify both hosts share the same ACKBAR_TOKEN.`;
+  }
   if (status === 502 || code === 'upstream_unreachable') {
     return `Host "${hostLabel}" is offline or unreachable.`;
   }
@@ -117,7 +120,7 @@ function normalizeHostOptions(rawHosts) {
       value,
       name: String(h.name),
       label: labelBase,
-      online: local ? true : h.online !== false,
+      online: local ? true : Boolean(h.online),
       isLocal: local
     });
   }
@@ -220,6 +223,7 @@ async function renderMCPSettingsSection(container, options = {}) {
 
   let hostOptions = [];
   let selectedHost = '';
+  let loadSeq = 0;
   let workspaces = api.workspaces ? [...api.workspaces] : (Array.isArray(state.workspaces) ? [...state.workspaces] : []);
 
   function getSelectedHostLabel() {
@@ -360,11 +364,15 @@ async function renderMCPSettingsSection(container, options = {}) {
     }
   }
 
-  async function loadTokens() {
+  async function loadTokens({ seq, targetHost, targetLabel } = {}) {
     if (!tokensListEl) return;
+    const reqSeq = seq !== undefined ? seq : loadSeq;
+    const host = targetHost !== undefined ? targetHost : selectedHost;
+    const hostLabel = targetLabel !== undefined ? targetLabel : getSelectedHostLabel();
     tokensListEl.innerHTML = '<div class="mcp-empty-state">Loading MCP tokens...</div>';
     try {
-      const tokens = await api.fetchMCPTokens(selectedHost);
+      const tokens = await api.fetchMCPTokens(host);
+      if (reqSeq !== loadSeq) return;
       const list = Array.isArray(tokens) ? tokens : [];
       if (list.length === 0) {
         tokensListEl.innerHTML = '<div class="mcp-empty-state">No MCP tokens created on this host yet.</div>';
@@ -405,28 +413,36 @@ async function renderMCPSettingsSection(container, options = {}) {
           if (!id) return;
           btn.disabled = true;
           try {
-            await api.revokeMCPToken(id, selectedHost);
-            await Promise.all([loadTokens(), loadGrants()]);
+            await api.revokeMCPToken(id, host);
+            if (reqSeq === loadSeq) {
+              await refreshAll();
+            }
           } catch (err) {
+            if (reqSeq !== loadSeq) return;
             btn.disabled = false;
             if (createStatus) {
-              createStatus.textContent = formatMCPError(err, getSelectedHostLabel());
+              createStatus.textContent = formatMCPError(err, hostLabel);
               createStatus.className = 'mcp-inline-status is-error';
             }
           }
         });
       });
     } catch (err) {
-      tokensListEl.innerHTML = `<div class="mcp-error-state">${escapeHtml(formatMCPError(err, getSelectedHostLabel()))}</div>`;
+      if (reqSeq !== loadSeq) return;
+      tokensListEl.innerHTML = `<div class="mcp-error-state">${escapeHtml(formatMCPError(err, hostLabel))}</div>`;
     }
   }
 
-  async function loadGrants() {
+  async function loadGrants({ seq, targetHost, targetLabel } = {}) {
     if (!grantsListEl) return;
+    const reqSeq = seq !== undefined ? seq : loadSeq;
+    const host = targetHost !== undefined ? targetHost : selectedHost;
+    const hostLabel = targetLabel !== undefined ? targetLabel : getSelectedHostLabel();
     grantsListEl.innerHTML = '<div class="mcp-empty-state">Loading OAuth grants...</div>';
     if (revokeAllBtn) revokeAllBtn.disabled = true;
     try {
-      const grants = await api.fetchOAuthGrants(selectedHost);
+      const grants = await api.fetchOAuthGrants(host);
+      if (reqSeq !== loadSeq) return;
       const list = Array.isArray(grants) ? grants : [];
       if (revokeAllBtn) revokeAllBtn.disabled = list.length === 0;
       if (list.length === 0) {
@@ -467,24 +483,34 @@ async function renderMCPSettingsSection(container, options = {}) {
           if (!familyId) return;
           btn.disabled = true;
           try {
-            await api.revokeOAuthGrant(familyId, selectedHost);
-            await loadGrants();
+            await api.revokeOAuthGrant(familyId, host);
+            if (reqSeq === loadSeq) {
+              await loadGrants({ seq: reqSeq, targetHost: host, targetLabel: hostLabel });
+            }
           } catch (err) {
+            if (reqSeq !== loadSeq) return;
             btn.disabled = false;
             if (createStatus) {
-              createStatus.textContent = formatMCPError(err, getSelectedHostLabel());
+              createStatus.textContent = formatMCPError(err, hostLabel);
               createStatus.className = 'mcp-inline-status is-error';
             }
           }
         });
       });
     } catch (err) {
-      grantsListEl.innerHTML = `<div class="mcp-error-state">${escapeHtml(formatMCPError(err, getSelectedHostLabel()))}</div>`;
+      if (reqSeq !== loadSeq) return;
+      grantsListEl.innerHTML = `<div class="mcp-error-state">${escapeHtml(formatMCPError(err, hostLabel))}</div>`;
     }
   }
 
   async function refreshAll() {
-    await Promise.all([loadTokens(), loadGrants()]);
+    const seq = ++loadSeq;
+    const targetHost = selectedHost;
+    const targetLabel = getSelectedHostLabel();
+    await Promise.all([
+      loadTokens({ seq, targetHost, targetLabel }),
+      loadGrants({ seq, targetHost, targetLabel })
+    ]);
   }
 
   hostSelect?.addEventListener('change', async () => {
@@ -508,6 +534,14 @@ async function renderMCPSettingsSection(container, options = {}) {
     const selectedWsIds = wsCbs.filter(cb => cb.checked).map(cb => cb.value || cb.getAttribute('data-workspace-id') || '');
     const allWorkspaces = allCb ? Boolean(allCb.checked) : selectedWsIds.length === 0;
 
+    if (!allWorkspaces && selectedWsIds.length === 0) {
+      if (createStatus) {
+        createStatus.textContent = 'Select at least one workspace or check All Workspaces.';
+        createStatus.className = 'mcp-inline-status is-error';
+      }
+      return;
+    }
+
     const payload = buildMCPTokenPayload({
       label: labelInput?.value || '',
       scope: scopeSelect?.value || 'ackbar:read ackbar:control',
@@ -523,13 +557,18 @@ async function renderMCPSettingsSection(container, options = {}) {
       return;
     }
 
+    const targetHost = selectedHost;
+    const targetLabel = getSelectedHostLabel();
+    const createSeq = loadSeq;
+
     createBtn.disabled = true;
     if (createStatus) {
       createStatus.textContent = 'Creating...';
       createStatus.className = 'mcp-inline-status';
     }
     try {
-      const created = await api.createMCPToken(payload, selectedHost);
+      const created = await api.createMCPToken(payload, targetHost);
+      if (createSeq !== loadSeq) return;
       const rawToken = created && created.token ? String(created.token) : '';
       if (rawToken) {
         showSecretBanner(rawToken, payload.label);
@@ -540,10 +579,11 @@ async function renderMCPSettingsSection(container, options = {}) {
         createStatus.textContent = 'Token created.';
         createStatus.className = 'mcp-inline-status is-success';
       }
-      await loadTokens();
+      await loadTokens({ seq: createSeq, targetHost, targetLabel });
     } catch (err) {
+      if (createSeq !== loadSeq) return;
       if (createStatus) {
-        createStatus.textContent = formatMCPError(err, getSelectedHostLabel());
+        createStatus.textContent = formatMCPError(err, targetLabel);
         createStatus.className = 'mcp-inline-status is-error';
       }
     } finally {
@@ -552,18 +592,23 @@ async function renderMCPSettingsSection(container, options = {}) {
   });
 
   revokeAllBtn?.addEventListener('click', async () => {
-    const hostLabel = getSelectedHostLabel();
-    if (!api.confirmFn(`Revoke all active OAuth grants on ${hostLabel}?`)) {
+    const targetHost = selectedHost;
+    const targetLabel = getSelectedHostLabel();
+    const revokeSeq = loadSeq;
+    if (!api.confirmFn(`Revoke all active OAuth grants on ${targetLabel}?`)) {
       return;
     }
     revokeAllBtn.disabled = true;
     try {
-      await api.revokeAllOAuthTokens(selectedHost);
-      await loadGrants();
+      await api.revokeAllOAuthTokens(targetHost);
+      if (revokeSeq === loadSeq) {
+        await loadGrants({ seq: revokeSeq, targetHost, targetLabel });
+      }
     } catch (err) {
+      if (revokeSeq !== loadSeq) return;
       revokeAllBtn.disabled = false;
       if (createStatus) {
-        createStatus.textContent = formatMCPError(err, hostLabel);
+        createStatus.textContent = formatMCPError(err, targetLabel);
         createStatus.className = 'mcp-inline-status is-error';
       }
     }
@@ -574,7 +619,8 @@ async function renderMCPSettingsSection(container, options = {}) {
 
   return {
     refreshAll,
-    getSelectedHost: () => selectedHost
+    getSelectedHost: () => selectedHost,
+    clearSecretBanner
   };
 }
 

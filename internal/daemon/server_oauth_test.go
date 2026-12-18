@@ -1732,3 +1732,186 @@ func TestOAuthAdminHostProxy(t *testing.T) {
 		t.Fatalf("expected 502 for already-proxied loop request, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOAuthAdminHostProxyHardening(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	const daemonToken = "hardening-static-token"
+
+	// Fix 3: Tokenless local server returns 403 oauth_disabled on all 5 admin endpoints
+	tokenlessDB, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB tokenless: %v", err)
+	}
+	defer tokenlessDB.Close()
+	tokenlessSrv := NewServer(tokenlessDB)
+	tokenlessSrv.SetToken("")
+	tokenlessMux := tokenlessSrv.Mux()
+
+	adminEndpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v1/mcp/tokens"},
+		{http.MethodPost, "/v1/mcp/tokens"},
+		{http.MethodDelete, "/v1/mcp/tokens/cred_123"},
+		{http.MethodGet, "/v1/oauth/grants"},
+		{http.MethodDelete, "/v1/oauth/grants/fam_123"},
+		{http.MethodDelete, "/v1/oauth/tokens"},
+	}
+	for _, ep := range adminEndpoints {
+		req := httptest.NewRequest(ep.method, ep.path, nil)
+		rec := httptest.NewRecorder()
+		tokenlessMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("tokenless %s %s: expected 403, got %d (%s)", ep.method, ep.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Peer servers for Fixes 1, 2, 4, 5, 6
+	redirectHits := 0
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	redirectPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectPeer.Close()
+
+	authFailPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+	}))
+	defer authFailPeer.Close()
+
+	htmlPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<html><body>evil</body></html>`))
+	}))
+	defer htmlPeer.Close()
+
+	shortPeerHits := 0
+	shortPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		shortPeerHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"label":"short"}]`))
+	}))
+	defer shortPeer.Close()
+
+	exactPeerHits := 0
+	exactPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exactPeerHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"label":"exact"}]`))
+	}))
+	defer exactPeer.Close()
+
+	localDB, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB local: %v", err)
+	}
+	defer localDB.Close()
+	for _, h := range []*HostRecord{
+		{Name: "redir-peer", URL: redirectPeer.URL},
+		{Name: "authfail-peer", URL: authFailPeer.URL},
+		{Name: "html-peer", URL: htmlPeer.URL},
+		{Name: "badurl-peer", URL: "file:///etc/passwd"},
+		// Register short-id candidate alphabetically before exact name to verify two-pass precedence
+		{Name: "aaa@alpha.local", URL: shortPeer.URL},
+		{Name: "alpha", URL: exactPeer.URL},
+	} {
+		if err := localDB.SaveHost(h); err != nil {
+			t.Fatalf("SaveHost %s: %v", h.Name, err)
+		}
+	}
+
+	localSrv := NewServer(localDB)
+	localSrv.SetToken(daemonToken)
+	localMux := localSrv.Mux()
+
+	// Fix 1: Proxy does NOT follow redirects
+	req := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=redir-peer", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec := httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("redirect peer: expected 302 (not followed), got %d", rec.Code)
+	}
+	if redirectHits != 0 {
+		t.Fatalf("expected 0 hits on redirect target, got %d", redirectHits)
+	}
+
+	// Fix 2: Invalid method and path traversal IDs rejected before proxying, invalid host URL returns 502
+	req = httptest.NewRequest(http.MethodPut, "/v1/mcp/tokens?host=alpha", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("PUT /v1/mcp/tokens?host=alpha: expected 405, got %d", rec.Code)
+	}
+
+	for _, badPath := range []string{"/v1/mcp/tokens/bad..id?host=alpha", "/v1/oauth/grants/bad..id?host=alpha"} {
+		req = httptest.NewRequest(http.MethodDelete, badPath, nil)
+		req.Header.Set("Authorization", "Bearer "+daemonToken)
+		rec = httptest.NewRecorder()
+		localMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("DELETE %s: expected 400, got %d", badPath, rec.Code)
+		}
+	}
+	if exactPeerHits != 0 {
+		t.Fatalf("invalid method/ID should not reach upstream peer, got %d hits", exactPeerHits)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=badurl-peer", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("invalid host URL: expected 502, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Fix 4: Upstream 401 mapped to 502 upstream_auth_failed
+	req = httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=authfail-peer", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("upstream 401: expected 502, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &errResp)
+	if errResp["error"] != "upstream_auth_failed" {
+		t.Fatalf("expected error=upstream_auth_failed, got %+v", errResp)
+	}
+
+	// Fix 5: Non-JSON/plain Content-Type sanitized to application/json + nosniff
+	req = httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=html-peer", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("html peer: expected 200, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected sanitized Content-Type=application/json, got %q", ct)
+	}
+	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options=nosniff, got %q", nosniff)
+	}
+
+	// Fix 6: Two-pass host lookup prefers exact name "alpha" over short-id "aaa@alpha.local"
+	req = httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=alpha", nil)
+	req.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("two-pass lookup: expected 200, got %d", rec.Code)
+	}
+	if exactPeerHits != 1 || shortPeerHits != 0 {
+		t.Fatalf("expected exactPeerHits=1 shortPeerHits=0, got exact=%d short=%d", exactPeerHits, shortPeerHits)
+	}
+}

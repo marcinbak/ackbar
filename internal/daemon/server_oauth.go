@@ -1198,7 +1198,11 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{}`))
 }
 
-func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request) bool {
+func isValidOAuthPathID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, "/?#\\") && !strings.Contains(id, "..")
+}
+
+func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request, upstreamPath string) bool {
 	targetHost := strings.TrimSpace(r.URL.Query().Get("host"))
 	if targetHost == "" || s.isLocalHost(targetHost) {
 		return false
@@ -1216,16 +1220,20 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 			return true
 		}
 		for _, h := range hosts {
-			if h == nil {
-				continue
-			}
-			if strings.EqualFold(h.Name, targetHost) {
+			if h != nil && strings.EqualFold(h.Name, targetHost) {
 				target = h
 				break
 			}
-			if short := ShortRemoteHostIdentifier(h.Name); short != "" && strings.EqualFold(short, targetHost) {
-				target = h
-				break
+		}
+		if target == nil {
+			for _, h := range hosts {
+				if h == nil {
+					continue
+				}
+				if short := ShortRemoteHostIdentifier(h.Name); short != "" && strings.EqualFold(short, targetHost) {
+					target = h
+					break
+				}
 			}
 		}
 	}
@@ -1233,6 +1241,14 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 		writeOAuthError(w, http.StatusNotFound, "host_not_found", fmt.Sprintf("Host %q not found", targetHost))
 		return true
 	}
+
+	parsedBase, err := url.Parse(strings.TrimSpace(target.URL))
+	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" {
+		writeOAuthError(w, http.StatusBadGateway, "invalid_host_url", fmt.Sprintf("Host %q has an invalid URL", targetHost))
+		return true
+	}
+	parsedBase.RawQuery = ""
+	parsedBase.Fragment = ""
 
 	var bodyReader io.Reader
 	if r.Body != nil {
@@ -1252,7 +1268,7 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 
 	q := r.URL.Query()
 	q.Del("host")
-	targetURL := strings.TrimRight(strings.TrimSpace(target.URL), "/") + r.URL.Path
+	targetURL := strings.TrimRight(parsedBase.String(), "/") + upstreamPath
 	if encoded := q.Encode(); encoded != "" {
 		targetURL += "?" + encoded
 	}
@@ -1270,7 +1286,12 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 		outReq.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(outReq)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadGateway, "upstream_unreachable", fmt.Sprintf("Failed to reach host %q: %v", targetHost, err))
@@ -1278,9 +1299,19 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 	}
 	defer resp.Body.Close()
 
-	if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	if resp.StatusCode == http.StatusUnauthorized {
+		writeOAuthError(w, http.StatusBadGateway, "upstream_auth_failed", "Remote host rejected authentication; verify both hosts share the same ACKBAR_TOKEN")
+		return true
 	}
+
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	lowerCT := strings.ToLower(ct)
+	if strings.HasPrefix(lowerCT, "application/json") || strings.HasPrefix(lowerCT, "text/plain") {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, oauthProxyMaxResponseBytes))
@@ -1288,12 +1319,15 @@ func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleOAuthRevokeAllTokens(w http.ResponseWriter, r *http.Request) {
-	if s.proxyOAuthAdminIfRemote(w, r) {
-		return
-	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.proxyOAuthAdminIfRemote(w, r, "/v1/oauth/tokens") {
+		return
+	}
+	if !s.requireOAuthEnabled(w) {
 		return
 	}
 	clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
@@ -1380,7 +1414,15 @@ func (s *Server) resolveWorkspaceIDs(rawRefs []string) ([]string, error) {
 }
 
 func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
-	if s.proxyOAuthAdminIfRemote(w, r) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.proxyOAuthAdminIfRemote(w, r, "/v1/mcp/tokens") {
+		return
+	}
+	if !s.requireOAuthEnabled(w) {
 		return
 	}
 	switch r.Method {
@@ -1462,17 +1504,20 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPTokenByID(w http.ResponseWriter, r *http.Request) {
-	if s.proxyOAuthAdminIfRemote(w, r) {
-		return
-	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/mcp/tokens/"))
-	if id == "" || strings.Contains(id, "/") {
+	if !isValidOAuthPathID(id) {
 		http.Error(w, "Invalid credential ID", http.StatusBadRequest)
+		return
+	}
+	if s.proxyOAuthAdminIfRemote(w, r, "/v1/mcp/tokens/"+url.PathEscape(id)) {
+		return
+	}
+	if !s.requireOAuthEnabled(w) {
 		return
 	}
 	found, revokedOAuth, err := s.db.RevokeMCPCredential(id)
@@ -1494,12 +1539,15 @@ func (s *Server) handleMCPTokenByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthGrants(w http.ResponseWriter, r *http.Request) {
-	if s.proxyOAuthAdminIfRemote(w, r) {
-		return
-	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.proxyOAuthAdminIfRemote(w, r, "/v1/oauth/grants") {
+		return
+	}
+	if !s.requireOAuthEnabled(w) {
 		return
 	}
 	grants, err := s.db.ListActiveOAuthGrants(time.Now().Unix())
@@ -1513,17 +1561,20 @@ func (s *Server) handleOAuthGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthGrantByID(w http.ResponseWriter, r *http.Request) {
-	if s.proxyOAuthAdminIfRemote(w, r) {
-		return
-	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	familyID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/oauth/grants/"))
-	if familyID == "" || strings.Contains(familyID, "/") {
+	if !isValidOAuthPathID(familyID) {
 		http.Error(w, "Invalid grant family ID", http.StatusBadRequest)
+		return
+	}
+	if s.proxyOAuthAdminIfRemote(w, r, "/v1/oauth/grants/"+url.PathEscape(familyID)) {
+		return
+	}
+	if !s.requireOAuthEnabled(w) {
 		return
 	}
 	revoked, err := s.db.RevokeOAuthGrantFamily(familyID)

@@ -415,9 +415,18 @@ function showSettingsModal() {
     <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
   `;
 
+  let mcpSettingsController = null;
+
   showModal('⚙️ Settings', bodyHtml, footerHtml, {
     wide: true,
     onClose: () => {
+      mcpSettingsController?.clearSecretBanner?.();
+      const banner = document.getElementById('mcpTokenSecretBanner');
+      if (banner) {
+        banner.innerHTML = '';
+        banner.hidden = true;
+        banner.setAttribute?.('hidden', '');
+      }
       if (!saved) {
         applyTheme(initialTheme, { persist: false });
         applyChatWidth(initialChatWidth, { persist: false });
@@ -513,9 +522,13 @@ function showSettingsModal() {
 
   const mcpContainer = document.getElementById('settingsMCPContainer');
   if (mcpContainer) {
-    renderMCPSettingsSection(mcpContainer).catch(err => {
-      console.warn('Failed to render MCP settings section:', err);
-    });
+    renderMCPSettingsSection(mcpContainer)
+      .then(ctrl => {
+        mcpSettingsController = ctrl;
+      })
+      .catch(err => {
+        console.warn('Failed to render MCP settings section:', err);
+      });
   }
 
   // Render Accounts List

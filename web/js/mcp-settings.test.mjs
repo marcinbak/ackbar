@@ -43,6 +43,7 @@ const {
   formatWorkspaceAllowlist,
   buildMCPTokenPayload,
   formatMCPError,
+  normalizeHostOptions,
   escapeHtml
 } = await import('./mcp-settings.js');
 
@@ -467,4 +468,100 @@ test('renderMCPSettingsSection displays friendly message on 403 oauth_disabled',
 
   const tokensListEl = container.querySelector('#mcpTokensList');
   assert.match(tokensListEl.innerHTML, /ACKBAR_TOKEN is not configured/);
+});
+
+test('Fix 7 & 8: normalizeHostOptions treats omitted online as offline, and empty workspace selection is rejected', async () => {
+  const hosts = normalizeHostOptions([
+    { name: 'macbook', display_name: 'MacBook', is_local: true },
+    { name: 'macmini', display_name: 'MacMini', is_local: false },
+    { name: 'devbox', display_name: 'DevBox', online: true, is_local: false }
+  ]);
+  assert.equal(hosts.find(h => h.isLocal).online, true);
+  assert.equal(hosts.find(h => h.name === 'macmini').online, false);
+  assert.equal(hosts.find(h => h.name === 'devbox').online, true);
+
+  let createCalled = false;
+  const container = createMockElement('div', 'settingsMCPContainer');
+  await renderMCPSettingsSection(container, {
+    workspaces: [{ id: 'ws_1', name: 'Personal' }],
+    fetchFn: async () => ({ ok: true, json: async () => [{ name: 'macbook', is_local: true, online: true }] }),
+    fetchMCPTokens: async () => [],
+    fetchOAuthGrants: async () => [],
+    createMCPToken: async () => {
+      createCalled = true;
+      return { token: 'ackbar_mcp_should_not_happen' };
+    }
+  });
+
+  const allCb = container.querySelector('#mcpWsAllCheckbox');
+  const labelInput = container.querySelector('#mcpTokenLabelInput');
+  const createBtn = container.querySelector('#btnCreateMCPToken');
+  const statusEl = container.querySelector('#mcpCreateStatus');
+
+  allCb.checked = false;
+  labelInput.value = 'Scoped Token';
+  await createBtn.dispatch('click');
+
+  assert.equal(createCalled, false);
+  assert.match(statusEl.textContent, /Select at least one workspace or check All Workspaces/);
+});
+
+test('Fix 9 & 10: stale host responses are discarded on fast host switch and clearSecretBanner wipes banner', async () => {
+  const container = createMockElement('div', 'settingsMCPContainer');
+  let resolveSlowLocal;
+  let callCount = 0;
+
+  const controller = await renderMCPSettingsSection(container, {
+    workspaces: [],
+    fetchFn: async () => ({
+      ok: true,
+      json: async () => [
+        { name: 'macbook', display_name: 'MacBook', online: true, is_local: true },
+        { name: 'macmini', display_name: 'MacMini', online: true, is_local: false }
+      ]
+    }),
+    fetchMCPTokens: async (host) => {
+      callCount++;
+      if (host === '' && callCount > 1) {
+        return new Promise((resolve) => { resolveSlowLocal = resolve; });
+      }
+      if (host === 'macmini') {
+        return [{ id: 'cred_mini', token_prefix: 'ackbar_mcp_mini', label: 'MacMini Fresh', scope: 'ackbar:read', allowed_workspaces: [], revoked: false, last_used_at: 0 }];
+      }
+      return [];
+    },
+    fetchOAuthGrants: async () => [],
+    createMCPToken: async (payload) => ({
+      token: 'ackbar_mcp_onetime_secret',
+      credential: { id: 'cred_1', token_prefix: 'ackbar_mcp_onet', label: payload.label, scope: payload.scope, allowed_workspaces: [], revoked: false, last_used_at: 0 }
+    })
+  });
+
+  // Trigger a slow reload on local host, then immediately switch to macmini before it resolves
+  const slowReloadPromise = controller.refreshAll();
+  const hostSelect = container.querySelector('#mcpSettingsHostSelect');
+  hostSelect.value = 'macmini';
+  await hostSelect.dispatch('change');
+
+  // Now resolve the stale local request
+  resolveSlowLocal([{ id: 'cred_stale', token_prefix: 'ackbar_mcp_stal', label: 'Stale Local Token', scope: 'ackbar:read', allowed_workspaces: [], revoked: false, last_used_at: 0 }]);
+  await slowReloadPromise;
+
+  const tokensListEl = container.querySelector('#mcpTokensList');
+  assert.equal(tokensListEl.innerHTML.includes('MacMini Fresh'), true);
+  assert.equal(tokensListEl.innerHTML.includes('Stale Local Token'), false);
+
+  // Create token -> banner shown -> controller.clearSecretBanner() clears it (Fix 10)
+  const labelInput = container.querySelector('#mcpTokenLabelInput');
+  const createBtn = container.querySelector('#btnCreateMCPToken');
+  labelInput.value = 'Ephemeral Secret';
+  await createBtn.dispatch('click');
+
+  const secretBanner = container.querySelector('#mcpTokenSecretBanner');
+  assert.equal(secretBanner.hidden, false);
+  assert.equal(secretBanner.innerHTML.includes('ackbar_mcp_onetime_secret'), true);
+
+  controller.clearSecretBanner();
+  assert.equal(secretBanner.hidden, true);
+  assert.equal(secretBanner.innerHTML, '');
 });
