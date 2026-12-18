@@ -407,3 +407,18 @@ func TestStreamableHTTPMCP(t *testing.T) {
 		t.Fatalf("POST with deleted Mcp-Session-Id: expected 404, got %d", rec.Code)
 	}
 }
+
+func TestMCPToolSchemas_ArraysDefineItems(t *testing.T) {
+	for _, tool := range mcp.GetRegisteredTools() {
+		for propName, prop := range tool.InputSchema.Properties {
+			if prop.Type == "array" {
+				if prop.Items == nil || prop.Items.Type == "" {
+					t.Errorf("tool %q property %q has type=array without items.type (rejected by strict JSON Schema clients like Gemini)", tool.Name, propName)
+				}
+			}
+		}
+	}
+	if !isSupportedMCPProtocolVersion("2025-11-25") {
+		t.Fatalf("expected 2025-11-25 to be a supported MCP protocol version")
+	}
+}

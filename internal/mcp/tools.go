@@ -200,6 +200,10 @@ func GetRegisteredTools() []Tool {
 					"repos": {
 						Type:        "array",
 						Description: "Optional list of multi-repo workstreams as string paths (e.g. ['Modemobile/NGL/ngl-ios']) or objects with repo_node_path, target_host, and depends_on.",
+						Items: &PropertyDef{
+							Type:        "string",
+							Description: "Repository node path (e.g. 'Modemobile/NGL/ngl-ios').",
+						},
 					},
 					"repo_node_path": {
 						Type:        "string",
@@ -212,6 +216,10 @@ func GetRegisteredTools() []Tool {
 					"required_capabilities": {
 						Type:        "array",
 						Description: "Optional list of required host capabilities (e.g. ['ios'], ['android', 'agent:antigravity'], ['mcp:gdrive']) used by the 'auto' host scheduler.",
+						Items: &PropertyDef{
+							Type:        "string",
+							Description: "Capability tag (e.g. 'ios', 'android', 'mcp:gdrive').",
+						},
 					},
 					"depends_on": {
 						Type:        "string",
@@ -745,6 +753,10 @@ func GetRegisteredTools() []Tool {
 					"required_capabilities": {
 						Type:        "array",
 						Description: "Optional list of required host capabilities (e.g. ['ios'], ['android'], ['mcp:gdrive']) for 'auto' host selection.",
+						Items: &PropertyDef{
+							Type:        "string",
+							Description: "Capability tag (e.g. 'ios', 'android', 'mcp:gdrive').",
+						},
 					},
 					"node_path": {
 						Type:        "string",
@@ -844,6 +856,10 @@ func GetRegisteredTools() []Tool {
 					"items": {
 						Type:        "array",
 						Description: "Optional checklist items when kind is 'checklist' (strings or {text, checked} objects; max 200 items).",
+						Items: &PropertyDef{
+							Type:        "string",
+							Description: "Checklist item text.",
+						},
 					},
 					"color": {
 						Type:        "string",
