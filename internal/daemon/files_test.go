@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1824,6 +1825,578 @@ func TestResolveFilePath_HeadlessSessionGeneratedFiles(t *testing.T) {
 		}
 		if gotSpaced != spacedShot {
 			t.Fatalf("expected %q, got %q", spacedShot, gotSpaced)
+		}
+	})
+}
+
+func TestHandleFileExists(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	workDir := filepath.Join(fakeHome, "work")
+	subDir := filepath.Join(workDir, "assets")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bareFile := filepath.Join(workDir, "image.png")
+	relFile := filepath.Join(subDir, "chart.png")
+	absFile := filepath.Join(workDir, "notes.md")
+	for _, f := range []string{bareFile, relFile, absFile} {
+		if err := os.WriteFile(f, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sshDir := filepath.Join(fakeHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshKey := filepath.Join(sshDir, "id_rsa")
+	if err := os.WriteFile(sshKey, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := "/etc/hosts"
+	symlinkEscape := filepath.Join(workDir, "escape.txt")
+	_ = os.Symlink("/etc/hosts", symlinkEscape)
+
+	db, err := InitDB(filepath.Join(t.TempDir(), "exists.db"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+	sess := &Session{
+		ID:    "claude-code:local:exists-sess-1",
+		Agent: "claude-code",
+		Host:  "local",
+		Cwd:   workDir,
+	}
+	if err := db.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("local_resolution_and_oracle_omission", func(t *testing.T) {
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": sess.ID,
+			"paths": []string{
+				"image.png",
+				"image.png",
+				"assets/chart.png",
+				absFile,
+				"missing.png",
+				"assets",
+				"../../etc/passwd",
+				"../../../../etc/passwd",
+				"~/.ssh/id_rsa",
+				sshKey,
+				"escape.txt",
+				outsideFile,
+				"",
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+		if len(resp.Existing) != 3 {
+			t.Fatalf("expected exactly 3 existing paths, got %v", resp.Existing)
+		}
+		for _, want := range []string{"image.png", "assets/chart.png", absFile} {
+			if !resp.Existing[want] {
+				t.Errorf("expected %q to be true in existing map", want)
+			}
+		}
+		for _, omit := range []string{"missing.png", "assets", "../../etc/passwd", "../../../../etc/passwd", "~/.ssh/id_rsa", sshKey, "escape.txt", outsideFile, ""} {
+			if _, ok := resp.Existing[omit]; ok {
+				t.Errorf("expected %q to be omitted from existing map", omit)
+			}
+		}
+	})
+
+	t.Run("empty_paths_returns_empty_map", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(`{"paths":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d", rec.Code)
+		}
+		if strings.TrimSpace(rec.Body.String()) != `{"existing":{}}` {
+			t.Fatalf("unexpected body: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("forbidden_cwd_returns_403", func(t *testing.T) {
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": sess.ID,
+			"cwd":        "/etc",
+			"paths":      []string{"passwd"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("cap_over_100_paths_returns_400", func(t *testing.T) {
+		paths := make([]string, maxFileExistsPaths+1)
+		for i := range paths {
+			paths[i] = fmt.Sprintf("f%d.png", i)
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": sess.ID,
+			"paths":      paths,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for >100 paths, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("non_post_returns_405", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+			req := httptest.NewRequest(method, "/v1/files/exists", nil)
+			rec := httptest.NewRecorder()
+			server.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Errorf("%s: expected 405 Method Not Allowed, got %d", method, rec.Code)
+			}
+		}
+	})
+
+	t.Run("remote_host_proxy_strips_host_and_forwards_auth", func(t *testing.T) {
+		var sawHostField bool
+		var forwardedHost string
+		var forwardedAuth string
+		var forwardedProxied string
+		var forwardedPaths []string
+
+		remoteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/files/exists" || r.Method != http.MethodPost {
+				http.NotFound(w, r)
+				return
+			}
+			forwardedAuth = r.Header.Get("Authorization")
+			forwardedProxied = r.Header.Get("X-Ackbar-Proxied")
+			var raw map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if v, ok := raw["host"]; ok {
+				sawHostField = true
+				forwardedHost, _ = v.(string)
+			}
+			if pSlice, ok := raw["paths"].([]interface{}); ok {
+				for _, item := range pSlice {
+					if s, ok := item.(string); ok {
+						forwardedPaths = append(forwardedPaths, s)
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]map[string]bool{
+				"existing": {"remote/shot.png": true},
+			})
+		}))
+		defer remoteServer.Close()
+
+		if err := db.SaveHost(&HostRecord{Name: "gpu-box", URL: remoteServer.URL}); err != nil {
+			t.Fatal(err)
+		}
+		server.configuredToken = "secret-proxy-tok"
+		defer func() { server.configuredToken = "" }()
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": "claude-code:gpu-box:remote-1",
+			"host":       "gpu-box",
+			"cwd":        "/srv/repo",
+			"paths":      []string{"remote/shot.png", "remote/missing.png"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer secret-proxy-tok")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK from remote proxy, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if sawHostField && forwardedHost != "" {
+			t.Fatalf("expected forwarded host to be empty to prevent proxy loops, got %q", forwardedHost)
+		}
+		if forwardedAuth != "Bearer secret-proxy-tok" {
+			t.Fatalf("expected forwarded Authorization header, got %q", forwardedAuth)
+		}
+		if forwardedProxied != "1" {
+			t.Fatalf("expected forwarded X-Ackbar-Proxied=1 header, got %q", forwardedProxied)
+		}
+		if len(forwardedPaths) != 2 || forwardedPaths[0] != "remote/shot.png" {
+			t.Fatalf("unexpected forwarded paths: %v", forwardedPaths)
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Existing["remote/shot.png"] || resp.Existing["remote/missing.png"] {
+			t.Fatalf("unexpected remote existing response: %v", resp.Existing)
+		}
+	})
+
+	t.Run("proxied_header_prevents_second_hop", func(t *testing.T) {
+		var remoteHits int
+		remoteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			remoteHits++
+			http.Error(w, "unexpected second-hop proxy call", http.StatusInternalServerError)
+		}))
+		defer remoteServer.Close()
+
+		if err := db.SaveHost(&HostRecord{Name: "gpu-hop", URL: remoteServer.URL}); err != nil {
+			t.Fatal(err)
+		}
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": "claude-code:gpu-hop:loop-1",
+			"cwd":        workDir,
+			"paths":      []string{"image.png", "missing.png"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ackbar-Proxied", "1")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK when resolving proxied request locally, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if remoteHits != 0 {
+			t.Fatalf("expected 0 remote proxy hits when X-Ackbar-Proxied=1, got %d", remoteHits)
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Existing["image.png"] || resp.Existing["missing.png"] {
+			t.Fatalf("unexpected local resolution result for proxied request: %v", resp.Existing)
+		}
+	})
+
+	t.Run("case_insensitive_sensitive_path_blocked", func(t *testing.T) {
+		upperSSHDir := filepath.Join(fakeHome, ".SSH")
+		upperAWSDir := filepath.Join(fakeHome, ".AWS")
+		if err := os.MkdirAll(upperSSHDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(upperAWSDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		upperSSHKey := filepath.Join(upperSSHDir, "id_rsa")
+		upperAWSCreds := filepath.Join(upperAWSDir, "credentials")
+		if err := os.WriteFile(upperSSHKey, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(upperAWSCreds, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := checkSensitivePath(upperSSHKey); err == nil {
+			t.Fatalf("expected checkSensitivePath(%q) to fail", upperSSHKey)
+		}
+		if err := checkSensitivePath("~/.AWS/credentials"); err == nil {
+			t.Fatalf("expected checkSensitivePath(%q) to fail", "~/.AWS/credentials")
+		}
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": sess.ID,
+			"paths":      []string{"~/.SSH/id_rsa", upperSSHKey, "~/.AWS/credentials", upperAWSCreds, "image.png"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Existing) != 1 || !resp.Existing["image.png"] {
+			t.Fatalf("expected only image.png in existing map, got %v", resp.Existing)
+		}
+	})
+
+	t.Run("symlink_ancestor_escape_nonexistent_leaf", func(t *testing.T) {
+		escapeDir := filepath.Join(workDir, "escape-dir")
+		_ = os.Remove(escapeDir)
+		if err := os.Symlink("/etc", escapeDir); err != nil {
+			t.Fatalf("Symlink failed: %v", err)
+		}
+		danglingEscape := filepath.Join(workDir, "dangling-escape")
+		_ = os.Remove(danglingEscape)
+		if err := os.Symlink("/etc/nonexistent-subdir-ackbar-test", danglingEscape); err != nil {
+			t.Fatalf("Symlink failed: %v", err)
+		}
+
+		if err := validatePermittedFilePath(filepath.Join(escapeDir, "sub", "nonexistent.txt"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected escaping symlink ancestor with nonexistent leaf to fail validation")
+		}
+		if err := validatePermittedFilePath(filepath.Join(danglingEscape, "nonexistent.txt"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected dangling escaping symlink ancestor to fail validation")
+		}
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": sess.ID,
+			"paths":      []string{"escape-dir/nonexistent.txt", "dangling-escape/nonexistent.txt", "escape-dir/hosts", "image.png"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Existing) != 1 || !resp.Existing["image.png"] {
+			t.Fatalf("expected only image.png, got %v", resp.Existing)
+		}
+	})
+
+	t.Run("batch_missing_and_transcript_single_scan", func(t *testing.T) {
+		txNative := "11111111-2222-4333-8444-555555555555"
+		txSess := &Session{
+			ID:       "claude-code:local:" + txNative,
+			Agent:    "claude-code",
+			Host:     "local",
+			NativeID: txNative,
+			Cwd:      workDir,
+		}
+		if err := db.SaveSession(txSess); err != nil {
+			t.Fatal(err)
+		}
+
+		docsDir := filepath.Join(fakeHome, "docs")
+		if err := os.MkdirAll(docsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		txTarget := filepath.Join(docsDir, "tx-found.md")
+		if err := os.WriteFile(txTarget, []byte("# Found via transcript"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		txDir := filepath.Join(fakeHome, ".claude", "projects", encodeClaudeProjectDir(workDir))
+		if err := os.MkdirAll(txDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		txFile := filepath.Join(txDir, txNative+".jsonl")
+		var sb strings.Builder
+		for i := 0; i < 200; i++ {
+			sb.WriteString(`{"type":"assistant","message":{"content":[{"type":"text","text":"noise line without target"}]}}` + "\n")
+		}
+		sb.WriteString(fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":"See %s"}]}}`+"\n", txTarget))
+		if err := os.WriteFile(txFile, []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		scanCalls := 0
+		onTranscriptFileScan = func(path string) {
+			scanCalls++
+		}
+		defer func() { onTranscriptFileScan = nil }()
+
+		paths := make([]string, 0, 51)
+		for i := 0; i < 50; i++ {
+			paths = append(paths, fmt.Sprintf("missing-%d.md", i))
+		}
+		paths = append(paths, "tx-found.md")
+
+		payload, _ := json.Marshal(map[string]interface{}{
+			"session_id": txSess.ID,
+			"paths":      paths,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if scanCalls != 1 {
+			t.Fatalf("expected exactly 1 transcript scan across 51-path batch, got %d", scanCalls)
+		}
+		var resp struct {
+			Existing map[string]bool `json:"existing"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Existing) != 1 || !resp.Existing["tx-found.md"] {
+			t.Fatalf("expected only tx-found.md in existing map, got %v", resp.Existing)
+		}
+
+		// Pre-cancelled context must exit promptly without scanning transcript.
+		scanCalls = 0
+		cancelledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelledRes := server.resolveExistingFilesBatch(cancelledCtx, txSess, txSess.Cwd, paths)
+		if scanCalls != 0 || len(cancelledRes) != 0 {
+			t.Fatalf("expected cancelled context to avoid scanning and return empty map, got scans=%d res=%v", scanCalls, cancelledRes)
+		}
+	})
+
+	t.Run("chained_dangling_symlinks_loop_and_deleted_cwd_bounds", func(t *testing.T) {
+		hop2 := filepath.Join(workDir, "hop2")
+		hop1 := filepath.Join(workDir, "hop1")
+		_ = os.Remove(hop1)
+		_ = os.Remove(hop2)
+		if err := os.Symlink("/etc/nonexistent-chained-target", hop2); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(hop2, hop1); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(hop1, sess, "", fakeHome); err == nil {
+			t.Fatalf("expected chained dangling symlink hop1 -> hop2 -> /etc/nonexistent to fail validation")
+		}
+		if err := validatePermittedFilePath(filepath.Join(hop1, "child.txt"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected leaf under chained dangling symlink to fail validation")
+		}
+
+		loopA := filepath.Join(workDir, "loopA")
+		loopB := filepath.Join(workDir, "loopB")
+		_ = os.Remove(loopA)
+		_ = os.Remove(loopB)
+		if err := os.Symlink(loopB, loopA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loopA, loopB); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(loopA, sess, "", fakeHome); err == nil {
+			t.Fatalf("expected symlink loop to fail closed")
+		}
+
+		// ENOTDIR under symlink pointing to regular file outside permitted roots must be rejected.
+		fileEscape := filepath.Join(workDir, "file-escape")
+		_ = os.Remove(fileEscape)
+		if err := os.Symlink("/etc/hosts", fileEscape); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(filepath.Join(fileEscape, "sub"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected ENOTDIR under symlinked /etc/hosts to fail validation")
+		}
+
+		// Deleted session Cwd outside $HOME/temp roots must stop ancestor walk at permitted root boundary (404, not 403).
+		deletedSess := &Session{
+			ID:    "claude-code:local:deleted-cwd",
+			Agent: "claude-code",
+			Host:  "local",
+			Cwd:   "/srv/deleted-ackbar-repo",
+		}
+		_ = db.SaveSession(deletedSess)
+		if err := validatePermittedFilePath("/srv/deleted-ackbar-repo/missing.png", deletedSess, "", fakeHome); err != nil {
+			t.Fatalf("expected deleted outside-home session cwd leaf not to fail validation, got: %v", err)
+		}
+		req404 := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=missing.png&session_id="+url.QueryEscape(deletedSess.ID), nil)
+		rec404 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec404, req404)
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 Not Found for missing file in deleted cwd, got %d: %s", rec404.Code, rec404.Body.String())
+		}
+	})
+
+	t.Run("independent_isSafeRel_and_brainRel_resolution", func(t *testing.T) {
+		agyNative := "8044b545-1cb1-4d3c-bcc1-2ca62079035c"
+		agySess := &Session{
+			ID:       "antigravity:local:" + agyNative,
+			Agent:    "antigravity",
+			Host:     "local",
+			NativeID: agyNative,
+			Cwd:      fakeHome,
+		}
+		if err := db.SaveSession(agySess); err != nil {
+			t.Fatal(err)
+		}
+		altDir := filepath.Join(fakeHome, ".gemini-profiles", "work", "antigravity-cli", "brain", agyNative, "n9")
+		if err := os.MkdirAll(altDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		altShot := filepath.Join(altDir, "shot.png")
+		if err := os.WriteFile(altShot, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Path is inside fakeHome (so isSafeRel is true) AND contains /brain/<uuid>/shot.png (so brainRel is also non-empty).
+		brainInput := filepath.Join(fakeHome, ".gemini", "antigravity", "brain", agyNative, "shot.png")
+		got := server.resolveExistingFilesBatch(context.Background(), agySess, fakeHome, []string{brainInput})
+		if !got[brainInput] {
+			t.Fatalf("expected %q to resolve via brainRel independently of isSafeRel, got %v", brainInput, got)
+		}
+	})
+
+	t.Run("proxy_sets_x_ackbar_proxied_header_for_content_and_open", func(t *testing.T) {
+		var sawContentProxied string
+		remoteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/files/content" {
+				sawContentProxied = r.Header.Get("X-Ackbar-Proxied")
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer remoteServer.Close()
+
+		if err := db.SaveHost(&HostRecord{Name: "prox-check", URL: remoteServer.URL}); err != nil {
+			t.Fatal(err)
+		}
+
+		reqContent := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=a.txt&host=prox-check", nil)
+		recContent := httptest.NewRecorder()
+		server.Mux().ServeHTTP(recContent, reqContent)
+		if recContent.Code != http.StatusOK || sawContentProxied != "1" {
+			t.Fatalf("handleFileContent: code=%d X-Ackbar-Proxied=%q", recContent.Code, sawContentProxied)
+		}
+
+		sawContentProxied = ""
+		reqOpen := httptest.NewRequest(http.MethodPost, "/v1/files/open", strings.NewReader(`{"path":"a.txt","host":"prox-check","app":"browser"}`))
+		reqOpen.Header.Set("Content-Type", "application/json")
+		recOpen := httptest.NewRecorder()
+		server.Mux().ServeHTTP(recOpen, reqOpen)
+		if recOpen.Code != http.StatusOK || sawContentProxied != "1" {
+			t.Fatalf("handleFileOpen: code=%d X-Ackbar-Proxied=%q body=%s", recOpen.Code, sawContentProxied, recOpen.Body.String())
 		}
 	})
 }

@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -12,10 +14,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 )
 
-const sandboxedDocumentCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+const (
+	sandboxedDocumentCSP  = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+	maxFileExistsPaths    = 100
+	maxFileExistsBodySize = 256 * 1024
+)
 
 var mimeTypes = map[string]string{
 	".png": "image/png", ".avif": "image/avif", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -177,7 +184,7 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If remote host, proxy request
-	if targetHost != "" && !s.isLocalHost(targetHost) {
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
 		hostRec := s.resolveHost(targetHost)
 		if hostRec != nil && hostRec.URL != "" {
 			q := r.URL.Query()
@@ -188,6 +195,7 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			fwdReq.Header.Set("X-Ackbar-Proxied", "1")
 			if auth := r.Header.Get("Authorization"); auth != "" {
 				fwdReq.Header.Set("Authorization", auth)
 			} else if s.configuredToken != "" {
@@ -410,7 +418,7 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 	// Cross-host handling:
 	// If the file is on a remote host and the user wants to open it in a local viewer (Preview, browser, etc.),
 	// the local daemon downloads the file content from the remote daemon and caches it locally before launching.
-	if targetHost != "" && !s.isLocalHost(targetHost) {
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
 		hostRec := s.resolveHost(targetHost)
 		if hostRec == nil || hostRec.URL == "" {
 			http.Error(w, fmt.Sprintf("Remote host %q not found or unreachable", targetHost), http.StatusNotFound)
@@ -431,6 +439,7 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		fwdReq.Header.Set("X-Ackbar-Proxied", "1")
 		if auth := r.Header.Get("Authorization"); auth != "" {
 			fwdReq.Header.Set("Authorization", auth)
 		} else if s.configuredToken != "" {
@@ -550,5 +559,130 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 		"path":   filePath,
 		"app":    req.App,
 		"remote": false,
+	})
+}
+
+type fileExistsRequest struct {
+	SessionID string   `json:"session_id"`
+	Host      string   `json:"host"`
+	Cwd       string   `json:"cwd"`
+	Paths     []string `json:"paths"`
+}
+
+func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxFileExistsBodySize)
+	var req fileExistsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	if len(req.Paths) > maxFileExistsPaths {
+		http.Error(w, fmt.Sprintf("Too many paths (max %d)", maxFileExistsPaths), http.StatusBadRequest)
+		return
+	}
+
+	if len(req.Paths) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]map[string]bool{
+			"existing": {},
+		})
+		return
+	}
+
+	var sess *Session
+	if req.SessionID != "" {
+		sess = s.resolveSessionForFile(req.SessionID)
+	}
+
+	targetHost := req.Host
+	if targetHost == "" && sess != nil {
+		targetHost = sess.Host
+	}
+	if targetHost == "" && req.SessionID != "" {
+		parts := strings.Split(req.SessionID, ":")
+		if len(parts) >= 2 && !strings.Contains(parts[1], "/") {
+			targetHost = parts[1]
+		}
+	}
+
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
+		hostRec := s.resolveHost(targetHost)
+		if hostRec == nil || hostRec.URL == "" {
+			http.Error(w, fmt.Sprintf("Remote host %q not found or unreachable", targetHost), http.StatusNotFound)
+			return
+		}
+
+		// Clear Host before forwarding so the target daemon resolves locally without looping.
+		fwdPayload := fileExistsRequest{
+			SessionID: req.SessionID,
+			Host:      "",
+			Cwd:       req.Cwd,
+			Paths:     req.Paths,
+		}
+		fwdBytes, err := json.Marshal(fwdPayload)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		targetURL := fmt.Sprintf("%s/v1/files/exists", strings.TrimSuffix(hostRec.URL, "/"))
+		fwdReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(fwdBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fwdReq.Header.Set("Content-Type", "application/json")
+		fwdReq.Header.Set("X-Ackbar-Proxied", "1")
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			fwdReq.Header.Set("Authorization", auth)
+		} else if tok := r.Header.Get("X-Ackbar-Token"); tok != "" {
+			fwdReq.Header.Set("Authorization", "Bearer "+tok)
+		} else if s.configuredToken != "" {
+			fwdReq.Header.Set("Authorization", "Bearer "+s.configuredToken)
+		}
+
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Do(fwdReq)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to check files on remote host: %v", err), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, 2<<20))
+		return
+	}
+
+	effectiveSess, origCwd, err := s.applyEffectiveCwd(sess, req.Cwd, targetHost)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+
+	existing := s.resolveExistingFilesBatch(r.Context(), effectiveSess, origCwd, req.Paths)
+	if r.Context().Err() != nil {
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]map[string]bool{
+		"existing": existing,
 	})
 }

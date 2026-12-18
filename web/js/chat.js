@@ -4750,6 +4750,8 @@ function isChatFilePath(str) {
     } catch (_) {}
   }
 
+  if (/[<>*?"|]/.test(pathStr)) return false;
+
   if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+:/.test(pathStr)) return false;
   if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(pathStr) && !/@\d+x\.[a-z0-9]+$/i.test(pathStr)) return false;
   if (pathStr.includes('@') && !pathStr.includes('/') && !pathStr.startsWith('~') && !/@\d+x\.[a-z0-9]+$/i.test(pathStr)) return false;
@@ -4770,11 +4772,150 @@ function isChatFilePath(str) {
   const ext = parts.pop().toLowerCase();
   if (!KNOWN_CHAT_FILE_EXTS.has(ext)) return false;
 
+  const slashIdx = Math.max(pathWithoutQuery.lastIndexOf('/'), pathWithoutQuery.lastIndexOf('\\'));
+  const basename = slashIdx >= 0 ? pathWithoutQuery.slice(slashIdx + 1) : pathWithoutQuery;
+  const stem = basename.slice(0, -(ext.length + 1));
+  if (!stem || stem === '.' || stem === '..') return false;
+
   if (/^[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$/.test(pathWithoutQuery) && !['html', 'htm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'pdf', 'md', 'txt', 'csv', 'json', 'yaml', 'yml', 'css', 'js', 'ts', 'go', 'py', 'mp4', 'webm', 'mp3', 'wav'].includes(ext)) {
     return false;
   }
 
   return true;
+}
+
+const CHAT_FILE_EXISTS_TTL_MS = 30000;
+const CHAT_FILE_EXISTS_MAX_PER_SESSION = 500;
+const CHAT_FILE_EXISTS_MAX_SESSIONS = 64;
+const CHAT_FILE_EXISTS_BATCH_SIZE = 100;
+const chatFileExistsCache = new Map();
+
+function getChatFileExistsSessionKey(session) {
+  if (!session) return '__default__';
+  return `${session.id || ''}\0${session.host || ''}\0${session.cwd || ''}`;
+}
+
+function getOrCreateFileExistsSessionMap(session) {
+  const key = getChatFileExistsSessionKey(session);
+  let sessionMap = chatFileExistsCache.get(key);
+  if (sessionMap) {
+    chatFileExistsCache.delete(key);
+    chatFileExistsCache.set(key, sessionMap);
+    return sessionMap;
+  }
+  if (chatFileExistsCache.size >= CHAT_FILE_EXISTS_MAX_SESSIONS) {
+    const oldestSessionKey = chatFileExistsCache.keys().next().value;
+    if (oldestSessionKey !== undefined) chatFileExistsCache.delete(oldestSessionKey);
+  }
+  sessionMap = new Map();
+  chatFileExistsCache.set(key, sessionMap);
+  return sessionMap;
+}
+
+function getCachedFileExistsEntry(sessionMap, rawPath, now) {
+  const entry = sessionMap.get(rawPath);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    sessionMap.delete(rawPath);
+    return undefined;
+  }
+  sessionMap.delete(rawPath);
+  sessionMap.set(rawPath, entry);
+  return entry.exists;
+}
+
+function setCachedFileExistsEntry(sessionMap, rawPath, exists, now) {
+  if (sessionMap.has(rawPath)) {
+    sessionMap.delete(rawPath);
+  } else if (sessionMap.size >= CHAT_FILE_EXISTS_MAX_PER_SESSION) {
+    const oldestKey = sessionMap.keys().next().value;
+    if (oldestKey !== undefined) sessionMap.delete(oldestKey);
+  }
+  sessionMap.set(rawPath, { exists: Boolean(exists), expiresAt: now + CHAT_FILE_EXISTS_TTL_MS });
+}
+
+function clearChatFileExistsCache(session = null) {
+  if (session) {
+    chatFileExistsCache.delete(getChatFileExistsSessionKey(session));
+    return;
+  }
+  chatFileExistsCache.clear();
+}
+
+function readChatFileExistsCache(paths, session) {
+  const results = new Map();
+  const uncached = [];
+  const seen = new Set();
+  const sessionMap = chatFileExistsCache.get(getChatFileExistsSessionKey(session)) || null;
+  const now = Date.now();
+
+  for (const p of paths || []) {
+    if (typeof p !== 'string' || !p || seen.has(p)) continue;
+    seen.add(p);
+    if (sessionMap) {
+      const cached = getCachedFileExistsEntry(sessionMap, p, now);
+      if (cached !== undefined) {
+        results.set(p, cached);
+        continue;
+      }
+    }
+    uncached.push(p);
+  }
+  return { results, uncached };
+}
+
+async function checkChatFilesExist(paths, session) {
+  const { results, uncached } = readChatFileExistsCache(paths, session);
+  if (uncached.length === 0) {
+    return results;
+  }
+  if (typeof fetch !== 'function') {
+    for (const p of uncached) results.set(p, false);
+    return results;
+  }
+
+  const token = getAuthToken();
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const sessionPayload = {
+    session_id: (session && session.id) ? session.id : '',
+    host: (session && session.host) ? session.host : '',
+    cwd: (session && session.cwd) ? session.cwd : ''
+  };
+
+  for (let i = 0; i < uncached.length; i += CHAT_FILE_EXISTS_BATCH_SIZE) {
+    const chunk = uncached.slice(i, i + CHAT_FILE_EXISTS_BATCH_SIZE);
+    try {
+      const res = await fetch('/v1/files/exists', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...sessionPayload,
+          paths: chunk
+        })
+      });
+      if (!res || !res.ok) {
+        for (const p of chunk) results.set(p, false);
+        continue;
+      }
+      const data = await res.json();
+      if (!data || typeof data !== 'object' || !data.existing || typeof data.existing !== 'object') {
+        for (const p of chunk) results.set(p, false);
+        continue;
+      }
+      const sessionMap = getOrCreateFileExistsSessionMap(session);
+      const now = Date.now();
+      for (const p of chunk) {
+        const exists = Object.prototype.hasOwnProperty.call(data.existing, p) && data.existing[p] === true;
+        results.set(p, exists);
+        setCachedFileExistsEntry(sessionMap, p, exists, now);
+      }
+    } catch (_) {
+      for (const p of chunk) results.set(p, false);
+    }
+  }
+  return results;
 }
 
 // Authentic Application SVG Icons for File Context Menu
@@ -4919,6 +5060,40 @@ function createChatFilePill(filePath, session, customLabel = '') {
   return pill;
 }
 
+function handleChatPreviewMediaError(card, fallbackText = '') {
+  if (!card || card._mediaErrorHandled) return;
+  card._mediaErrorHandled = true;
+  if (card.dataset) {
+    delete card.dataset.lightboxMedia;
+    delete card.dataset.lightboxKind;
+    delete card.dataset.lightboxUrl;
+    delete card.dataset.lightboxPath;
+    delete card.dataset.lightboxFilename;
+    delete card.dataset.lightboxCaption;
+    delete card.dataset.lightboxMime;
+  }
+  delete card._lightboxSession;
+
+  const pill = card._associatedPill;
+  if (pill && pill.parentNode && pill.isConnected !== false) {
+    const codeEl = document.createElement('code');
+    codeEl.textContent = card._originalText || (pill.dataset && pill.dataset.originalText) || fallbackText || '';
+    codeEl.dataset.fileLinkified = 'reverted';
+    if (typeof pill.replaceWith === 'function') {
+      pill.replaceWith(codeEl);
+    } else {
+      pill.parentNode.replaceChild(codeEl, pill);
+    }
+  }
+  card._associatedPill = null;
+
+  if (typeof card.remove === 'function') {
+    card.remove();
+  } else if (card.parentNode) {
+    card.parentNode.removeChild(card);
+  }
+}
+
 // Build an inline media preview card (Video or Audio)
 function createChatMediaPreviewCard(filePath, session, caption = '') {
   const { baseFilePath } = parseLineRange(filePath);
@@ -4998,6 +5173,19 @@ function createChatMediaPreviewCard(filePath, session, caption = '') {
     });
   }
 
+  const mediaEl = card.querySelector('video, audio');
+  if (mediaEl) {
+    mediaEl.addEventListener('error', () => {
+      handleChatPreviewMediaError(card, filePath);
+    });
+  }
+  const sourceEl = card.querySelector('source');
+  if (sourceEl) {
+    sourceEl.addEventListener('error', () => {
+      handleChatPreviewMediaError(card, filePath);
+    });
+  }
+
   const previewBtn = card.querySelector('button[data-action="preview"]');
   if (previewBtn) {
     previewBtn.addEventListener('click', (e) => {
@@ -5045,6 +5233,9 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
 
   const img = card.querySelector('img');
   if (img) {
+    img.addEventListener('error', () => {
+      handleChatPreviewMediaError(card, filePath);
+    });
     img.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -5072,9 +5263,61 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
   return card;
 }
 
+function isBareChatFilename(filePath) {
+  const trimmed = (filePath || '').trim();
+  return !trimmed.includes('/') &&
+    !trimmed.includes('\\') &&
+    !trimmed.startsWith('~/') &&
+    !trimmed.toLowerCase().startsWith('file://');
+}
+
+function applyInlineCodeLinkification(candidates, existsMap, session, checkConnected) {
+  for (const { code, text } of candidates) {
+    const stillAttached = Boolean(code.parentNode) && (!checkConnected || code.isConnected !== false);
+    const exists = existsMap.get(text) === true;
+    if (!exists || !stillAttached) {
+      if (code.dataset.fileLinkified === 'pending') {
+        delete code.dataset.fileLinkified;
+      }
+      continue;
+    }
+
+    code.dataset.fileLinkified = 'true';
+    const pill = createChatFilePill(text, session);
+    pill.dataset.originalText = text;
+
+    if (isBareChatFilename(text) || code.closest('table')) {
+      code.parentNode.replaceChild(pill, code);
+      continue;
+    }
+
+    const { baseFilePath } = parseLineRange(text);
+    const ext = baseFilePath.split('?')[0].split('.').pop().toLowerCase();
+    if (CHAT_IMAGE_EXTS.has(ext)) {
+      const preview = createChatImagePreviewCard(text, session);
+      preview._associatedPill = pill;
+      preview._originalText = text;
+      code.parentNode.replaceChild(pill, code);
+      if (!pill.nextElementSibling?.classList?.contains('chat-file-preview-card')) {
+        pill.parentNode.insertBefore(preview, pill.nextSibling);
+      }
+    } else if (CHAT_VIDEO_EXTS.has(ext) || CHAT_AUDIO_EXTS.has(ext)) {
+      const preview = createChatMediaPreviewCard(text, session);
+      preview._associatedPill = pill;
+      preview._originalText = text;
+      code.parentNode.replaceChild(pill, code);
+      if (!pill.nextElementSibling?.classList?.contains('chat-file-preview-card')) {
+        pill.parentNode.insertBefore(preview, pill.nextSibling);
+      }
+    } else {
+      code.parentNode.replaceChild(pill, code);
+    }
+  }
+}
+
 // Linkify file paths inside chat message container
 function linkifyChatFiles(containerEl, session) {
-  if (!containerEl) return;
+  if (!containerEl) return Promise.resolve();
 
   // 1. Process <a> markdown links
   containerEl.querySelectorAll('a').forEach(a => {
@@ -5146,34 +5389,29 @@ function linkifyChatFiles(containerEl, session) {
   });
 
   // 2. Process inline <code> elements (excluding multiline <pre><code> blocks)
+  const codeCandidates = [];
   containerEl.querySelectorAll('code').forEach(code => {
     if (code.closest('pre')) return;
     if (code.dataset.fileLinkified) return;
     const text = (code.textContent || '').trim();
     if (isChatFilePath(text)) {
-      code.dataset.fileLinkified = 'true';
-      const pill = createChatFilePill(text, session);
-      const { baseFilePath } = parseLineRange(text);
-      const ext = baseFilePath.split('?')[0].split('.').pop().toLowerCase();
-      if (CHAT_IMAGE_EXTS.has(ext) && !code.closest('table')) {
-        const preview = createChatImagePreviewCard(text, session);
-        if (code.parentNode) {
-          code.parentNode.replaceChild(pill, code);
-          pill.parentNode.insertBefore(preview, pill.nextSibling);
-        }
-      } else if ((CHAT_VIDEO_EXTS.has(ext) || CHAT_AUDIO_EXTS.has(ext)) && !code.closest('table')) {
-        const preview = createChatMediaPreviewCard(text, session);
-        if (code.parentNode) {
-          code.parentNode.replaceChild(pill, code);
-          pill.parentNode.insertBefore(preview, pill.nextSibling);
-        }
-      } else {
-        if (code.parentNode) {
-          code.parentNode.replaceChild(pill, code);
-        }
-      }
+      code.dataset.fileLinkified = 'pending';
+      codeCandidates.push({ code, text });
     }
   });
+
+  let pendingLinkifyPromise = null;
+  if (codeCandidates.length > 0) {
+    const candidatePaths = codeCandidates.map(c => c.text);
+    const { results, uncached } = readChatFileExistsCache(candidatePaths, session);
+    if (uncached.length === 0) {
+      applyInlineCodeLinkification(codeCandidates, results, session, false);
+    } else {
+      pendingLinkifyPromise = checkChatFilesExist(candidatePaths, session).then(resolvedMap => {
+        applyInlineCodeLinkification(codeCandidates, resolvedMap, session, true);
+      });
+    }
+  }
 
   // 3. Process tool cards (Write, Edit, Read tools)
   containerEl.querySelectorAll('.chat-tool-card').forEach(card => {
@@ -5317,6 +5555,8 @@ function linkifyChatFiles(containerEl, session) {
 
     updateSlideVisibility();
   });
+
+  return pendingLinkifyPromise || Promise.resolve();
 }
 
 // Attach message-level copy and speech button handlers
@@ -7948,6 +8188,8 @@ export {
   getChatFileContentUrl,
   openChatFileInApp,
   isChatFilePath,
+  checkChatFilesExist,
+  clearChatFileExistsCache,
   parseLineRange,
   CHAT_VIDEO_EXTS,
   CHAT_AUDIO_EXTS,
