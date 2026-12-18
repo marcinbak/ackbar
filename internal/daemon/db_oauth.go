@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var (
@@ -26,26 +27,125 @@ type OAuthClient struct {
 }
 
 type OAuthAuthCode struct {
-	CodeHash      string
-	ClientID      string
-	RedirectURI   string
-	Scope         string
-	CodeChallenge string
-	Resource      string
-	ExpiresAt     int64
-	Used          bool
+	CodeHash          string
+	ClientID          string
+	RedirectURI       string
+	Scope             string
+	CodeChallenge     string
+	Resource          string
+	AllowedWorkspaces []string
+	Label             string
+	CredentialID      string
+	ExpiresAt         int64
+	Used              bool
 }
 
 type OAuthToken struct {
-	TokenHash string
-	FamilyID  string
-	TokenType string
-	ClientID  string
-	Scope     string
-	Resource  string
-	ExpiresAt int64
-	Revoked   bool
-	CreatedAt int64
+	TokenHash         string
+	FamilyID          string
+	TokenType         string
+	ClientID          string
+	Scope             string
+	Resource          string
+	AllowedWorkspaces []string
+	Label             string
+	CredentialID      string
+	ExpiresAt         int64
+	Revoked           bool
+	CreatedAt         int64
+	LastUsedAt        int64
+}
+
+type MCPCredential struct {
+	ID                string   `json:"id"`
+	TokenPrefix       string   `json:"token_prefix"`
+	Label             string   `json:"label"`
+	Scope             string   `json:"scope"`
+	AllowedWorkspaces []string `json:"allowed_workspaces"`
+	Revoked           bool     `json:"revoked"`
+	CreatedAt         int64    `json:"created_at"`
+	LastUsedAt        int64    `json:"last_used_at"`
+}
+
+type OAuthGrantSummary struct {
+	FamilyID          string   `json:"family_id"`
+	ClientID          string   `json:"client_id"`
+	ClientName        string   `json:"client_name"`
+	Label             string   `json:"label"`
+	CredentialID      string   `json:"credential_id,omitempty"`
+	Scope             string   `json:"scope"`
+	AllowedWorkspaces []string `json:"allowed_workspaces"`
+	CreatedAt         int64    `json:"created_at"`
+	LastUsedAt        int64    `json:"last_used_at"`
+	ExpiresAt         int64    `json:"expires_at"`
+}
+
+func ensureOAuthTableColumn(db *sql.DB, table, column, definition string) error {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, column) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, definition))
+	return err
+}
+
+func marshalAllowedWorkspaces(ids []string) string {
+	cleaned := normalizeWorkspaceIDList(ids)
+	if len(cleaned) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(cleaned)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func unmarshalAllowedWorkspaces(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" || raw == "null" {
+		return []string{}
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return []string{}
+	}
+	return normalizeWorkspaceIDList(ids)
+}
+
+func normalizeWorkspaceIDList(ids []string) []string {
+	if len(ids) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func migrateOAuth(db *sql.DB) error {
@@ -78,11 +178,42 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 	revoked INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mcp_credentials (
+	id TEXT PRIMARY KEY,
+	token_hash TEXT UNIQUE NOT NULL,
+	token_prefix TEXT NOT NULL,
+	label TEXT NOT NULL,
+	scope TEXT NOT NULL,
+	allowed_workspaces_json TEXT NOT NULL DEFAULT '[]',
+	revoked INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
 `
 	if _, err := db.Exec(ddl); err != nil {
 		return fmt.Errorf("failed to create oauth tables: %w", err)
+	}
+
+	colMigrations := []struct {
+		table, column, def string
+	}{
+		{"oauth_auth_codes", "allowed_workspaces_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"oauth_auth_codes", "label", "TEXT NOT NULL DEFAULT ''"},
+		{"oauth_auth_codes", "credential_id", "TEXT NOT NULL DEFAULT ''"},
+		{"oauth_tokens", "allowed_workspaces_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"oauth_tokens", "label", "TEXT NOT NULL DEFAULT ''"},
+		{"oauth_tokens", "credential_id", "TEXT NOT NULL DEFAULT ''"},
+		{"oauth_tokens", "last_used_at", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, m := range colMigrations {
+		if err := ensureOAuthTableColumn(db, m.table, m.column, m.def); err != nil {
+			return fmt.Errorf("failed to migrate %s.%s: %w", m.table, m.column, err)
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_oauth_tokens_credential ON oauth_tokens(credential_id)`); err != nil {
+		return fmt.Errorf("failed to create idx_oauth_tokens_credential: %w", err)
 	}
 	return nil
 }
@@ -178,14 +309,15 @@ func (d *DB) SaveOAuthAuthCode(rawCode string, code *OAuthAuthCode, now int64) e
 		return errors.New("database not initialized")
 	}
 	codeHash := hashOAuthSecret(rawCode)
+	wsJSON := marshalAllowedWorkspaces(code.AllowedWorkspaces)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	_, _ = d.db.Exec(`DELETE FROM oauth_auth_codes WHERE expires_at < ?`, now)
 	_, err := d.db.Exec(
-		`INSERT INTO oauth_auth_codes (code_hash, client_id, redirect_uri, scope, code_challenge, resource, expires_at, used)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-		codeHash, code.ClientID, code.RedirectURI, code.Scope, code.CodeChallenge, code.Resource, code.ExpiresAt,
+		`INSERT INTO oauth_auth_codes (code_hash, client_id, redirect_uri, scope, code_challenge, resource, allowed_workspaces_json, label, credential_id, expires_at, used)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		codeHash, code.ClientID, code.RedirectURI, code.Scope, code.CodeChallenge, code.Resource, wsJSON, code.Label, code.CredentialID, code.ExpiresAt,
 	)
 	return err
 }
@@ -222,15 +354,17 @@ func (d *DB) ConsumeOAuthAuthCode(rawCode string, now int64) (*OAuthAuthCode, er
 
 	var rec OAuthAuthCode
 	var resource sql.NullString
+	var wsJSON string
 	err = tx.QueryRow(
-		`SELECT code_hash, client_id, redirect_uri, scope, code_challenge, resource, expires_at
+		`SELECT code_hash, client_id, redirect_uri, scope, code_challenge, resource, COALESCE(allowed_workspaces_json, '[]'), COALESCE(label, ''), COALESCE(credential_id, ''), expires_at
 		 FROM oauth_auth_codes WHERE code_hash = ?`,
 		codeHash,
-	).Scan(&rec.CodeHash, &rec.ClientID, &rec.RedirectURI, &rec.Scope, &rec.CodeChallenge, &resource, &rec.ExpiresAt)
+	).Scan(&rec.CodeHash, &rec.ClientID, &rec.RedirectURI, &rec.Scope, &rec.CodeChallenge, &resource, &wsJSON, &rec.Label, &rec.CredentialID, &rec.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
 	rec.Resource = resource.String
+	rec.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
 	rec.Used = true
 
 	if err := tx.Commit(); err != nil {
@@ -240,11 +374,16 @@ func (d *DB) ConsumeOAuthAuthCode(rawCode string, now int64) (*OAuthAuthCode, er
 }
 
 func (d *DB) SaveOAuthTokenPair(accessRaw, refreshRaw, familyID, clientID, scope, resource string, accessExp, refreshExp, now int64) error {
+	return d.SaveOAuthTokenPairScoped(accessRaw, refreshRaw, familyID, clientID, scope, resource, nil, "", "", accessExp, refreshExp, now)
+}
+
+func (d *DB) SaveOAuthTokenPairScoped(accessRaw, refreshRaw, familyID, clientID, scope, resource string, allowedWorkspaces []string, label, credentialID string, accessExp, refreshExp, now int64) error {
 	if d == nil || d.db == nil {
 		return errors.New("database not initialized")
 	}
 	accessHash := hashOAuthSecret(accessRaw)
 	refreshHash := hashOAuthSecret(refreshRaw)
+	wsJSON := marshalAllowedWorkspaces(allowedWorkspaces)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -259,17 +398,17 @@ func (d *DB) SaveOAuthTokenPair(accessRaw, refreshRaw, familyID, clientID, scope
 	_, _ = tx.Exec(`DELETE FROM oauth_tokens WHERE expires_at < ?`, now-86400)
 
 	if _, err := tx.Exec(
-		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, expires_at, revoked, created_at)
-		 VALUES (?, ?, 'access', ?, ?, ?, ?, 0, ?)`,
-		accessHash, familyID, clientID, scope, resource, accessExp, now,
+		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, allowed_workspaces_json, label, credential_id, expires_at, revoked, created_at, last_used_at)
+		 VALUES (?, ?, 'access', ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+		accessHash, familyID, clientID, scope, resource, wsJSON, label, credentialID, accessExp, now,
 	); err != nil {
 		return err
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, expires_at, revoked, created_at)
-		 VALUES (?, ?, 'refresh', ?, ?, ?, ?, 0, ?)`,
-		refreshHash, familyID, clientID, scope, resource, refreshExp, now,
+		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, allowed_workspaces_json, label, credential_id, expires_at, revoked, created_at, last_used_at)
+		 VALUES (?, ?, 'refresh', ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+		refreshHash, familyID, clientID, scope, resource, wsJSON, label, credentialID, refreshExp, now,
 	); err != nil {
 		return err
 	}
@@ -284,12 +423,13 @@ func (d *DB) ValidateOAuthAccessToken(rawToken string, now int64) (*OAuthToken, 
 	tokenHash := hashOAuthSecret(rawToken)
 	var tok OAuthToken
 	var resource sql.NullString
+	var wsJSON string
 	err := d.db.QueryRow(
-		`SELECT token_hash, family_id, token_type, client_id, scope, resource, expires_at, created_at
+		`SELECT token_hash, family_id, token_type, client_id, scope, resource, COALESCE(allowed_workspaces_json, '[]'), COALESCE(label, ''), COALESCE(credential_id, ''), expires_at, created_at, COALESCE(last_used_at, 0)
 		 FROM oauth_tokens
 		 WHERE token_hash = ? AND token_type = 'access' AND revoked = 0 AND expires_at >= ?`,
 		tokenHash, now,
-	).Scan(&tok.TokenHash, &tok.FamilyID, &tok.TokenType, &tok.ClientID, &tok.Scope, &resource, &tok.ExpiresAt, &tok.CreatedAt)
+	).Scan(&tok.TokenHash, &tok.FamilyID, &tok.TokenType, &tok.ClientID, &tok.Scope, &resource, &wsJSON, &tok.Label, &tok.CredentialID, &tok.ExpiresAt, &tok.CreatedAt, &tok.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -297,6 +437,7 @@ func (d *DB) ValidateOAuthAccessToken(rawToken string, now int64) (*OAuthToken, 
 		return nil, err
 	}
 	tok.Resource = resource.String
+	tok.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
 	return &tok, nil
 }
 
@@ -321,12 +462,13 @@ func (d *DB) RotateOAuthRefreshToken(rawRefresh, newAccessRaw, newRefreshRaw str
 
 	var tok OAuthToken
 	var resource sql.NullString
+	var wsJSON string
 	var revokedInt int
 	err = tx.QueryRow(
-		`SELECT family_id, client_id, scope, resource, expires_at, revoked
+		`SELECT family_id, client_id, scope, resource, COALESCE(allowed_workspaces_json, '[]'), COALESCE(label, ''), COALESCE(credential_id, ''), expires_at, revoked
 		 FROM oauth_tokens WHERE token_hash = ? AND token_type = 'refresh'`,
 		oldHash,
-	).Scan(&tok.FamilyID, &tok.ClientID, &tok.Scope, &resource, &tok.ExpiresAt, &revokedInt)
+	).Scan(&tok.FamilyID, &tok.ClientID, &tok.Scope, &resource, &wsJSON, &tok.Label, &tok.CredentialID, &tok.ExpiresAt, &revokedInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOAuthTokenInvalid
 	}
@@ -334,6 +476,7 @@ func (d *DB) RotateOAuthRefreshToken(rawRefresh, newAccessRaw, newRefreshRaw str
 		return nil, err
 	}
 	tok.Resource = resource.String
+	tok.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
 
 	if revokedInt != 0 {
 		if _, err := tx.Exec(`UPDATE oauth_tokens SET revoked = 1 WHERE family_id = ?`, tok.FamilyID); err != nil {
@@ -364,17 +507,17 @@ func (d *DB) RotateOAuthRefreshToken(rawRefresh, newAccessRaw, newRefreshRaw str
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, expires_at, revoked, created_at)
-		 VALUES (?, ?, 'access', ?, ?, ?, ?, 0, ?)`,
-		newAccessHash, tok.FamilyID, tok.ClientID, tok.Scope, tok.Resource, accessExp, now,
+		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, allowed_workspaces_json, label, credential_id, expires_at, revoked, created_at, last_used_at)
+		 VALUES (?, ?, 'access', ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+		newAccessHash, tok.FamilyID, tok.ClientID, tok.Scope, tok.Resource, wsJSON, tok.Label, tok.CredentialID, accessExp, now,
 	); err != nil {
 		return nil, err
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, expires_at, revoked, created_at)
-		 VALUES (?, ?, 'refresh', ?, ?, ?, ?, 0, ?)`,
-		newRefreshHash, tok.FamilyID, tok.ClientID, tok.Scope, tok.Resource, refreshExp, now,
+		`INSERT INTO oauth_tokens (token_hash, family_id, token_type, client_id, scope, resource, allowed_workspaces_json, label, credential_id, expires_at, revoked, created_at, last_used_at)
+		 VALUES (?, ?, 'refresh', ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+		newRefreshHash, tok.FamilyID, tok.ClientID, tok.Scope, tok.Resource, wsJSON, tok.Label, tok.CredentialID, refreshExp, now,
 	); err != nil {
 		return nil, err
 	}
@@ -427,6 +570,209 @@ func (d *DB) RevokeAllOAuthTokens(clientID string) (int64, error) {
 	} else {
 		res, err = d.db.Exec(`UPDATE oauth_tokens SET revoked = 1 WHERE revoked = 0`)
 	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (d *DB) CreateMCPCredential(rawToken string, cred *MCPCredential) error {
+	if d == nil || d.db == nil {
+		return errors.New("database not initialized")
+	}
+	tokenHash := hashOAuthSecret(rawToken)
+	wsJSON := marshalAllowedWorkspaces(cred.AllowedWorkspaces)
+	cred.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	_, err := d.db.Exec(
+		`INSERT INTO mcp_credentials (id, token_hash, token_prefix, label, scope, allowed_workspaces_json, revoked, created_at, last_used_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0)`,
+		cred.ID, tokenHash, cred.TokenPrefix, cred.Label, cred.Scope, wsJSON, cred.CreatedAt,
+	)
+	return err
+}
+
+func (d *DB) ValidateMCPCredential(rawToken string, now int64) (*MCPCredential, error) {
+	if d == nil || d.db == nil || rawToken == "" {
+		return nil, nil
+	}
+	tokenHash := hashOAuthSecret(rawToken)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var cred MCPCredential
+	var wsJSON string
+	var revokedInt int
+	err := d.db.QueryRow(
+		`SELECT id, token_prefix, label, scope, COALESCE(allowed_workspaces_json, '[]'), revoked, created_at, COALESCE(last_used_at, 0)
+		 FROM mcp_credentials
+		 WHERE token_hash = ? AND revoked = 0`,
+		tokenHash,
+	).Scan(&cred.ID, &cred.TokenPrefix, &cred.Label, &cred.Scope, &wsJSON, &revokedInt, &cred.CreatedAt, &cred.LastUsedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cred.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
+	cred.Revoked = revokedInt != 0
+	if now > 0 {
+		_, _ = d.db.Exec(`UPDATE mcp_credentials SET last_used_at = ? WHERE id = ?`, now, cred.ID)
+		cred.LastUsedAt = now
+	}
+	return &cred, nil
+}
+
+func (d *DB) ListMCPCredentials() ([]*MCPCredential, error) {
+	if d == nil || d.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	rows, err := d.db.Query(
+		`SELECT id, token_prefix, label, scope, COALESCE(allowed_workspaces_json, '[]'), revoked, created_at, COALESCE(last_used_at, 0)
+		 FROM mcp_credentials
+		 ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*MCPCredential, 0)
+	for rows.Next() {
+		var cred MCPCredential
+		var wsJSON string
+		var revokedInt int
+		if err := rows.Scan(&cred.ID, &cred.TokenPrefix, &cred.Label, &cred.Scope, &wsJSON, &revokedInt, &cred.CreatedAt, &cred.LastUsedAt); err != nil {
+			return nil, err
+		}
+		cred.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
+		cred.Revoked = revokedInt != 0
+		out = append(out, &cred)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) RevokeMCPCredential(id string) (bool, int64, error) {
+	if d == nil || d.db == nil {
+		return false, 0, errors.New("database not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, 0, nil
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM mcp_credentials WHERE id = ?`, id).Scan(&exists); err != nil {
+		return false, 0, err
+	}
+	if exists == 0 {
+		return false, 0, nil
+	}
+
+	if _, err := tx.Exec(`UPDATE mcp_credentials SET revoked = 1 WHERE id = ?`, id); err != nil {
+		return false, 0, err
+	}
+	res, err := tx.Exec(`UPDATE oauth_tokens SET revoked = 1 WHERE revoked = 0 AND credential_id = ?`, id)
+	if err != nil {
+		return false, 0, err
+	}
+	revokedOAuth, err := res.RowsAffected()
+	if err != nil {
+		return false, 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, revokedOAuth, nil
+}
+
+func (d *DB) TouchOAuthTokenLastUsed(tokenHash string, now int64) {
+	if d == nil || d.db == nil || tokenHash == "" || now <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, _ = d.db.Exec(`UPDATE oauth_tokens SET last_used_at = ? WHERE token_hash = ?`, now, tokenHash)
+}
+
+func (d *DB) ListActiveOAuthGrants(now int64) ([]*OAuthGrantSummary, error) {
+	if d == nil || d.db == nil {
+		return nil, errors.New("database not initialized")
+	}
+	rows, err := d.db.Query(
+		`SELECT
+			t.family_id,
+			t.client_id,
+			COALESCE(c.client_name, ''),
+			MAX(COALESCE(t.label, '')),
+			MAX(COALESCE(t.credential_id, '')),
+			MAX(t.scope),
+			MAX(COALESCE(t.allowed_workspaces_json, '[]')),
+			MIN(t.created_at),
+			MAX(COALESCE(t.last_used_at, 0)),
+			MAX(t.expires_at)
+		 FROM oauth_tokens t
+		 LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+		 WHERE t.revoked = 0 AND t.expires_at >= ?
+		 GROUP BY t.family_id, t.client_id, COALESCE(c.client_name, '')
+		 ORDER BY MIN(t.created_at) DESC`,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*OAuthGrantSummary, 0)
+	for rows.Next() {
+		var g OAuthGrantSummary
+		var wsJSON string
+		if err := rows.Scan(
+			&g.FamilyID,
+			&g.ClientID,
+			&g.ClientName,
+			&g.Label,
+			&g.CredentialID,
+			&g.Scope,
+			&wsJSON,
+			&g.CreatedAt,
+			&g.LastUsedAt,
+			&g.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		g.AllowedWorkspaces = unmarshalAllowedWorkspaces(wsJSON)
+		out = append(out, &g)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) RevokeOAuthGrantFamily(familyID string) (int64, error) {
+	if d == nil || d.db == nil {
+		return 0, errors.New("database not initialized")
+	}
+	familyID = strings.TrimSpace(familyID)
+	if familyID == "" {
+		return 0, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, err := d.db.Exec(`UPDATE oauth_tokens SET revoked = 1 WHERE revoked = 0 AND family_id = ?`, familyID)
 	if err != nil {
 		return 0, err
 	}

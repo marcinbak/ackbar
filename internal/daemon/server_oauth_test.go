@@ -987,3 +987,380 @@ func TestOAuthAuthorizeCSRF_CookielessDoubleGetAndOriginChecks(t *testing.T) {
 		t.Fatalf("expected 302 for csrf2, got %d", rec.Code)
 	}
 }
+
+func TestMCPCredentialsCRUDAndGrantManagement(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	wsPersonal := &Workspace{ID: "ws_personal", Name: "Personal"}
+	if err := db.CreateWorkspace(wsPersonal); err != nil {
+		t.Fatalf("CreateWorkspace Personal: %v", err)
+	}
+	wsWork := &Workspace{ID: "ws_work", Name: "Work"}
+	if err := db.CreateWorkspace(wsWork); err != nil {
+		t.Fatalf("CreateWorkspace Work: %v", err)
+	}
+
+	const daemonToken = "master-admin-token-777"
+	srv := NewServer(db)
+	srv.SetToken(daemonToken)
+	srv.SetPublicURL("https://ackbar.example.com")
+	mux := srv.Mux()
+
+	// 1. Validation errors on POST /v1/mcp/tokens
+	for _, body := range []string{
+		`{"label":"","scope":"ackbar:read"}`,
+		`{"label":"Bad Scope","scope":"ackbar:admin"}`,
+		`{"label":"Unknown WS","scope":"ackbar:read","allowed_workspaces":["ws_nonexistent"]}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/mcp/tokens", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+daemonToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /v1/mcp/tokens %s: expected 400, got %d (%s)", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Create scoped read-only MCP credential matching workspace by name ("Personal" -> wsPersonal.ID)
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/mcp/tokens", strings.NewReader(`{
+		"label": "Gemini Phone",
+		"scope": "ackbar:read",
+		"allowed_workspaces": ["Personal"]
+	}`))
+	createReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	createReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, createReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/mcp/tokens: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Token      string        `json:"token"`
+		Credential MCPCredential `json:"credential"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if !strings.HasPrefix(created.Token, "ackbar_mcp_") || !strings.HasPrefix(created.Credential.ID, "cred_") {
+		t.Fatalf("unexpected token/id format: %+v", created)
+	}
+	if created.Credential.TokenPrefix != created.Token[:16] {
+		t.Fatalf("expected token_prefix=%q, got %q", created.Token[:16], created.Credential.TokenPrefix)
+	}
+	if len(created.Credential.AllowedWorkspaces) != 1 || created.Credential.AllowedWorkspaces[0] != wsPersonal.ID {
+		t.Fatalf("expected normalized workspace ID [%s], got %v", wsPersonal.ID, created.Credential.AllowedWorkspaces)
+	}
+
+	// 3. GET /v1/mcp/tokens lists credentials without leaking plaintext token
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens", nil)
+	listReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, listReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/mcp/tokens: expected 200, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), created.Token) {
+		t.Fatalf("GET /v1/mcp/tokens leaked plaintext token")
+	}
+
+	// 4. Direct ackbar_mcp_ Bearer auth works on /v1/mcp and is confined away from all admin/daemon routes
+	mcpPing := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	mcpPing.Header.Set("Authorization", "Bearer "+created.Token)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, mcpPing)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/mcp with ackbar_mcp_ token: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	for _, ep := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/mcp/tokens"},
+		{http.MethodPost, "/v1/mcp/tokens"},
+		{http.MethodDelete, "/v1/mcp/tokens/" + created.Credential.ID},
+		{http.MethodGet, "/v1/oauth/grants"},
+		{http.MethodGet, "/v1/sessions"},
+		{http.MethodPost, "/v1/shutdown"},
+	} {
+		r := httptest.NewRequest(ep.method, ep.path, nil)
+		r.Header.Set("Authorization", "Bearer "+created.Token)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("expected 401 for ackbar_mcp_ token on %s %s, got %d", ep.method, ep.path, rr.Code)
+		}
+	}
+
+	// 5. Register OAuth client and test consent page with ackbar_mcp_ credential
+	redirectURI := "https://gemini.google.com/callback"
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"Gemini","redirect_uris":["`+redirectURI+`"]}`))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, dcrReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("DCR failed: %d", rec.Code)
+	}
+	var dcr struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &dcr)
+
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	challenge := pkceS256(verifier)
+
+	getConsentCSRF := func() (string, string) {
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {dcr.ClientID},
+			"redirect_uri":          {redirectURI},
+			"scope":                 {"ackbar:read ackbar:control"},
+			"state":                 {"st-ws"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		}
+		gr := httptest.NewRecorder()
+		mux.ServeHTTP(gr, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		if gr.Code != http.StatusOK {
+			t.Fatalf("GET /oauth/authorize: expected 200, got %d", gr.Code)
+		}
+		body := gr.Body.String()
+		if !strings.Contains(body, wsPersonal.Name) || !strings.Contains(body, wsWork.Name) {
+			t.Fatalf("consent page missing workspace options")
+		}
+		return extractCSRFToken(t, body), body
+	}
+
+	// 5a. Empty workspace intersection (credential allows Personal, form selects Work) -> 403
+	csrf, _ := getConsentCSRF()
+	emptyInterVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-ws"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read ackbar:control"},
+		"workspace_mode":        {"selected"},
+		"workspace_id":          {wsWork.ID},
+		"csrf_token":            {csrf},
+		"token":                 {created.Token},
+		"action":                {"approve"},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(emptyInterVals.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on empty workspace intersection, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5b. Scope narrowing + workspace intersection narrowing + default label from credential
+	csrf, _ = getConsentCSRF()
+	narrowVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-ws"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read ackbar:control"},
+		"workspace_mode":        {"selected"},
+		"workspace_id":          {wsPersonal.ID, wsWork.ID},
+		"csrf_token":            {csrf},
+		"token":                 {created.Token},
+		"action":                {"approve"},
+	}
+	postReq = httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(narrowVals.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 on narrowed approval, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	authCode := loc.Query().Get("code")
+
+	// Exchange auth code -> verify scope narrowed to ackbar:read
+	exchVals := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {authCode},
+		"client_id":     {dcr.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(exchVals.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token exchange failed: %d: %s", rec.Code, rec.Body.String())
+	}
+	var grant1Tok struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		Scope        string `json:"scope"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &grant1Tok)
+	if grant1Tok.Scope != OAuthScopeRead {
+		t.Fatalf("expected scope narrowed to %q, got %q", OAuthScopeRead, grant1Tok.Scope)
+	}
+
+	// Rotate refresh token and verify allowed_workspaces, label, and credential_id survive rotation
+	rotVals := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {grant1Tok.RefreshToken},
+		"client_id":     {dcr.ClientID},
+	}
+	rotReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(rotVals.Encode()))
+	rotReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, rotReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh rotation failed: %d: %s", rec.Code, rec.Body.String())
+	}
+	var rotated struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &rotated)
+
+	tokRec, err := db.ValidateOAuthAccessToken(rotated.AccessToken, time.Now().Unix())
+	if err != nil || tokRec == nil {
+		t.Fatalf("ValidateOAuthAccessToken after rotation failed: %v", err)
+	}
+	if len(tokRec.AllowedWorkspaces) != 1 || tokRec.AllowedWorkspaces[0] != wsPersonal.ID {
+		t.Fatalf("expected rotated AllowedWorkspaces=[%s], got %v", wsPersonal.ID, tokRec.AllowedWorkspaces)
+	}
+	if tokRec.Label != "Gemini Phone" || tokRec.CredentialID != created.Credential.ID {
+		t.Fatalf("expected rotated label='Gemini Phone' cred=%s, got label=%q cred=%q", created.Credential.ID, tokRec.Label, tokRec.CredentialID)
+	}
+
+	// Use rotated access token on /v1/mcp so last_used_at is recorded
+	mcpReq := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+rotated.AccessToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, mcpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/mcp with rotated OAuth token: expected 200, got %d", rec.Code)
+	}
+
+	// Issue a second independent grant using master ACKBAR_TOKEN with custom label
+	csrf, _ = getConsentCSRF()
+	masterVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-master"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read ackbar:control"},
+		"label":                 {"Claude Desktop"},
+		"workspace_mode":        {"all"},
+		"csrf_token":            {csrf},
+		"token":                 {daemonToken},
+		"action":                {"approve"},
+	}
+	postReq = httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(masterVals.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("master approve failed: %d", rec.Code)
+	}
+	loc2, _ := url.Parse(rec.Header().Get("Location"))
+	exchVals.Set("code", loc2.Query().Get("code"))
+	tokReq = httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(exchVals.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, tokReq)
+	var grant2Tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &grant2Tok)
+
+	// 6. GET /v1/oauth/grants lists both active grant families
+	grantsReq := httptest.NewRequest(http.MethodGet, "/v1/oauth/grants", nil)
+	grantsReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, grantsReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/oauth/grants: expected 200, got %d", rec.Code)
+	}
+	var grants []OAuthGrantSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &grants); err != nil {
+		t.Fatalf("decode grants: %v", err)
+	}
+	if len(grants) != 2 {
+		t.Fatalf("expected 2 active grants, got %d: %+v", len(grants), grants)
+	}
+	var masterFamilyID string
+	for _, g := range grants {
+		if g.Label == "Claude Desktop" {
+			masterFamilyID = g.FamilyID
+		}
+		if g.Label == "Gemini Phone" && g.LastUsedAt == 0 {
+			t.Fatalf("expected last_used_at > 0 for Gemini Phone grant")
+		}
+	}
+	if masterFamilyID == "" {
+		t.Fatalf("missing Claude Desktop grant in /v1/oauth/grants")
+	}
+
+	// 7. DELETE /v1/oauth/grants/{family_id} revokes only the master grant, leaving Gemini grant active
+	delGrantReq := httptest.NewRequest(http.MethodDelete, "/v1/oauth/grants/"+masterFamilyID, nil)
+	delGrantReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, delGrantReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/oauth/grants/%s: expected 200, got %d", masterFamilyID, rec.Code)
+	}
+	// Master grant access token now fails, Gemini rotated access token still works
+	for _, tc := range []struct {
+		name string
+		tok  string
+		want int
+	}{
+		{"revoked master grant", grant2Tok.AccessToken, http.StatusUnauthorized},
+		{"remaining gemini grant", rotated.AccessToken, http.StatusOK},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`))
+		r.Header.Set("Authorization", "Bearer "+tc.tok)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		if rr.Code != tc.want {
+			t.Fatalf("%s: expected %d, got %d", tc.name, tc.want, rr.Code)
+		}
+	}
+
+	// 8. DELETE /v1/mcp/tokens/{id} revokes BOTH the MCP credential AND all OAuth tokens minted under it!
+	delCredReq := httptest.NewRequest(http.MethodDelete, "/v1/mcp/tokens/"+created.Credential.ID, nil)
+	delCredReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, delCredReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/mcp/tokens/%s: expected 200, got %d: %s", created.Credential.ID, rec.Code, rec.Body.String())
+	}
+	var delCredResp struct {
+		Revoked            bool  `json:"revoked"`
+		RevokedOAuthTokens int64 `json:"revoked_oauth_tokens"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &delCredResp)
+	if !delCredResp.Revoked || delCredResp.RevokedOAuthTokens < 1 {
+		t.Fatalf("expected cascading revocation of OAuth tokens, got %+v", delCredResp)
+	}
+
+	// Both ackbar_mcp_ token and linked OAuth access token must now return 401
+	for _, tok := range []string{created.Token, rotated.AccessToken} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"ping"}`))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 after credential revocation, got %d", rr.Code)
+		}
+	}
+}
