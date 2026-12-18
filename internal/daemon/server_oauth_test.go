@@ -630,8 +630,11 @@ func TestOAuthHardeningFixes(t *testing.T) {
 		t.Fatalf("GET /oauth/authorize: expected 200, got %d", rec.Code)
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "form-action 'self' https://claude.ai") {
-		t.Fatalf("CSP missing redirect_uri origin in form-action: %q", csp)
+	if strings.Contains(csp, "form-action") {
+		t.Fatalf("CSP must omit form-action so multi-hop OAuth callback redirects succeed: %q", csp)
+	}
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("CSP missing baseline directives: %q", csp)
 	}
 	htmlBody := rec.Body.String()
 	approveIdx := strings.Index(htmlBody, `value="approve"`)
