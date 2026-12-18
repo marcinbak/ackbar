@@ -601,10 +601,9 @@ func (s *Server) renderOAuthConsent(w http.ResponseWriter, r *http.Request, stat
 		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 	})
-	csp := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
-	if u, err := url.Parse(view.RedirectURI); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-		csp = fmt.Sprintf("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' %s://%s", u.Scheme, u.Host)
-	}
+	// Omit form-action: Chromium enforces form-action across every downstream OAuth
+	// redirect hop (e.g. oauth-redirect.googleusercontent.com -> gemini.google.com).
+	const csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
