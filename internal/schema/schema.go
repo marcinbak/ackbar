@@ -632,6 +632,13 @@ var httpEndpoints = []HTTPEndpoint{
 		Description: "Stage or open a session file natively.",
 	},
 	{
+		Pattern:     "/v1/files/exists",
+		Methods:     []string{"POST"},
+		Auth:        "bearer",
+		Transport:   "json",
+		Description: "Batch-check existence of candidate file paths in local or proxied remote session working directories.",
+	},
+	{
 		Pattern:     "/v1/version",
 		Methods:     []string{"GET"},
 		Auth:        "public",

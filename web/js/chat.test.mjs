@@ -430,7 +430,7 @@ function parseHtmlFragment(html, parent) {
       continue;
     }
 
-    const isSelfClosing = tagContent.endsWith('/') || /^(input|img|br|hr)\b/i.test(tagContent);
+    const isSelfClosing = tagContent.endsWith('/') || /^(input|img|br|hr|source)\b/i.test(tagContent);
     const spaceIdx = tagContent.search(/\s/);
     const tagName = (spaceIdx === -1
       ? (isSelfClosing && tagContent.endsWith('/') ? tagContent.slice(0, -1) : tagContent)
@@ -3087,10 +3087,11 @@ test('parseLineRange decodes file:// schemes, query params, line ranges, and per
   assert.equal(res3.vscodePath, 'C:/Projects/chart.png:42:5');
 });
 
-test('isChatFilePath validates extensions, lengths, @ handles, spaces, and schemes', () => {
+test('isChatFilePath validates extensions, lengths, @ handles, spaces, schemes, basenames, and invalid chars', () => {
   assert.equal(chat.isChatFilePath('icon@2x.png'), true);
   assert.equal(chat.isChatFilePath('/Users/dev/@scope/img.png'), true);
   assert.equal(chat.isChatFilePath('image.avif'), true);
+  assert.equal(chat.isChatFilePath('.eslintrc.json'), true);
   assert.equal(chat.isChatFilePath('~/My Image.png'), true);
   assert.equal(chat.isChatFilePath('./out/my chart.png'), true);
 
@@ -3100,6 +3101,17 @@ test('isChatFilePath validates extensions, lengths, @ handles, spaces, and schem
   assert.equal(chat.isChatFilePath(longPath), true);
 
   // Rejections
+  assert.equal(chat.isChatFilePath('.png'), false);
+  assert.equal(chat.isChatFilePath('.json'), false);
+  assert.equal(chat.isChatFilePath('dir/.png'), false);
+  assert.equal(chat.isChatFilePath('./.json'), false);
+  assert.equal(chat.isChatFilePath('..png'), false);
+  assert.equal(chat.isChatFilePath('foo<bar.png'), false);
+  assert.equal(chat.isChatFilePath('foo>bar.png'), false);
+  assert.equal(chat.isChatFilePath('*.png'), false);
+  assert.equal(chat.isChatFilePath('foo?.png'), false);
+  assert.equal(chat.isChatFilePath('"foo.png"'), false);
+  assert.equal(chat.isChatFilePath('foo|bar.png'), false);
   assert.equal(chat.isChatFilePath('user@example.com'), false);
   assert.equal(chat.isChatFilePath('git@github.com:org/repo.git'), false);
   assert.equal(chat.isChatFilePath('http://example.com/test.png'), false);
@@ -6695,11 +6707,15 @@ test('sanitizeRenderedMarkdownHtml and ensureExternalLinksTargetBlank strip mXSS
 });
 
 test('renderInteractiveBlockCard scopes option queries against prompt HTML tampering and runs code copy + file linkify', async () => {
+  chat.clearChatFileExistsCache();
   const prevFetch = globalThis.fetch;
   const prevMarked = globalThis.window.marked;
   const origParse = prevMarked.parse;
   const reqBodies = [];
   globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/v1/files/exists')) {
+      return { ok: true, status: 200, json: async () => ({ existing: { 'web/js/chat.js': true } }) };
+    }
     if (String(url).includes('/v1/sessions/respond')) {
       reqBodies.push(JSON.parse(opts.body));
     }
@@ -6733,6 +6749,8 @@ test('renderInteractiveBlockCard scopes option queries against prompt HTML tampe
       }]
     });
 
+    await new Promise(r => setTimeout(r, 10));
+
     const card = container.querySelector('.chat-interactive-card');
     const promptEl = card.querySelector('.interactive-question-prompt');
 
@@ -6765,8 +6783,273 @@ test('renderInteractiveBlockCard scopes option queries against prompt HTML tampe
     assert.ok(realActions.innerHTML.includes('Answered: Abort'));
     assert.ok(promptEl.querySelector('.spoof-actions'), 'Spoofed .interactive-card-actions inside prompt must not be targeted or overwritten');
   } finally {
+    chat.clearChatFileExistsCache();
     prevMarked.parse = origParse;
     globalThis.window.marked = prevMarked;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('linkifyChatFiles verifies inline code files via /v1/files/exists and separates bare filenames from path-qualified media', async () => {
+  chat.clearChatFileExistsCache();
+  const prevFetch = globalThis.fetch;
+  const session = { id: 'sess-exists-1', host: 'local', cwd: '/workspace' };
+  const requests = [];
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url) === '/v1/files/exists') {
+      const body = JSON.parse(opts.body);
+      requests.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          existing: {
+            'image.png': body.paths.includes('image.png') && !body.session_id.includes('missing'),
+            'assets/shot.png': true
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    // 1. Non-existent bare <code>image.png</code> stays plain <code>
+    const missingSess = { id: 'sess-missing', host: 'local', cwd: '/workspace' };
+    const missingContainer = new MockElement('div');
+    const missingP = new MockElement('p');
+    const missingCode = new MockElement('code');
+    missingCode.textContent = 'image.png';
+    missingP.appendChild(missingCode);
+    missingContainer.appendChild(missingP);
+
+    await chat.linkifyChatFiles(missingContainer, missingSess);
+    assert.equal(missingContainer.querySelector('.chat-file-pill'), null, 'Non-existent file must not create pill');
+    assert.equal(missingContainer.querySelector('.chat-file-preview-card'), null, 'Non-existent file must not create preview card');
+    assert.ok(missingContainer.querySelector('code'), 'Non-existent inline code must stay <code>');
+    assert.equal(missingCode.dataset.fileLinkified, undefined, 'Non-existent inline code must clear pending state');
+
+    // 2. Verified bare <code>image.png</code> becomes pill-only (no preview card)
+    const bareContainer = new MockElement('div');
+    const bareP = new MockElement('p');
+    const bareCode = new MockElement('code');
+    bareCode.textContent = 'image.png';
+    bareP.appendChild(bareCode);
+    bareContainer.appendChild(bareP);
+
+    await chat.linkifyChatFiles(bareContainer, session);
+    assert.ok(bareContainer.querySelector('.chat-file-pill'), 'Verified bare filename must render .chat-file-pill');
+    assert.equal(bareContainer.querySelector('.chat-file-preview-card'), null, 'Verified bare filename must NOT auto-expand preview card');
+
+    // 3. Verified path-qualified <code>assets/shot.png</code> renders pill + preview card
+    const pathContainer = new MockElement('div');
+    const pathP = new MockElement('p');
+    const pathCode = new MockElement('code');
+    pathCode.textContent = 'assets/shot.png';
+    pathP.appendChild(pathCode);
+    pathContainer.appendChild(pathP);
+
+    await chat.linkifyChatFiles(pathContainer, session);
+    assert.ok(pathContainer.querySelector('.chat-file-pill'), 'Verified path-qualified media must render .chat-file-pill');
+    assert.ok(pathContainer.querySelector('.chat-file-preview-card'), 'Verified path-qualified media must render preview card');
+
+    // 4. 30s TTL cache avoids duplicate fetch and upgrades synchronously on repeat render
+    const prevFetchCount = requests.length;
+    const cachedContainer = new MockElement('div');
+    const cachedP = new MockElement('p');
+    const cachedCode = new MockElement('code');
+    cachedCode.textContent = 'assets/shot.png';
+    cachedP.appendChild(cachedCode);
+    cachedContainer.appendChild(cachedP);
+
+    chat.linkifyChatFiles(cachedContainer, session);
+    assert.equal(requests.length, prevFetchCount, 'Cached path must not trigger duplicate fetch');
+    assert.ok(cachedContainer.querySelector('.chat-file-pill'), 'Cached path must upgrade synchronously');
+    assert.ok(cachedContainer.querySelector('.chat-file-preview-card'), 'Cached path must render preview card synchronously');
+
+    // 5. 30s TTL expiry triggers re-fetch
+    const origDateNow = Date.now;
+    const baseNow = origDateNow();
+    Date.now = () => baseNow + 31000;
+    try {
+      const expiredContainer = new MockElement('div');
+      const expiredP = new MockElement('p');
+      const expiredCode = new MockElement('code');
+      expiredCode.textContent = 'assets/shot.png';
+      expiredP.appendChild(expiredCode);
+      expiredContainer.appendChild(expiredP);
+
+      await chat.linkifyChatFiles(expiredContainer, session);
+      assert.equal(requests.length, prevFetchCount + 1, 'Expired 30s TTL cache entry must re-fetch');
+    } finally {
+      Date.now = origDateNow;
+    }
+
+    // 6. Detached <code> while check is pending does not mutate stale DOM
+    chat.clearChatFileExistsCache(session);
+    const staleContainer = new MockElement('div');
+    const staleP = new MockElement('p');
+    const staleCode = new MockElement('code');
+    staleCode.textContent = 'assets/shot.png';
+    staleP.appendChild(staleCode);
+    staleContainer.appendChild(staleP);
+
+    const pendingPromise = chat.linkifyChatFiles(staleContainer, session);
+    staleCode.remove();
+    await pendingPromise;
+    assert.equal(staleContainer.querySelector('.chat-file-pill'), null, 'Detached code must not be replaced');
+    assert.equal(staleContainer.querySelector('.chat-file-preview-card'), null, 'Detached code must not attach preview card');
+  } finally {
+    chat.clearChatFileExistsCache();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('checkChatFilesExist batches >100 paths and fails closed without caching errors', async () => {
+  chat.clearChatFileExistsCache();
+  const prevFetch = globalThis.fetch;
+  const session = { id: 'sess-batch', host: 'local', cwd: '/workspace' };
+
+  const batchSizes = [];
+  let failNext = true;
+  globalThis.fetch = async (url, opts = {}) => {
+    assert.equal(String(url), '/v1/files/exists');
+    const body = JSON.parse(opts.body);
+    batchSizes.push(body.paths.length);
+    if (failNext) {
+      return { ok: false, status: 503, json: async () => ({}) };
+    }
+    const existing = {};
+    for (const p of body.paths) {
+      if (p.endsWith('0.png')) existing[p] = true;
+    }
+    return { ok: true, status: 200, json: async () => ({ existing }) };
+  };
+
+  try {
+    // Error response fails closed and does NOT cache
+    const errRes = await chat.checkChatFilesExist(['retry.png'], session);
+    assert.equal(errRes.get('retry.png'), false);
+
+    failNext = false;
+    batchSizes.length = 0;
+    const retryRes = await chat.checkChatFilesExist(['retry.png'], session);
+    assert.equal(batchSizes.length, 1, 'Failed lookup must not be cached so subsequent call retries');
+    assert.equal(retryRes.get('retry.png'), false);
+
+    // >100 paths chunked into <=100 batches
+    batchSizes.length = 0;
+    const manyPaths = Array.from({ length: 205 }, (_, i) => `dir/img${i}.png`);
+    const batchRes = await chat.checkChatFilesExist(manyPaths, session);
+    assert.deepEqual(batchSizes, [100, 100, 5]);
+    assert.equal(batchRes.get('dir/img0.png'), true);
+    assert.equal(batchRes.get('dir/img1.png'), false);
+    assert.equal(batchRes.get('dir/img200.png'), true);
+  } finally {
+    chat.clearChatFileExistsCache();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('preview media error handlers strip lightbox metadata, remove card, and revert associated pill to <code>', async () => {
+  chat.clearChatFileExistsCache();
+  const prevFetch = globalThis.fetch;
+  const session = { id: 'sess-err-revert', host: 'local', cwd: '/workspace' };
+
+  globalThis.fetch = async (url) => {
+    if (String(url) === '/v1/files/exists') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          existing: {
+            'assets/broken.png': true,
+            'assets/broken.mp4': true,
+            'assets/broken.mp3': true
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    // 1. Image preview error
+    const imgContainer = new MockElement('div');
+    const imgP = new MockElement('p');
+    const imgCode = new MockElement('code');
+    imgCode.textContent = 'assets/broken.png';
+    imgP.appendChild(imgCode);
+    imgContainer.appendChild(imgP);
+
+    await chat.linkifyChatFiles(imgContainer, session);
+    const imgCard = imgContainer.querySelector('.chat-file-preview-card');
+    assert.ok(imgCard);
+    assert.equal(imgCard.dataset.lightboxMedia, 'true');
+    const imgEl = imgCard.querySelector('img');
+    assert.ok(imgEl);
+
+    imgEl.dispatchEvent({ type: 'error' });
+
+    assert.equal(imgContainer.querySelector('.chat-file-preview-card'), null, 'Image preview card must be removed on error');
+    assert.equal(imgContainer.querySelector('.chat-file-pill'), null, 'Associated pill must be removed on error');
+    assert.equal(imgCard.dataset.lightboxMedia, undefined, 'data-lightbox-media must be deleted');
+    assert.equal(imgCard.dataset.lightboxUrl, undefined, 'lightboxUrl must be deleted');
+    assert.equal(imgCard._lightboxSession, undefined, '_lightboxSession must be deleted');
+    const revertedImgCode = imgContainer.querySelector('code');
+    assert.ok(revertedImgCode, 'Pill must revert to <code>');
+    assert.equal(revertedImgCode.textContent, 'assets/broken.png');
+    assert.equal(revertedImgCode.dataset.fileLinkified, 'reverted');
+
+    // 2. Video <source> error
+    const vidContainer = new MockElement('div');
+    const vidP = new MockElement('p');
+    const vidCode = new MockElement('code');
+    vidCode.textContent = 'assets/broken.mp4';
+    vidP.appendChild(vidCode);
+    vidContainer.appendChild(vidP);
+
+    await chat.linkifyChatFiles(vidContainer, session);
+    const vidCard = vidContainer.querySelector('.chat-file-preview-card');
+    assert.ok(vidCard);
+    assert.equal(vidCard.dataset.lightboxMedia, 'true');
+    const sourceEl = vidCard.querySelector('source');
+    assert.ok(sourceEl);
+
+    sourceEl.dispatchEvent({ type: 'error' });
+
+    assert.equal(vidContainer.querySelector('.chat-file-preview-card'), null, 'Video preview card must be removed on <source> error');
+    assert.equal(vidCard.dataset.lightboxMedia, undefined, 'Video data-lightbox-media must be deleted');
+    assert.equal(vidCard._lightboxSession, undefined, 'Video _lightboxSession must be deleted');
+    const revertedVidCode = vidContainer.querySelector('code');
+    assert.ok(revertedVidCode);
+    assert.equal(revertedVidCode.textContent, 'assets/broken.mp4');
+    assert.equal(revertedVidCode.dataset.fileLinkified, 'reverted');
+
+    // 3. Audio <audio> error
+    const audioContainer = new MockElement('div');
+    const audioP = new MockElement('p');
+    const audioCode = new MockElement('code');
+    audioCode.textContent = 'assets/broken.mp3';
+    audioP.appendChild(audioCode);
+    audioContainer.appendChild(audioP);
+
+    await chat.linkifyChatFiles(audioContainer, session);
+    const audioCard = audioContainer.querySelector('.chat-file-preview-card');
+    assert.ok(audioCard);
+    const audioEl = audioCard.querySelector('audio');
+    assert.ok(audioEl);
+
+    audioEl.dispatchEvent({ type: 'error' });
+
+    assert.equal(audioContainer.querySelector('.chat-file-preview-card'), null, 'Audio preview card must be removed on <audio> error');
+    const revertedAudioCode = audioContainer.querySelector('code');
+    assert.ok(revertedAudioCode);
+    assert.equal(revertedAudioCode.textContent, 'assets/broken.mp3');
+    assert.equal(revertedAudioCode.dataset.fileLinkified, 'reverted');
+  } finally {
+    chat.clearChatFileExistsCache();
     globalThis.fetch = prevFetch;
   }
 });
