@@ -96,7 +96,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/sessions/transcript`| Retrieves conversation transcript with turn spool synthesis (`format=ndjson` with `tail`/`before`/`limit`, `include_subagents`, `max_chars`, `offset`, `char_offset`, `role`, gzip, tmux fallback). |
 | `POST` | `/v1/uploads` | Uploads allowed images (including `HEIC`/`HEIF`), `PDF`, text/HTML, and XML/JSON/YAML/CSV attachments to `/tmp/ackbar-uploads/` ([`upload.go`](../internal/daemon/upload.go)). |
 | `GET` | `/v1/settings` | Returns daemon settings (`host_name`, `display_name`, `workspaces_root`, auto-done thresholds, `later_collapsed_by_default`, `hide_session_tabs`, `web_theme`, `web_chat_width`, handover, `ntfy_*`). |
-| `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite (supports `propagate_ntfy: "true"` to push `ntfy_topic` and `ntfy_server` to all connected fleet hosts). |
+| `POST` | `/v1/settings` | Updates and persists daemon settings in SQLite; propagates changed lifecycle settings (`auto_done_*`, `auto_archive_*`) fleet-wide with LWW catch-up via `/v1/sync/state` (and supports `propagate_ntfy: "true"` for `ntfy_*`). |
 | `POST` | `/v1/notifications/test` | Dispatches an immediate test push notification to `ntfy.sh` (or custom server) to verify mobile/desktop configuration. |
 | `GET` | `/v1/nodes` | Returns configured logical tree nodes and custom groups with host paths (supports `?federated=true`). |
 | `POST` | `/v1/projects/create` | Creates a new logical project node or pure category subgroup. |

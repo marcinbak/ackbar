@@ -630,8 +630,11 @@ func TestOAuthHardeningFixes(t *testing.T) {
 		t.Fatalf("GET /oauth/authorize: expected 200, got %d", rec.Code)
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "form-action 'self' https://claude.ai") {
-		t.Fatalf("CSP missing redirect_uri origin in form-action: %q", csp)
+	if strings.Contains(csp, "form-action") {
+		t.Fatalf("CSP must omit form-action so multi-hop OAuth callback redirects succeed: %q", csp)
+	}
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("CSP missing baseline directives: %q", csp)
 	}
 	htmlBody := rec.Body.String()
 	approveIdx := strings.Index(htmlBody, `value="approve"`)
@@ -851,5 +854,136 @@ func TestOAuthClientEvictionProtectsActiveClientsAndRateLimiterCap(t *testing.T)
 	}
 	if len(lim.entries) > 4097 {
 		t.Fatalf("rate limiter map exceeded hard cap: %d", len(lim.entries))
+	}
+}
+
+func TestOAuthAuthorizeCSRF_CookielessDoubleGetAndOriginChecks(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	t.Setenv("ACKBAR_PUBLIC_URL", "")
+	const masterToken = "csrf-fix-master-token"
+
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+	srv := NewServer(db)
+	srv.SetToken(masterToken)
+	srv.SetPublicURL("https://mcp.example.com")
+	handler := srv.Mux()
+
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+		"client_name": "Claude Mobile",
+		"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+		"token_endpoint_auth_method": "none"
+	}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	handler.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+	var regResp map[string]any
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regResp)
+	clientID := regResp["client_id"].(string)
+
+	challenge := pkceS256("verifier-cookieless-12345678901234567890")
+	authQuery := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://claude.ai/api/mcp/auth_callback"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"st-1"},
+	}.Encode()
+
+	// 1. Two GETs (simulating Safari/iOS prefetch overwriting cookie); submitting first form without any cookie succeeds.
+	get1 := httptest.NewRecorder()
+	handler.ServeHTTP(get1, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery, nil))
+	if get1.Code != http.StatusOK {
+		t.Fatalf("GET 1 expected 200, got %d", get1.Code)
+	}
+	csrf1 := extractCSRFToken(t, get1.Body.String())
+
+	get2 := httptest.NewRecorder()
+	handler.ServeHTTP(get2, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery, nil))
+	if get2.Code != http.StatusOK {
+		t.Fatalf("GET 2 expected 200, got %d", get2.Code)
+	}
+	csrf2 := extractCSRFToken(t, get2.Body.String())
+
+	baseForm := func(csrf, chal string) url.Values {
+		return url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://claude.ai/api/mcp/auth_callback"},
+			"response_type":         {"code"},
+			"state":                 {"st-1"},
+			"code_challenge":        {chal},
+			"code_challenge_method": {"S256"},
+			"csrf_token":            {csrf},
+			"scope":                 {OAuthScopeRead},
+			"token":                 {masterToken},
+			"action":                {"approve"},
+		}
+	}
+
+	// 2. Cross-origin Origin header rejected with 403 without consuming csrf1
+	badOrigin := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf1, challenge).Encode()))
+	badOrigin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badOrigin.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, badOrigin)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", rec.Code)
+	}
+
+	// 3. Cross-site Sec-Fetch-Site header rejected with 403
+	badSFS := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf1, challenge).Encode()))
+	badSFS.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badSFS.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, badSFS)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site Sec-Fetch-Site, got %d", rec.Code)
+	}
+
+	// 4. Mismatched code_challenge binding rejected with 403
+	badBind := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf1, pkceS256("different-verifier")).Encode()))
+	badBind.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badBind.Header.Set("Origin", "https://mcp.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, badBind)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for CSRF binding mismatch, got %d", rec.Code)
+	}
+
+	// 5. Same-origin POST with csrf1 and NO cookie succeeds (fixes mobile WebView + double-GET)
+	okReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf1, challenge).Encode()))
+	okReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okReq.Header.Set("Origin", "https://mcp.example.com")
+	okReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, okReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for cookieless same-origin POST with csrf1, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 6. Replaying csrf1 fails (single-use), while csrf2 from second GET still works
+	replayReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf1, challenge).Encode()))
+	replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	replayReq.Header.Set("Origin", "https://mcp.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, replayReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on csrf1 replay, got %d", rec.Code)
+	}
+
+	okReq2 := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(baseForm(csrf2, challenge).Encode()))
+	okReq2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okReq2.Header.Set("Origin", "https://mcp.example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, okReq2)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for csrf2, got %d", rec.Code)
 	}
 }

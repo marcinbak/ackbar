@@ -485,9 +485,6 @@ func (s *Server) propagateSettingsToFleet(subset map[string]string) {
 	if s.db == nil || len(subset) == 0 {
 		return
 	}
-	if strings.TrimSpace(subset["ntfy_topic"]) == "" {
-		return
-	}
 	hosts, err := s.db.ListHosts()
 	if err != nil || len(hosts) == 0 {
 		return
@@ -520,6 +517,7 @@ func (s *Server) propagateSettingsToFleet(subset map[string]string) {
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(settingsPropagatedHeader, "true")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("X-Ackbar-Token", token)
