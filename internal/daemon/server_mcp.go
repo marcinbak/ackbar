@@ -262,9 +262,34 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			localBaseURL = "http://" + addr.String()
 		}
 
+		wsRoot, _ := s.workspacesRoot()
+		enforcer := newMCPWorkspaceEnforcer(s.db, authAllowedWorkspaces(r.Context()), wsRoot)
+		if enforcer.restricted() && sessionID != "" {
+			if !enforcer.resolveSessionAllowed(r.Context(), s, localBaseURL, sessionID) {
+				sendMCPResult(w, req.ID, forbiddenWorkspaceResult(fmt.Sprintf("caller session %q is outside allowed workspaces or not found", sessionID)))
+				return
+			}
+		}
+		if denied := enforcer.checkToolCall(r.Context(), s, localBaseURL, params.Name, params.Arguments, sessionID); denied != nil {
+			sendMCPResult(w, req.ID, denied)
+			return
+		}
+		if params.Name == "get_standup_report" {
+			if scopedRes, handled := enforcer.executeScopedStandup(s, params.Arguments); handled {
+				sendMCPResult(w, req.ID, scopedRes)
+				return
+			}
+		}
+
 		client := mcp.NewDaemonClient(localBaseURL, sessionID)
+		if enforcer.restricted() {
+			client.HTTPClient = &http.Client{
+				Timeout:   20 * time.Second,
+				Transport: enforcer.wrapTransport(http.DefaultTransport),
+			}
+		}
 		// Use the daemon's configured static token for internal loopback calls so OAuth
-		// tokens stay confined to /v1/mcp while scope enforcement happens above.
+		// and MCP tokens stay confined to /v1/mcp while scope and workspace enforcement happen above.
 		if tok := s.activeToken(); tok != "" {
 			client.Token = tok
 		} else if auth := r.Header.Get("Authorization"); auth != "" {

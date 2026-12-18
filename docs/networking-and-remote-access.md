@@ -172,6 +172,12 @@ export ACKBAR_PUBLIC_URL="https://legion.yourdomain.com"
 ackbard -host 127.0.0.1
 ```
 
-1. Add `https://legion.yourdomain.com/v1/mcp` as a Custom Connector (Claude) or Connected Service (Gemini).
-2. Complete the OAuth 2.1 consent prompt by entering `ACKBAR_TOKEN` and choosing **Read-Only (`ackbar:read`)** or **Full Control (`ackbar:read ackbar:control`)**.
-3. Revoke all active remote MCP tokens at any time via `DELETE /v1/oauth/tokens` (authenticated with `ACKBAR_TOKEN`).
+1. *(Optional, recommended)* Mint a dedicated, workspace-scoped MCP token per client instead of typing master `ACKBAR_TOKEN` into the browser:
+   ```bash
+   curl -s -X POST http://127.0.0.1:7777/v1/mcp/tokens \
+     -H "Authorization: Bearer $ACKBAR_TOKEN" -H "Content-Type: application/json" \
+     -d '{"label":"Gemini Personal","scope":"ackbar:read ackbar:control","allowed_workspaces":["Personal"]}'
+   ```
+2. Add `https://legion.yourdomain.com/v1/mcp` as a Custom Connector (Claude) or Connected Service (Gemini).
+3. On the OAuth 2.1 consent prompt, enter either `ACKBAR_TOKEN` or your `ackbar_mcp_...` token, select **Read-Only** or **Full Control** and the allowed workspaces (narrowed to the credential's allowlist when using an MCP token), and approve.
+4. List or revoke individual clients at any time via `GET /v1/oauth/grants`, `DELETE /v1/oauth/grants/{family_id}`, `GET /v1/mcp/tokens`, `DELETE /v1/mcp/tokens/{id}` (cascades to linked OAuth grants), or revoke all grants via `DELETE /v1/oauth/tokens`.

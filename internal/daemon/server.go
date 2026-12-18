@@ -604,10 +604,27 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), OAuthDefaultScopes, false)))
 				return
 			}
-			// OAuth access tokens are confined strictly to /v1/mcp.
+			// MCP credentials and OAuth access tokens are confined strictly to /v1/mcp.
 			if reqPath == "/v1/mcp" && s.db != nil {
-				if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, time.Now().Unix()); err == nil && oauthTok != nil && isValidMCPResource(s.publicOrigin(r), oauthTok.Resource) {
-					next.ServeHTTP(w, r.WithContext(withAuthScopes(r.Context(), oauthTok.Scope, true)))
+				now := time.Now().Unix()
+				if strings.HasPrefix(bearerTok, "ackbar_mcp_") {
+					if cred, err := s.db.ValidateMCPCredential(bearerTok, now); err == nil && cred != nil {
+						next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{
+							scopes:            cred.Scope,
+							allowedWorkspaces: cred.AllowedWorkspaces,
+							isOAuth:           false,
+							credentialID:      cred.ID,
+						})))
+						return
+					}
+				} else if oauthTok, err := s.db.ValidateOAuthAccessToken(bearerTok, now); err == nil && oauthTok != nil && isValidMCPResource(s.publicOrigin(r), oauthTok.Resource) {
+					s.db.TouchOAuthTokenLastUsed(oauthTok.TokenHash, now)
+					next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{
+						scopes:            oauthTok.Scope,
+						allowedWorkspaces: oauthTok.AllowedWorkspaces,
+						isOAuth:           true,
+						credentialID:      oauthTok.CredentialID,
+					})))
 					return
 				}
 			}
@@ -672,6 +689,10 @@ func (s *Server) Mux() http.Handler {
 	mux.HandleFunc("/oauth/token", s.handleOAuthToken)
 	mux.HandleFunc("/oauth/revoke", s.handleOAuthRevoke)
 	mux.HandleFunc("/v1/oauth/tokens", s.handleOAuthRevokeAllTokens)
+	mux.HandleFunc("/v1/oauth/grants", s.handleOAuthGrants)
+	mux.HandleFunc("/v1/oauth/grants/", s.handleOAuthGrantByID)
+	mux.HandleFunc("/v1/mcp/tokens", s.handleMCPTokens)
+	mux.HandleFunc("/v1/mcp/tokens/", s.handleMCPTokenByID)
 	mux.HandleFunc("/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/v1/sessions/respond", s.handleRespond)
 	mux.HandleFunc("/v1/sessions/subagents", s.handleSessionSubagents)

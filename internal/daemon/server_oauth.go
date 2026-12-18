@@ -38,28 +38,87 @@ const (
 type oauthContextKey int
 
 const (
-	ctxKeyAuthScopes oauthContextKey = iota
-	ctxKeyIsOAuth
+	ctxKeyAuthPrincipal oauthContextKey = iota
 )
 
+type authPrincipal struct {
+	scopes            string
+	allowedWorkspaces []string
+	isOAuth           bool
+	credentialID      string
+}
+
+func withAuthPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	return context.WithValue(ctx, ctxKeyAuthPrincipal, p)
+}
+
 func withAuthScopes(ctx context.Context, scopes string, isOAuth bool) context.Context {
-	ctx = context.WithValue(ctx, ctxKeyAuthScopes, scopes)
-	ctx = context.WithValue(ctx, ctxKeyIsOAuth, isOAuth)
-	return ctx
+	return withAuthPrincipal(ctx, authPrincipal{
+		scopes:  scopes,
+		isOAuth: isOAuth,
+	})
 }
 
 func authHasScope(ctx context.Context, required string) bool {
-	val, ok := ctx.Value(ctxKeyAuthScopes).(string)
+	p, ok := ctx.Value(ctxKeyAuthPrincipal).(authPrincipal)
 	if !ok {
 		// Unset context occurs in tokenless mode or direct handler tests.
 		return true
 	}
-	for _, sc := range strings.Fields(val) {
+	return scopeContains(p.scopes, required)
+}
+
+func authAllowedWorkspaces(ctx context.Context) []string {
+	p, ok := ctx.Value(ctxKeyAuthPrincipal).(authPrincipal)
+	if !ok || len(p.allowedWorkspaces) == 0 {
+		return nil
+	}
+	out := make([]string, len(p.allowedWorkspaces))
+	copy(out, p.allowedWorkspaces)
+	return out
+}
+
+func scopeContains(scopes, required string) bool {
+	for _, sc := range strings.Fields(scopes) {
 		if sc == required {
 			return true
 		}
 	}
 	return false
+}
+
+func intersectOAuthScopes(requested, allowed string) string {
+	if scopeContains(requested, OAuthScopeControl) && scopeContains(allowed, OAuthScopeControl) {
+		return OAuthScopeRead + " " + OAuthScopeControl
+	}
+	return OAuthScopeRead
+}
+
+func intersectStringSlices(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	setB := make(map[string]bool, len(b))
+	for _, v := range b {
+		setB[v] = true
+	}
+	seen := make(map[string]bool, len(a))
+	out := make([]string, 0, len(a))
+	for _, v := range a {
+		if setB[v] && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 func constantTimeEqual(a, b string) bool {
@@ -504,6 +563,12 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type oauthWorkspaceOption struct {
+	ID      string
+	Name    string
+	Checked bool
+}
+
 type oauthConsentView struct {
 	ClientName          string
 	ClientID            string
@@ -516,6 +581,9 @@ type oauthConsentView struct {
 	Resource            string
 	CSRFToken           string
 	DefaultReadOnly     bool
+	Workspaces          []oauthWorkspaceOption
+	AllWorkspaces       bool
+	Label               string
 	ErrorMessage        string
 }
 
@@ -535,7 +603,9 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
   label.section { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; color: #d7d2c8; }
   .radio-opt { display: block; border: 1px solid #33312d; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; font-size: 14px; }
   .radio-opt small { display: block; color: #a5a096; font-size: 12px; margin-top: 2px; }
-  input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #3d3a35; background: #141413; color: #f5f3ee; font-size: 14px; }
+  .ws-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding-left: 8px; }
+  .ws-opt { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e5e1d8; cursor: pointer; }
+  input[type="text"], input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #3d3a35; background: #141413; color: #f5f3ee; font-size: 14px; }
   .actions { display: flex; flex-direction: row-reverse; gap: 10px; margin-top: 20px; }
   button { flex: 1; padding: 10px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; }
   button.approve { background: #d97757; color: #141413; }
@@ -557,6 +627,10 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
     <input type="hidden" name="resource" value="{{.Resource}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="field">
+      <label class="section" for="label">Grant Label (optional)</label>
+      <input id="label" name="label" type="text" maxlength="100" value="{{.Label}}" placeholder="e.g. Gemini Phone, Claude Desktop">
+    </div>
+    <div class="field">
       <label class="section">Permission Scope</label>
       <label class="radio-opt">
         <input type="radio" name="scope" value="ackbar:read" {{if .DefaultReadOnly}}checked{{end}}>
@@ -569,9 +643,32 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
         <small>Includes spawning/controlling sessions, sending input, and updating tasks.</small>
       </label>
     </div>
+    {{if .Workspaces}}
     <div class="field">
-      <label class="section" for="token">ACKBAR_TOKEN</label>
-      <input id="token" name="token" type="password" autocomplete="current-password" placeholder="Enter your daemon token">
+      <label class="section">Workspaces</label>
+      <label class="radio-opt">
+        <input type="radio" name="workspace_mode" value="all" {{if .AllWorkspaces}}checked{{end}}>
+        All Workspaces
+        <small>Access all current and future workspaces (narrowed if using a scoped MCP token).</small>
+      </label>
+      <label class="radio-opt">
+        <input type="radio" name="workspace_mode" value="selected" {{if not .AllWorkspaces}}checked{{end}}>
+        Selected Workspaces Only
+        <small>Restrict this grant to the checked workspaces below.</small>
+        <div class="ws-list">
+          {{range .Workspaces}}
+          <label class="ws-opt">
+            <input type="checkbox" name="workspace_id" value="{{.ID}}" {{if .Checked}}checked{{end}}>
+            <span>{{.Name}}</span>
+          </label>
+          {{end}}
+        </div>
+      </label>
+    </div>
+    {{end}}
+    <div class="field">
+      <label class="section" for="token">ACKBAR_TOKEN or MCP Token</label>
+      <input id="token" name="token" type="password" autocomplete="current-password" placeholder="Enter ACKBAR_TOKEN or ackbar_mcp_... token">
     </div>
     <div class="actions">
       <button type="submit" name="action" value="approve" class="approve">Approve</button>
@@ -695,6 +792,17 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		displayName = client.ClientID
 	}
 
+	workspaces, _ := s.db.ListWorkspaces(false)
+	wsByID := make(map[string]Workspace, len(workspaces))
+	wsOptions := make([]oauthWorkspaceOption, 0, len(workspaces))
+	for _, ws := range workspaces {
+		wsByID[ws.ID] = ws
+		wsOptions = append(wsOptions, oauthWorkspaceOption{
+			ID:   ws.ID,
+			Name: ws.Name,
+		})
+	}
+
 	view := oauthConsentView{
 		ClientName:          displayName,
 		ClientID:            client.ClientID,
@@ -706,6 +814,8 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		CodeChallengeMethod: codeChallengeMethod,
 		Resource:            resource,
 		DefaultReadOnly:     requestedScope == OAuthScopeRead,
+		Workspaces:          wsOptions,
+		AllWorkspaces:       true,
 	}
 
 	if r.Method == http.MethodGet {
@@ -741,9 +851,81 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	label := truncateRunes(strings.TrimSpace(r.PostFormValue("label")), 100)
+	view.Label = label
+
+	workspaceMode := strings.ToLower(strings.TrimSpace(r.PostFormValue("workspace_mode")))
+	var selectedWS []string
+	selectedSet := make(map[string]bool)
+	unknownWS := false
+	if workspaceMode == "selected" {
+		rawSelectedWS := r.PostForm["workspace_id"]
+		selectedWS = make([]string, 0, len(rawSelectedWS))
+		for _, rawID := range rawSelectedWS {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			if _, ok := wsByID[id]; !ok {
+				unknownWS = true
+				continue
+			}
+			if !selectedSet[id] {
+				selectedSet[id] = true
+				selectedWS = append(selectedWS, id)
+			}
+		}
+	}
+	for i := range view.Workspaces {
+		view.Workspaces[i].Checked = selectedSet[view.Workspaces[i].ID]
+	}
+	view.AllWorkspaces = workspaceMode != "selected"
+
+	if unknownWS {
+		view.ErrorMessage = "One or more selected workspaces do not exist."
+		s.renderOAuthConsent(w, r, http.StatusBadRequest, view)
+		return
+	}
+	if workspaceMode == "selected" && len(selectedWS) == 0 {
+		view.ErrorMessage = "Select at least one workspace or choose All Workspaces."
+		s.renderOAuthConsent(w, r, http.StatusBadRequest, view)
+		return
+	}
+
+	now := time.Now().Unix()
+	effectiveScope := requestedScope
+	effectiveWorkspaces := selectedWS
+	credentialID := ""
+
 	submittedToken := r.PostFormValue("token")
-	if !constantTimeEqual(submittedToken, s.activeToken()) {
-		view.ErrorMessage = "Invalid ACKBAR_TOKEN. Try again."
+	if constantTimeEqual(submittedToken, s.activeToken()) {
+		// Master ACKBAR_TOKEN grants selected scope and selected workspaces directly.
+	} else if strings.HasPrefix(submittedToken, "ackbar_mcp_") {
+		cred, credErr := s.db.ValidateMCPCredential(submittedToken, now)
+		if credErr != nil || cred == nil {
+			view.ErrorMessage = "Invalid token. Try again."
+			s.renderOAuthConsent(w, r, http.StatusUnauthorized, view)
+			return
+		}
+		effectiveScope = intersectOAuthScopes(requestedScope, cred.Scope)
+		if len(cred.AllowedWorkspaces) > 0 {
+			if len(selectedWS) == 0 {
+				effectiveWorkspaces = cred.AllowedWorkspaces
+			} else {
+				effectiveWorkspaces = intersectStringSlices(selectedWS, cred.AllowedWorkspaces)
+				if len(effectiveWorkspaces) == 0 {
+					view.ErrorMessage = "Selected workspaces are outside this MCP token's allowed workspaces."
+					s.renderOAuthConsent(w, r, http.StatusForbidden, view)
+					return
+				}
+			}
+		}
+		credentialID = cred.ID
+		if label == "" {
+			label = cred.Label
+		}
+	} else {
+		view.ErrorMessage = "Invalid token. Try again."
 		s.renderOAuthConsent(w, r, http.StatusUnauthorized, view)
 		return
 	}
@@ -753,14 +935,16 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	now := time.Now().Unix()
 	if err := s.db.SaveOAuthAuthCode(rawCode, &OAuthAuthCode{
-		ClientID:      client.ClientID,
-		RedirectURI:   redirectURI,
-		Scope:         requestedScope,
-		CodeChallenge: codeChallenge,
-		Resource:      resource,
-		ExpiresAt:     now + int64(oauthAuthCodeTTL.Seconds()),
+		ClientID:          client.ClientID,
+		RedirectURI:       redirectURI,
+		Scope:             effectiveScope,
+		CodeChallenge:     codeChallenge,
+		Resource:          resource,
+		AllowedWorkspaces: effectiveWorkspaces,
+		Label:             label,
+		CredentialID:      credentialID,
+		ExpiresAt:         now + int64(oauthAuthCodeTTL.Seconds()),
 	}, now); err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
@@ -866,6 +1050,13 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Authorization code is invalid, expired, or already used")
 			return
 		}
+		if rec.CredentialID != "" {
+			active, credErr := s.db.IsMCPCredentialActive(rec.CredentialID)
+			if credErr != nil || !active {
+				writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Issuing credential has been revoked")
+				return
+			}
+		}
 		if rec.ClientID != clientID || rec.RedirectURI != redirectURI {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Client or redirect_uri mismatch")
 			return
@@ -901,8 +1092,9 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		accessToken := "ackbar_at_" + accessRaw
 		refreshToken := "ackbar_rt_" + refreshRaw
 
-		if err := s.db.SaveOAuthTokenPair(
+		if err := s.db.SaveOAuthTokenPairScoped(
 			accessToken, refreshToken, familyID, rec.ClientID, rec.Scope, rec.Resource,
+			rec.AllowedWorkspaces, rec.Label, rec.CredentialID,
 			now+int64(oauthAccessTokenTTL.Seconds()),
 			now+int64(oauthRefreshTokenTTL.Seconds()),
 			now,
@@ -1019,5 +1211,228 @@ func (s *Server) handleOAuthRevokeAllTokens(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"revoked": revoked,
+	})
+}
+
+func parseMCPCredentialScopes(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return OAuthDefaultScopes, nil
+	}
+	hasRead := false
+	hasControl := false
+	for _, tok := range strings.Fields(trimmed) {
+		switch tok {
+		case OAuthScopeRead:
+			hasRead = true
+		case OAuthScopeControl:
+			hasControl = true
+			hasRead = true
+		default:
+			return "", fmt.Errorf("unsupported scope %q (supported: %s, %s)", tok, OAuthScopeRead, OAuthScopeControl)
+		}
+	}
+	if !hasRead && !hasControl {
+		return "", fmt.Errorf("scope cannot be empty")
+	}
+	if hasControl {
+		return OAuthScopeRead + " " + OAuthScopeControl, nil
+	}
+	return OAuthScopeRead, nil
+}
+
+func (s *Server) resolveWorkspaceIDs(rawRefs []string) ([]string, error) {
+	if len(rawRefs) == 0 {
+		return []string{}, nil
+	}
+	workspaces, err := s.db.ListWorkspaces(false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list workspaces: %w", err)
+	}
+	byID := make(map[string]Workspace, len(workspaces))
+	byLowerName := make(map[string][]Workspace, len(workspaces))
+	for _, ws := range workspaces {
+		byID[ws.ID] = ws
+		key := strings.ToLower(strings.TrimSpace(ws.Name))
+		byLowerName[key] = append(byLowerName[key], ws)
+	}
+
+	seen := make(map[string]bool, len(rawRefs))
+	resolved := make([]string, 0, len(rawRefs))
+	for _, raw := range rawRefs {
+		ref := strings.TrimSpace(raw)
+		if ref == "" {
+			return nil, fmt.Errorf("allowed_workspaces entries cannot be empty")
+		}
+		var canonicalID string
+		if ws, ok := byID[ref]; ok {
+			canonicalID = ws.ID
+		} else {
+			matches := byLowerName[strings.ToLower(ref)]
+			if len(matches) == 1 {
+				canonicalID = matches[0].ID
+			} else if len(matches) > 1 {
+				return nil, fmt.Errorf("workspace name %q is ambiguous; pass workspace ID", ref)
+			} else {
+				return nil, fmt.Errorf("workspace %q not found", ref)
+			}
+		}
+		if !seen[canonicalID] {
+			seen[canonicalID] = true
+			resolved = append(resolved, canonicalID)
+		}
+	}
+	return resolved, nil
+}
+
+func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		creds, err := s.db.ListMCPCredentials()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(creds)
+
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, oauthMaxBodyBytes)
+		var req struct {
+			Label             string   `json:"label"`
+			Scope             string   `json:"scope"`
+			AllowedWorkspaces []string `json:"allowed_workspaces"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" || len([]rune(label)) > 100 {
+			http.Error(w, "label is required and must be 1 to 100 characters", http.StatusBadRequest)
+			return
+		}
+		scope, err := parseMCPCredentialScopes(req.Scope)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		allowedWS, err := s.resolveWorkspaceIDs(req.AllowedWorkspaces)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		tokenHex, err := randomOAuthHex(32)
+		if err != nil {
+			http.Error(w, "Failed to generate token", http.StatusInternalServerError)
+			return
+		}
+		idHex, err := randomOAuthHex(16)
+		if err != nil {
+			http.Error(w, "Failed to generate credential ID", http.StatusInternalServerError)
+			return
+		}
+		rawToken := "ackbar_mcp_" + tokenHex
+		cred := &MCPCredential{
+			ID:                "cred_" + idHex,
+			TokenPrefix:       rawToken[:16],
+			Label:             label,
+			Scope:             scope,
+			AllowedWorkspaces: allowedWS,
+			Revoked:           false,
+			CreatedAt:         time.Now().Unix(),
+			LastUsedAt:        0,
+		}
+		if err := s.db.CreateMCPCredential(rawToken, cred); err != nil {
+			http.Error(w, "Failed to persist credential", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":      rawToken,
+			"credential": cred,
+		})
+
+	default:
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleMCPTokenByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "DELETE, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/mcp/tokens/"))
+	if id == "" || strings.Contains(id, "/") {
+		http.Error(w, "Invalid credential ID", http.StatusBadRequest)
+		return
+	}
+	found, revokedOAuth, err := s.db.RevokeMCPCredential(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, "Credential not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"revoked":              true,
+		"id":                   id,
+		"revoked_oauth_tokens": revokedOAuth,
+	})
+}
+
+func (s *Server) handleOAuthGrants(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	grants, err := s.db.ListActiveOAuthGrants(time.Now().Unix())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(grants)
+}
+
+func (s *Server) handleOAuthGrantByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "DELETE, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	familyID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/v1/oauth/grants/"))
+	if familyID == "" || strings.Contains(familyID, "/") {
+		http.Error(w, "Invalid grant family ID", http.StatusBadRequest)
+		return
+	}
+	revoked, err := s.db.RevokeOAuthGrantFamily(familyID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if revoked == 0 {
+		http.Error(w, "Grant not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"revoked":   revoked,
+		"family_id": familyID,
 	})
 }
