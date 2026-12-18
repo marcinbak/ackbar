@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS task_deliverables (
 	deleted_at TIMESTAMP,
 	metadata_json TEXT DEFAULT '{}',
 	dedup_key TEXT DEFAULT '',
-	FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+	analyzed_at TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS archived_tasks (
@@ -345,9 +345,18 @@ func InitDB(dbPath string) (*DB, error) {
 	_, _ = db.Exec("ALTER TABLE task_deliverables ADD COLUMN deleted_at TIMESTAMP;")
 	_, _ = db.Exec("ALTER TABLE task_deliverables ADD COLUMN metadata_json TEXT DEFAULT '{}';")
 	_, _ = db.Exec("ALTER TABLE task_deliverables ADD COLUMN dedup_key TEXT DEFAULT '';")
+	_, _ = db.Exec("ALTER TABLE task_deliverables ADD COLUMN analyzed_at TIMESTAMP;")
+	if err := migrateTaskDeliverablesDropFK(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to migrate task_deliverables drop FK: %w", err)
+	}
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_id ON task_deliverables(task_id);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_task_deliverables_updated_at ON task_deliverables(updated_at);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_task_deliverables_kind_updated ON task_deliverables(kind, updated_at DESC);")
 	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_dedup ON task_deliverables(task_id, dedup_key);")
+	if err := migrateRetroDeliverables(db); err != nil {
+		log.Printf("[InitDB] Warning: migrateRetroDeliverables failed: %v", err)
+	}
 	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS node_host_paths (
 		node_path TEXT NOT NULL,
 		host TEXT NOT NULL,
@@ -2388,6 +2397,7 @@ type TaskDeliverable struct {
 	CreatedAt    time.Time     `json:"created_at"`
 	UpdatedAt    time.Time     `json:"updated_at,omitempty"`
 	DeletedAt    *time.Time    `json:"deleted_at,omitempty"`
+	AnalyzedAt   *time.Time    `json:"analyzed_at,omitempty"`
 }
 
 func (d *DB) GetTasks() ([]Task, error) {
@@ -2852,7 +2862,7 @@ func (d *DB) getDeliverablesForTasks(taskIDs []string) (map[string][]TaskDeliver
 			placeholders[i] = "?"
 			args[i] = id
 		}
-		query := fmt.Sprintf(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at FROM task_deliverables WHERE task_id IN (%s) AND deleted_at IS NULL`, strings.Join(placeholders, ","))
+		query := fmt.Sprintf(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, analyzed_at FROM task_deliverables WHERE task_id IN (%s) AND deleted_at IS NULL`, strings.Join(placeholders, ","))
 		rows, err := d.db.Query(query, args...)
 		if err != nil {
 			return nil, err
@@ -2860,8 +2870,8 @@ func (d *DB) getDeliverablesForTasks(taskIDs []string) (map[string][]TaskDeliver
 		for rows.Next() {
 			var del TaskDeliverable
 			var fp, u, prov, cMD, dedup, meta sql.NullString
-			var updAt sql.NullTime
-			if err := rows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt); err != nil {
+			var updAt, analyzedAt sql.NullTime
+			if err := rows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &analyzedAt); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -2873,6 +2883,10 @@ func (d *DB) getDeliverablesForTasks(taskIDs []string) (map[string][]TaskDeliver
 			del.MetadataJSON = meta.String
 			if updAt.Valid {
 				del.UpdatedAt = updAt.Time
+			}
+			if analyzedAt.Valid {
+				t := analyzedAt.Time
+				del.AnalyzedAt = &t
 			}
 			del.HasContentMD = strings.TrimSpace(del.ContentMD) != ""
 			del.ContentBytes = len(del.ContentMD)
@@ -3852,13 +3866,13 @@ func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePa
 	}
 
 	// 4. TaskDeliverables
-	delRows, err := d.db.Query("SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables;")
+	delRows, err := d.db.Query("SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables;")
 	if err == nil {
 		for delRows.Next() {
 			var del TaskDeliverable
 			var fp, u, prov, cMD, dedup, meta sql.NullString
-			var updAt, delAt sql.NullTime
-			if err := delRows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &delAt); err == nil {
+			var updAt, delAt, analyzedAt sql.NullTime
+			if err := delRows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &delAt, &analyzedAt); err == nil {
 				del.FilePath = fp.String
 				del.URL = u.String
 				del.Provider = prov.String
@@ -3870,6 +3884,10 @@ func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePa
 				}
 				if delAt.Valid {
 					del.DeletedAt = &delAt.Time
+				}
+				if analyzedAt.Valid {
+					t := analyzedAt.Time
+					del.AnalyzedAt = &t
 				}
 				del.HasContentMD = strings.TrimSpace(del.ContentMD) != ""
 				del.ContentBytes = len(del.ContentMD)
@@ -4028,9 +4046,15 @@ func (d *DB) ApplySyncState(payload *SyncStatePayload) ([]*Session, error) {
 
 	// 5. Reconcile Deliverables via LWW
 	for _, incoming := range payload.Deliverables {
-		var taskCount int
-		_ = d.db.QueryRow("SELECT COUNT(*) FROM tasks WHERE id = ?;", incoming.TaskID).Scan(&taskCount)
-		if taskCount > 0 {
+		allowed := false
+		if incoming.TaskID == "" && isRetroKind(incoming.Kind) {
+			allowed = true
+		} else if incoming.TaskID != "" {
+			var taskCount int
+			_ = d.db.QueryRow("SELECT COUNT(*) FROM tasks WHERE id = ?;", incoming.TaskID).Scan(&taskCount)
+			allowed = taskCount > 0
+		}
+		if allowed {
 			tx, err := d.db.Begin()
 			if err == nil {
 				_, _ = upsertTaskDeliverableTx(tx, &incoming, true)

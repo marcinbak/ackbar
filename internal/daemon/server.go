@@ -756,6 +756,7 @@ func (s *Server) Mux() http.Handler {
 	mux.HandleFunc("/v1/tasks/deduplicate", s.handleTaskDeduplicate)
 	mux.HandleFunc("/v1/notes", s.handleNotes)
 	mux.HandleFunc("/v1/retros", s.handleListRetros)
+	mux.HandleFunc("/v1/retros/analyzed", s.handleMarkRetrosAnalyzed)
 	mux.HandleFunc("/v1/deliverables", s.handleDeliverables)
 	mux.HandleFunc("/v1/deliverables/", s.handleDeliverables)
 	mux.HandleFunc("/v1/standup", s.handleStandup)

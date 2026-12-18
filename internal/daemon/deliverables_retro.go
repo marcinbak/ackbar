@@ -733,6 +733,10 @@ func (s *Server) extractRetroMetrics(task *Task, del *TaskDeliverable) *RetroMet
 	return metrics
 }
 
+func hasUnfilledRetroStubs(content string) bool {
+	return strings.Contains(content, "<fill:")
+}
+
 func (s *Server) autoIngestTaskRetro(task *Task) {
 	if s == nil || s.db == nil || task == nil {
 		return
@@ -797,10 +801,14 @@ func (s *Server) autoIngestTaskRetro(task *Task) {
 		if err != nil {
 			continue
 		}
+		if hasUnfilledRetroStubs(string(retroData)) {
+			continue
+		}
 		del := TaskDeliverable{
 			TaskID:    task.ID,
 			Kind:      "retro",
 			Title:     "Retrospective",
+			Host:      s.HostName(),
 			FilePath:  retroPath,
 			Provider:  "local",
 			ContentMD: string(retroData),

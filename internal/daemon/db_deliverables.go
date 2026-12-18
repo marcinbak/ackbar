@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -77,10 +78,218 @@ func normalizeDeliverableKind(kind, typ, filePath string) string {
 			return "plan"
 		}
 	}
+	if k == "retrospective" {
+		return "retro"
+	}
 	if k == "" {
 		return "other"
 	}
 	return k
+}
+
+// migrateTaskDeliverablesDropFK rebuilds task_deliverables without the legacy
+// FOREIGN KEY (task_id) constraint so standalone retros (task_id = ”) persist
+// while PRAGMA foreign_keys = ON remains enabled globally.
+func migrateTaskDeliverablesDropFK(db *sql.DB) error {
+	var tableSQL sql.NullString
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='task_deliverables'`).Scan(&tableSQL); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	if !tableSQL.Valid || !strings.Contains(strings.ToUpper(tableSQL.String), "FOREIGN KEY") {
+		return nil
+	}
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
+		CREATE TABLE task_deliverables_new (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			title TEXT NOT NULL,
+			host TEXT NOT NULL,
+			file_path TEXT,
+			url TEXT,
+			provider TEXT,
+			content_md TEXT,
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			deleted_at TIMESTAMP,
+			metadata_json TEXT DEFAULT '{}',
+			dedup_key TEXT DEFAULT '',
+			analyzed_at TIMESTAMP
+		);
+	`)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO task_deliverables_new (
+			id, task_id, kind, title, host, file_path, url, provider, content_md,
+			created_at, updated_at, deleted_at, metadata_json, dedup_key, analyzed_at
+		)
+		SELECT
+			id, task_id, kind, title, host, file_path, url, provider, content_md,
+			created_at, updated_at, deleted_at, metadata_json, dedup_key, analyzed_at
+		FROM task_deliverables;
+	`)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DROP TABLE task_deliverables;`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE task_deliverables_new RENAME TO task_deliverables;`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_id ON task_deliverables(task_id);`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_task_deliverables_updated_at ON task_deliverables(updated_at);`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_task_deliverables_kind_updated ON task_deliverables(kind, updated_at DESC);`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_task_deliverables_task_dedup ON task_deliverables(task_id, dedup_key);`); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+type retroDedupCandidate struct {
+	id           string
+	contentLen   int
+	hasMeta      bool
+	analyzedAt   *time.Time
+	updatedAt    time.Time
+	metadataJSON string
+}
+
+func retroCandidateBetter(a, b retroDedupCandidate) bool {
+	if a.contentLen != b.contentLen {
+		return a.contentLen > b.contentLen
+	}
+	if a.hasMeta != b.hasMeta {
+		return a.hasMeta
+	}
+	aHasAnalyzed := a.analyzedAt != nil
+	bHasAnalyzed := b.analyzedAt != nil
+	if aHasAnalyzed != bHasAnalyzed {
+		return aHasAnalyzed
+	}
+	if !a.updatedAt.Equal(b.updatedAt) {
+		return a.updatedAt.After(b.updatedAt)
+	}
+	return a.id > b.id
+}
+
+func migrateRetroDeliverables(db *sql.DB) error {
+	if _, err := db.Exec(`UPDATE task_deliverables SET kind = 'retro' WHERE LOWER(kind) = 'retrospective';`); err != nil {
+		return err
+	}
+
+	dedupGroup := func(rows *sql.Rows) error {
+		defer rows.Close()
+		groups := make(map[string][]retroDedupCandidate)
+		for rows.Next() {
+			var groupKey, id string
+			var contentMD, metaJSON sql.NullString
+			var updAt, analyzedAt sql.NullTime
+			if err := rows.Scan(&groupKey, &id, &contentMD, &metaJSON, &updAt, &analyzedAt); err != nil {
+				return err
+			}
+			c := retroDedupCandidate{
+				id:           id,
+				contentLen:   len(strings.TrimSpace(contentMD.String)),
+				hasMeta:      metaJSON.Valid && strings.TrimSpace(metaJSON.String) != "" && strings.TrimSpace(metaJSON.String) != "{}",
+				metadataJSON: metaJSON.String,
+			}
+			if updAt.Valid {
+				c.updatedAt = updAt.Time
+			}
+			if analyzedAt.Valid {
+				t := analyzedAt.Time
+				c.analyzedAt = &t
+			}
+			groups[groupKey] = append(groups[groupKey], c)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		for _, items := range groups {
+			if len(items) <= 1 {
+				continue
+			}
+			sort.Slice(items, func(i, j int) bool {
+				return retroCandidateBetter(items[i], items[j])
+			})
+			winner := items[0]
+			var absorbedAnalyzed *time.Time
+			if winner.analyzedAt == nil {
+				for _, loser := range items[1:] {
+					if loser.analyzedAt != nil && (absorbedAnalyzed == nil || loser.analyzedAt.After(*absorbedAnalyzed)) {
+						t := *loser.analyzedAt
+						absorbedAnalyzed = &t
+					}
+				}
+			}
+			if absorbedAnalyzed != nil {
+				_, _ = db.Exec(`UPDATE task_deliverables SET analyzed_at = ? WHERE id = ?`, absorbedAnalyzed, winner.id)
+			}
+			for _, loser := range items[1:] {
+				_, _ = db.Exec(`DELETE FROM task_deliverables WHERE id = ?`, loser.id)
+			}
+		}
+		return nil
+	}
+
+	taskRows, err := db.Query(`
+		SELECT task_id, id, content_md, metadata_json, updated_at, analyzed_at
+		FROM task_deliverables
+		WHERE deleted_at IS NULL AND LOWER(kind) = 'retro' AND task_id != ''
+	`)
+	if err != nil {
+		return err
+	}
+	if err := dedupGroup(taskRows); err != nil {
+		return err
+	}
+
+	standaloneRows, err := db.Query(`
+		SELECT dedup_key, id, content_md, metadata_json, updated_at, analyzed_at
+		FROM task_deliverables
+		WHERE deleted_at IS NULL AND LOWER(kind) = 'retro' AND task_id = '' AND dedup_key != ''
+	`)
+	if err != nil {
+		return err
+	}
+	return dedupGroup(standaloneRows)
 }
 
 func isRetroKind(k string) bool {
@@ -150,11 +359,14 @@ func (d *DB) UpsertTaskDeliverableLWW(td *TaskDeliverable, isPeerSync bool) (boo
 }
 
 func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (bool, error) {
-	if td == nil || td.TaskID == "" {
-		return false, fmt.Errorf("task_id is required")
+	if td == nil {
+		return false, fmt.Errorf("deliverable is required")
 	}
 
 	td.Kind = normalizeDeliverableKind(td.Kind, "", td.FilePath)
+	if td.TaskID == "" && !isRetroKind(td.Kind) {
+		return false, fmt.Errorf("task_id is required")
+	}
 	if td.DedupKey == "" {
 		td.DedupKey = computeDeliverableDedupKey(td)
 	}
@@ -165,53 +377,88 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		td.MetadataJSON = "{}"
 	}
 
-	var existing TaskDeliverable
-	var eFP, eURL, eProv, eCMD, eDedup, eMeta sql.NullString
-	var eCreated, eUpd, eDel sql.NullTime
-
-	rowFound := false
-	if td.ID != "" {
-		err := tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE id = ?`, td.ID).
-			Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
-		if err == nil {
-			rowFound = true
+	// If a task-bound retro matches an active standalone retro by canonical .retro.md basename,
+	// absorb its analyzed_at and soft-delete the standalone duplicate.
+	if isRetroKind(td.Kind) && td.TaskID != "" && td.FilePath != "" {
+		base := strings.ToLower(filepath.Base(filepath.Clean(td.FilePath)))
+		if strings.HasSuffix(base, ".retro.md") {
+			standaloneKey := "wf:retro:" + base
+			sRows, sErr := tx.Query(`SELECT id, analyzed_at FROM task_deliverables WHERE task_id = '' AND dedup_key = ? AND deleted_at IS NULL`, standaloneKey)
+			if sErr == nil {
+				type standaloneMatch struct {
+					id         string
+					analyzedAt *time.Time
+				}
+				var matches []standaloneMatch
+				for sRows.Next() {
+					var sid string
+					var sa sql.NullTime
+					if scanErr := sRows.Scan(&sid, &sa); scanErr == nil {
+						m := standaloneMatch{id: sid}
+						if sa.Valid {
+							t := sa.Time
+							m.analyzedAt = &t
+						}
+						matches = append(matches, m)
+					}
+				}
+				_ = sRows.Close()
+				now := time.Now().UTC()
+				for _, m := range matches {
+					if m.analyzedAt != nil && td.AnalyzedAt == nil {
+						t := *m.analyzedAt
+						td.AnalyzedAt = &t
+					}
+					_, _ = tx.Exec(`UPDATE task_deliverables SET deleted_at = ?, updated_at = ?, content_md = '' WHERE id = ?`, now, now, m.id)
+				}
+			}
 		}
 	}
 
+	var existing TaskDeliverable
+	var eFP, eURL, eProv, eCMD, eDedup, eMeta sql.NullString
+	var eCreated, eUpd, eDel, eAnalyzed sql.NullTime
+
+	scanRow := func(row *sql.Row) bool {
+		err := row.Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel, &eAnalyzed)
+		return err == nil
+	}
+
+	const selectCols = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables`
+
+	rowFound := false
+	if td.ID != "" {
+		rowFound = scanRow(tx.QueryRow(selectCols+` WHERE id = ?`, td.ID))
+	}
+
 	if !rowFound && td.DedupKey != "" {
-		err := tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND dedup_key = ?`, td.TaskID, td.DedupKey).
-			Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
-		if err == nil {
-			rowFound = true
+		rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND dedup_key = ?`, td.TaskID, td.DedupKey))
+	}
+
+	if !rowFound && isRetroKind(td.Kind) && td.TaskID == "" && td.FilePath != "" {
+		base := strings.ToLower(filepath.Base(filepath.Clean(td.FilePath)))
+		if strings.HasSuffix(base, ".retro.md") {
+			rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = '' AND dedup_key = ?`, "wf:retro:"+base))
 		}
 	}
 
 	if !rowFound {
 		if td.FilePath != "" {
-			err := tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND file_path = ?`, td.TaskID, td.FilePath).
-				Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
-			if err == nil {
-				rowFound = true
-			}
+			rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND file_path = ?`, td.TaskID, td.FilePath))
 		} else if td.URL != "" {
-			err := tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND url = ?`, td.TaskID, td.URL).
-				Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
-			if err == nil {
-				rowFound = true
-			}
+			rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND url = ?`, td.TaskID, td.URL))
 		} else {
-			var err error
 			if isRetroKind(td.Kind) {
-				err = tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND LOWER(kind) IN ('retro', 'retrospective') AND title = ?`, td.TaskID, td.Title).
-					Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
+				rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND LOWER(kind) IN ('retro', 'retrospective') AND title = ?`, td.TaskID, td.Title))
 			} else {
-				err = tx.QueryRow(`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND kind = ? AND title = ?`, td.TaskID, td.Kind, td.Title).
-					Scan(&existing.ID, &existing.TaskID, &existing.Kind, &existing.Title, &existing.Host, &eFP, &eURL, &eProv, &eCMD, &eDedup, &eMeta, &eCreated, &eUpd, &eDel)
-			}
-			if err == nil {
-				rowFound = true
+				rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND kind = ? AND title = ?`, td.TaskID, td.Kind, td.Title))
 			}
 		}
+	}
+
+	// Converge all task-bound retro paths (inline attach_deliverable + watcher) onto one row per task.
+	if !rowFound && isRetroKind(td.Kind) && td.TaskID != "" {
+		rowFound = scanRow(tx.QueryRow(selectCols+` WHERE task_id = ? AND LOWER(kind) IN ('retro', 'retrospective') ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC, updated_at DESC, id DESC LIMIT 1`, td.TaskID))
 	}
 
 	if rowFound {
@@ -230,6 +477,10 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		if eDel.Valid {
 			existing.DeletedAt = &eDel.Time
 		}
+		if eAnalyzed.Valid {
+			t := eAnalyzed.Time
+			existing.AnalyzedAt = &t
+		}
 	}
 
 	if !rowFound {
@@ -247,8 +498,8 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		td.ContentBytes = len(td.ContentMD)
 		td.ContentChars = len([]rune(td.ContentMD))
 
-		_, err := tx.Exec(`INSERT INTO task_deliverables (id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			td.ID, td.TaskID, td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, td.DeletedAt)
+		_, err := tx.Exec(`INSERT INTO task_deliverables (id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			td.ID, td.TaskID, td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, td.DeletedAt, td.AnalyzedAt)
 		return true, err
 	}
 
@@ -261,8 +512,9 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		sameProv := td.Provider == "" || td.Provider == existing.Provider
 		sameHost := td.Host == "" || td.Host == existing.Host
 		sameMeta := td.MetadataJSON == existing.MetadataJSON || (td.MetadataJSON == "{}" && existing.MetadataJSON != "") || (td.MetadataJSON == "" && existing.MetadataJSON != "")
+		sameAnalyzed := td.AnalyzedAt == nil || (existing.AnalyzedAt != nil && td.AnalyzedAt.Equal(*existing.AnalyzedAt))
 
-		if existing.DeletedAt == nil && sameKind && sameTitle && sameContent && sameURL && sameFP && sameProv && sameHost && sameMeta {
+		if existing.DeletedAt == nil && sameKind && sameTitle && sameContent && sameURL && sameFP && sameProv && sameHost && sameMeta && sameAnalyzed {
 			td.ID = existing.ID
 			td.Kind = existing.Kind
 			td.Title = existing.Title
@@ -275,6 +527,7 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 			td.MetadataJSON = existing.MetadataJSON
 			td.CreatedAt = existing.CreatedAt
 			td.UpdatedAt = existing.UpdatedAt
+			td.AnalyzedAt = existing.AnalyzedAt
 			td.HasContentMD = strings.TrimSpace(td.ContentMD) != ""
 			td.ContentBytes = len(td.ContentMD)
 			td.ContentChars = len([]rune(td.ContentMD))
@@ -302,6 +555,9 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		if td.URL == "" {
 			td.URL = existing.URL
 		}
+		if td.AnalyzedAt == nil && existing.AnalyzedAt != nil {
+			td.AnalyzedAt = existing.AnalyzedAt
+		}
 		td.ID = existing.ID
 		td.CreatedAt = existing.CreatedAt
 		td.UpdatedAt = time.Now().UTC()
@@ -310,8 +566,8 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 		td.ContentBytes = len(td.ContentMD)
 		td.ContentChars = len([]rune(td.ContentMD))
 
-		_, err := tx.Exec(`UPDATE task_deliverables SET kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, updated_at = ?, deleted_at = NULL WHERE id = ?`,
-			td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.UpdatedAt, existing.ID)
+		_, err := tx.Exec(`UPDATE task_deliverables SET kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, updated_at = ?, deleted_at = NULL, analyzed_at = ? WHERE id = ?`,
+			td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.UpdatedAt, td.AnalyzedAt, existing.ID)
 		return true, err
 	}
 
@@ -332,19 +588,22 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 	if (td.MetadataJSON == "" || td.MetadataJSON == "{}") && existing.MetadataJSON != "" && existing.MetadataJSON != "{}" {
 		td.MetadataJSON = existing.MetadataJSON
 	}
+	if td.AnalyzedAt == nil && existing.AnalyzedAt != nil {
+		td.AnalyzedAt = existing.AnalyzedAt
+	}
 	td.DeletedAt = nil
 	td.HasContentMD = strings.TrimSpace(td.ContentMD) != ""
 	td.ContentBytes = len(td.ContentMD)
 	td.ContentChars = len([]rune(td.ContentMD))
 
 	if existing.ID != td.ID {
-		_, err := tx.Exec(`UPDATE task_deliverables SET id = ?, kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, created_at = ?, updated_at = ?, deleted_at = NULL WHERE id = ?`,
-			td.ID, td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, existing.ID)
+		_, err := tx.Exec(`UPDATE task_deliverables SET id = ?, kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, created_at = ?, updated_at = ?, deleted_at = NULL, analyzed_at = ? WHERE id = ?`,
+			td.ID, td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, td.AnalyzedAt, existing.ID)
 		return true, err
 	}
 
-	_, err := tx.Exec(`UPDATE task_deliverables SET kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, created_at = ?, updated_at = ?, deleted_at = NULL WHERE id = ?`,
-		td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, existing.ID)
+	_, err := tx.Exec(`UPDATE task_deliverables SET kind = ?, title = ?, host = ?, file_path = ?, url = ?, provider = ?, content_md = ?, dedup_key = ?, metadata_json = ?, created_at = ?, updated_at = ?, deleted_at = NULL, analyzed_at = ? WHERE id = ?`,
+		td.Kind, td.Title, td.Host, td.FilePath, td.URL, td.Provider, td.ContentMD, td.DedupKey, td.MetadataJSON, td.CreatedAt, td.UpdatedAt, td.AnalyzedAt, existing.ID)
 	return true, err
 }
 
@@ -362,17 +621,17 @@ func (d *DB) GetTaskDeliverableLookup(id, taskID, kind string) (*TaskDeliverable
 	var query string
 	var args []any
 	if id != "" {
-		query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE id = ? AND deleted_at IS NULL`
+		query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables WHERE id = ? AND deleted_at IS NULL`
 		args = []any{id}
 	} else if taskID != "" {
 		if isRetroKind(kind) {
-			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL AND LOWER(kind) IN ('retro', 'retrospective') ORDER BY updated_at DESC, id DESC LIMIT 1`
+			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL AND LOWER(kind) IN ('retro', 'retrospective') ORDER BY updated_at DESC, id DESC LIMIT 1`
 			args = []any{taskID}
 		} else if kind != "" {
-			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL AND LOWER(kind) = LOWER(?) ORDER BY updated_at DESC, id DESC LIMIT 1`
+			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL AND LOWER(kind) = LOWER(?) ORDER BY updated_at DESC, id DESC LIMIT 1`
 			args = []any{taskID, kind}
 		} else {
-			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1`
+			query = `SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables WHERE task_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1`
 			args = []any{taskID}
 		}
 	} else {
@@ -382,8 +641,8 @@ func (d *DB) GetTaskDeliverableLookup(id, taskID, kind string) (*TaskDeliverable
 	row := d.db.QueryRow(query, args...)
 	var del TaskDeliverable
 	var fp, u, prov, cMD, dedup, meta sql.NullString
-	var updAt, delAt sql.NullTime
-	if err := row.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &delAt); err != nil {
+	var updAt, delAt, analyzedAt sql.NullTime
+	if err := row.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &delAt, &analyzedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -401,6 +660,10 @@ func (d *DB) GetTaskDeliverableLookup(id, taskID, kind string) (*TaskDeliverable
 	if delAt.Valid {
 		del.DeletedAt = &delAt.Time
 	}
+	if analyzedAt.Valid {
+		t := analyzedAt.Time
+		del.AnalyzedAt = &t
+	}
 	del.HasContentMD = strings.TrimSpace(del.ContentMD) != ""
 	del.ContentBytes = len(del.ContentMD)
 	del.ContentChars = len([]rune(del.ContentMD))
@@ -414,14 +677,15 @@ func (d *DB) GetTaskDeliverableLookup(id, taskID, kind string) (*TaskDeliverable
 }
 
 type RetroFilter struct {
-	Since    time.Time
-	Until    time.Time
-	TaskID   string
-	NodePath string
-	Repo     string
-	Host     string
-	Agent    string
-	Limit    int
+	Since          time.Time
+	Until          time.Time
+	TaskID         string
+	NodePath       string
+	Repo           string
+	Host           string
+	Agent          string
+	UnanalyzedOnly bool
+	Limit          int
 }
 
 type RetroSummary struct {
@@ -447,6 +711,103 @@ type RetroSummary struct {
 	Metrics      *RetroMetrics `json:"metrics,omitempty"`
 	CreatedAt    time.Time     `json:"created_at"`
 	UpdatedAt    time.Time     `json:"updated_at,omitempty"`
+	AnalyzedAt   *time.Time    `json:"analyzed_at,omitempty"`
+}
+
+func (d *DB) HasActiveTaskBoundRetroByDedupKey(dedupKey string) bool {
+	if d == nil || dedupKey == "" {
+		return false
+	}
+	var count int
+	err := d.db.QueryRow(
+		`SELECT COUNT(*) FROM task_deliverables WHERE task_id != '' AND dedup_key = ? AND deleted_at IS NULL AND LOWER(kind) IN ('retro', 'retrospective')`,
+		dedupKey,
+	).Scan(&count)
+	return err == nil && count > 0
+}
+
+func (d *DB) MarkRetrosAnalyzed(ids []string, analyzedAt time.Time) ([]TaskDeliverable, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if analyzedAt.IsZero() {
+		analyzedAt = time.Now().UTC()
+	} else {
+		analyzedAt = analyzedAt.UTC()
+	}
+	now := time.Now().UTC()
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	seen := make(map[string]bool, len(ids))
+	var updated []TaskDeliverable
+
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+
+		res, err := tx.Exec(
+			`UPDATE task_deliverables SET analyzed_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND LOWER(kind) IN ('retro', 'retrospective')`,
+			analyzedAt, now, id,
+		)
+		if err != nil {
+			return nil, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			continue
+		}
+
+		var del TaskDeliverable
+		var fp, u, prov, cMD, dedup, meta sql.NullString
+		var updAt, delAt, anAt sql.NullTime
+		err = tx.QueryRow(
+			`SELECT id, task_id, kind, title, host, file_path, url, provider, content_md, dedup_key, metadata_json, created_at, updated_at, deleted_at, analyzed_at FROM task_deliverables WHERE id = ?`,
+			id,
+		).Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &delAt, &anAt)
+		if err != nil {
+			return nil, err
+		}
+		del.FilePath = fp.String
+		del.URL = u.String
+		del.Provider = prov.String
+		del.ContentMD = cMD.String
+		del.DedupKey = dedup.String
+		del.MetadataJSON = meta.String
+		if updAt.Valid {
+			del.UpdatedAt = updAt.Time
+		}
+		if delAt.Valid {
+			t := delAt.Time
+			del.DeletedAt = &t
+		}
+		if anAt.Valid {
+			t := anAt.Time
+			del.AnalyzedAt = &t
+		}
+		del.HasContentMD = strings.TrimSpace(del.ContentMD) != ""
+		del.ContentBytes = len(del.ContentMD)
+		del.ContentChars = len([]rune(del.ContentMD))
+		if del.MetadataJSON != "" && del.MetadataJSON != "{}" {
+			var m RetroMetrics
+			if err := json.Unmarshal([]byte(del.MetadataJSON), &m); err == nil {
+				del.Metrics = &m
+			}
+		}
+		updated = append(updated, del)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 type retroCandidate struct {
@@ -456,7 +817,7 @@ type retroCandidate struct {
 
 func (d *DB) ListRetros(filter RetroFilter) ([]RetroSummary, error) {
 	query := `
-		SELECT d.id, d.task_id, d.kind, d.title, d.host, d.file_path, d.url, d.provider, d.content_md, d.dedup_key, d.metadata_json, d.created_at, d.updated_at,
+		SELECT d.id, d.task_id, d.kind, d.title, d.host, d.file_path, d.url, d.provider, d.content_md, d.dedup_key, d.metadata_json, d.created_at, d.updated_at, d.analyzed_at,
 		       t.group_name, t.project_name, t.subproject_name
 		FROM task_deliverables d
 		LEFT JOIN tasks t ON t.id = d.task_id
@@ -475,9 +836,9 @@ func (d *DB) ListRetros(filter RetroFilter) ([]RetroSummary, error) {
 	for rows.Next() {
 		var del TaskDeliverable
 		var fp, u, prov, cMD, dedup, meta sql.NullString
-		var updAt sql.NullTime
+		var updAt, analyzedAt sql.NullTime
 		var gn, pn, subn sql.NullString
-		if err := rows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &gn, &pn, &subn); err != nil {
+		if err := rows.Scan(&del.ID, &del.TaskID, &del.Kind, &del.Title, &del.Host, &fp, &u, &prov, &cMD, &dedup, &meta, &del.CreatedAt, &updAt, &analyzedAt, &gn, &pn, &subn); err != nil {
 			return nil, err
 		}
 		del.FilePath = fp.String
@@ -488,6 +849,13 @@ func (d *DB) ListRetros(filter RetroFilter) ([]RetroSummary, error) {
 		del.MetadataJSON = meta.String
 		if updAt.Valid {
 			del.UpdatedAt = updAt.Time
+		}
+		if analyzedAt.Valid {
+			t := analyzedAt.Time
+			del.AnalyzedAt = &t
+		}
+		if filter.UnanalyzedOnly && del.AnalyzedAt != nil {
+			continue
 		}
 		del.HasContentMD = strings.TrimSpace(del.ContentMD) != ""
 		del.ContentBytes = len(del.ContentMD)
@@ -701,6 +1069,7 @@ func (d *DB) ListRetros(filter RetroFilter) ([]RetroSummary, error) {
 			Metrics:      metrics,
 			CreatedAt:    del.CreatedAt,
 			UpdatedAt:    del.UpdatedAt,
+			AnalyzedAt:   del.AnalyzedAt,
 		}
 		candidates = append(candidates, retroCandidate{summary: s, effTime: effTime})
 	}

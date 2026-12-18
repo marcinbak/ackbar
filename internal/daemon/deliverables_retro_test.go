@@ -1228,3 +1228,397 @@ func TestDeliverables_IsSystemDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestRetro_StandaloneIngestionAndHostPopulation(t *testing.T) {
+	tempHome := t.TempDir()
+	runsDir := filepath.Join(tempHome, ".claude", "dev-workflow-runs")
+	if err := os.MkdirAll(runsDir, 0755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	// 1. Standalone complete retro (no matching task)
+	standaloneMD := "# Retro — Standalone Fix (Ackbar, feat/standalone) — 2026-12-18\n\n- Tier T0, impl_attempts 1, review_rounds 1\n- Cache hit rate: 91.5%\n\n## Headlines\n1. Shipped cleanly\n"
+	standalonePath := filepath.Join(runsDir, "ackbar-feat-standalone.retro.md")
+	if err := os.WriteFile(standalonePath, []byte(standaloneMD), 0644); err != nil {
+		t.Fatalf("WriteFile standalone: %v", err)
+	}
+
+	// 2. Standalone stub retro with <fill: placeholder (must be skipped)
+	stubPath := filepath.Join(runsDir, "ackbar-feat-stub.retro.md")
+	if err := os.WriteFile(stubPath, []byte("# Retro — Stub\n\nSummary: <fill: what happened>\n"), 0644); err != nil {
+		t.Fatalf("WriteFile stub: %v", err)
+	}
+
+	// 3. Task-bound retro (must attach to task with Host populated and NOT create a standalone duplicate)
+	boundRunJSON := `{"repo":"Ackbar","branch":"feat/bound-run","node":"N15"}`
+	boundRetroMD := "# Retro — Bound Run (Ackbar, feat/bound-run) — 2026-12-18\n\n- Tier T0, impl_attempts 1\n"
+	if err := os.WriteFile(filepath.Join(runsDir, "ackbar-feat-bound.json"), []byte(boundRunJSON), 0644); err != nil {
+		t.Fatalf("WriteFile bound json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(runsDir, "ackbar-feat-bound.retro.md"), []byte(boundRetroMD), 0644); err != nil {
+		t.Fatalf("WriteFile bound retro: %v", err)
+	}
+
+	dbA, err := InitDB(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatalf("InitDB A: %v", err)
+	}
+	defer dbA.Close()
+
+	boundTask := &Task{
+		ID:          "task_bound_1",
+		Title:       "Bound Task",
+		GroupName:   "Personal",
+		ProjectName: "Ackbar",
+		Status:      "IN_PROGRESS",
+		Branch:      "feat/bound-run",
+	}
+	if err := dbA.CreateTask(boundTask); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	srv := &Server{db: dbA, homeDir: tempHome, hostName: "macmini-test"}
+	if err := srv.IngestDevWorkflowRuns(); err != nil {
+		t.Fatalf("IngestDevWorkflowRuns: %v", err)
+	}
+
+	retros, err := dbA.ListRetros(RetroFilter{})
+	if err != nil {
+		t.Fatalf("ListRetros: %v", err)
+	}
+	if len(retros) != 2 {
+		t.Fatalf("expected 2 retros (1 task-bound + 1 standalone, skipping stub), got %d: %+v", len(retros), retros)
+	}
+
+	var foundStandalone, foundBound bool
+	for _, r := range retros {
+		if r.Host != "macmini-test" {
+			t.Errorf("expected Host=macmini-test on retro %s, got %q", r.ID, r.Host)
+		}
+		if r.Kind != "retro" {
+			t.Errorf("expected canonical Kind='retro' on retro %s, got %q", r.ID, r.Kind)
+		}
+		if r.TaskID == "" && strings.Contains(r.FilePath, "ackbar-feat-standalone.retro.md") {
+			foundStandalone = true
+		}
+		if r.TaskID == boundTask.ID {
+			foundBound = true
+		}
+	}
+	if !foundStandalone || !foundBound {
+		t.Fatalf("expected both standalone (%v) and bound (%v) retros", foundStandalone, foundBound)
+	}
+
+	// Verify standalone retro syncs to a peer DB without requiring a tasks row.
+	syncState, err := dbA.GetSyncStateSince(time.Time{}, "macmini-test")
+	if err != nil {
+		t.Fatalf("GetSyncStateSince: %v", err)
+	}
+	dbB, err := InitDB(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatalf("InitDB B: %v", err)
+	}
+	defer dbB.Close()
+
+	if _, err := dbB.ApplySyncState(syncState); err != nil {
+		t.Fatalf("ApplySyncState: %v", err)
+	}
+	peerRetros, err := dbB.ListRetros(RetroFilter{})
+	if err != nil {
+		t.Fatalf("peer ListRetros: %v", err)
+	}
+	if len(peerRetros) != 2 {
+		t.Fatalf("expected 2 synced retros on peer DB, got %d", len(peerRetros))
+	}
+}
+
+func TestRetro_KindCanonicalizationDedupAndAbsorption(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "dedup.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	if got := normalizeDeliverableKind("retrospective", "", ""); got != "retro" {
+		t.Fatalf("normalizeDeliverableKind('retrospective') = %q, want 'retro'", got)
+	}
+
+	task := &Task{ID: "task_conv_1", Title: "Converge Task", GroupName: "Personal", ProjectName: "Ackbar", Status: "DONE"}
+	if err := db.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// 1. Standalone retro ingested first and marked analyzed
+	analyzedTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	standalone := &TaskDeliverable{
+		TaskID:     "",
+		Kind:       "retrospective",
+		Title:      "Standalone Retro",
+		Host:       "host-a",
+		FilePath:   "/tmp/.claude/dev-workflow-runs/ackbar-absorb.retro.md",
+		ContentMD:  "# Standalone content",
+		AnalyzedAt: &analyzedTime,
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(standalone, false); err != nil {
+		t.Fatalf("upsert standalone: %v", err)
+	}
+	if standalone.Kind != "retro" {
+		t.Fatalf("expected canonical kind 'retro', got %q", standalone.Kind)
+	}
+
+	// 2. Inline attach_deliverable on task (no file_path)
+	inlineDel := &TaskDeliverable{
+		TaskID:    task.ID,
+		Kind:      "retrospective",
+		Title:     "Inline Retro",
+		Host:      "host-a",
+		ContentMD: "# Inline retro summary",
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(inlineDel, false); err != nil {
+		t.Fatalf("upsert inline: %v", err)
+	}
+
+	// 3. Watcher upserts task-bound retro with matching .retro.md basename
+	watcherDel := &TaskDeliverable{
+		TaskID:    task.ID,
+		Kind:      "retro",
+		Title:     "Retrospective",
+		Host:      "host-a",
+		FilePath:  "/Users/dev/.claude/dev-workflow-runs/ackbar-absorb.retro.md",
+		ContentMD: "# Full watcher retro content",
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(watcherDel, false); err != nil {
+		t.Fatalf("upsert watcher: %v", err)
+	}
+
+	// Expect exactly 1 active retro total: converged onto task_conv_1, with absorbed analyzed_at,
+	// and standalone row soft-deleted.
+	retros, err := db.ListRetros(RetroFilter{})
+	if err != nil {
+		t.Fatalf("ListRetros: %v", err)
+	}
+	if len(retros) != 1 {
+		t.Fatalf("expected 1 active retro after convergence & absorption, got %d: %+v", len(retros), retros)
+	}
+	if retros[0].TaskID != task.ID {
+		t.Errorf("expected TaskID=%s, got %q", task.ID, retros[0].TaskID)
+	}
+	if retros[0].AnalyzedAt == nil || !retros[0].AnalyzedAt.Equal(analyzedTime) {
+		t.Errorf("expected absorbed AnalyzedAt=%v, got %v", analyzedTime, retros[0].AnalyzedAt)
+	}
+}
+
+func TestRetro_MigrationDropFKAndDedup(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Seed a legacy DB with FOREIGN KEY on task_deliverables and duplicate retro/retrospective rows.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	legacyDDL := `
+	CREATE TABLE settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
+	INSERT INTO settings (key, value) VALUES ('legacy_tasks_pruned_v1', 'true');
+	CREATE TABLE tasks (
+		id TEXT PRIMARY KEY,
+		title TEXT NOT NULL,
+		group_name TEXT NOT NULL,
+		project_name TEXT NOT NULL,
+		subproject_name TEXT,
+		status TEXT NOT NULL DEFAULT 'NEW',
+		substatus TEXT NOT NULL DEFAULT 'ready',
+		notes TEXT,
+		blocker_question TEXT,
+		branch TEXT,
+		worktree_path TEXT,
+		pr_url TEXT,
+		pr_number INTEGER,
+		pr_state TEXT,
+		ci_status TEXT,
+		created_at TIMESTAMP NOT NULL,
+		updated_at TIMESTAMP NOT NULL,
+		completed_at TIMESTAMP,
+		deleted_at TIMESTAMP,
+		task_kind TEXT NOT NULL DEFAULT 'code'
+	);
+	CREATE TABLE task_deliverables (
+		id TEXT PRIMARY KEY,
+		task_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		title TEXT NOT NULL,
+		host TEXT NOT NULL,
+		file_path TEXT,
+		url TEXT,
+		provider TEXT,
+		content_md TEXT,
+		created_at TIMESTAMP NOT NULL,
+		updated_at TIMESTAMP NOT NULL,
+		deleted_at TIMESTAMP,
+		metadata_json TEXT DEFAULT '{}',
+		dedup_key TEXT DEFAULT '',
+		FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+	);`
+	if _, err := rawDB.Exec(legacyDDL); err != nil {
+		t.Fatalf("exec legacy DDL: %v", err)
+	}
+	now := time.Now().UTC()
+	_, err = rawDB.Exec(`INSERT INTO tasks (id, title, group_name, project_name, status, substatus, created_at, updated_at) VALUES ('task_leg', 'Legacy', 'Personal', 'Ackbar', 'DONE', 'completed', ?, ?)`, now, now)
+	if err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	_, err = rawDB.Exec(`INSERT INTO task_deliverables (id, task_id, kind, title, host, content_md, metadata_json, dedup_key, created_at, updated_at) VALUES
+		('del_short', 'task_leg', 'retrospective', 'Retro', 'h1', 'short', '{}', 'k1', ?, ?),
+		('del_rich', 'task_leg', 'retro', 'Retro', 'h1', '# Much richer retrospective content', '{"repo":"Ackbar"}', 'k2', ?, ?)`,
+		now, now, now, now)
+	if err != nil {
+		t.Fatalf("insert legacy deliverables: %v", err)
+	}
+	_ = rawDB.Close()
+
+	db, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB on legacy DB: %v", err)
+	}
+	defer db.Close()
+
+	// Verify FK was dropped from task_deliverables DDL
+	var tableSQL string
+	if err := db.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='task_deliverables'`).Scan(&tableSQL); err != nil {
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	if strings.Contains(strings.ToUpper(tableSQL), "FOREIGN KEY") {
+		t.Fatalf("expected FOREIGN KEY to be removed from task_deliverables, got: %s", tableSQL)
+	}
+
+	// Verify duplicates were collapsed to the richest row with canonical kind 'retro'
+	retros, err := db.ListRetros(RetroFilter{})
+	if err != nil {
+		t.Fatalf("ListRetros: %v", err)
+	}
+	if len(retros) != 1 || retros[0].ID != "del_rich" || retros[0].Kind != "retro" {
+		t.Fatalf("expected single richest row del_rich with kind 'retro', got %+v", retros)
+	}
+
+	// Verify standalone retro (task_id = "") persists with PRAGMA foreign_keys = ON
+	standalone := &TaskDeliverable{
+		TaskID:    "",
+		Kind:      "retro",
+		Title:     "Standalone Post-Migration",
+		Host:      "h1",
+		FilePath:  "/tmp/post-mig.retro.md",
+		ContentMD: "# Post migration standalone",
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(standalone, false); err != nil {
+		t.Fatalf("standalone upsert after migration failed: %v", err)
+	}
+}
+
+func TestRetro_PlaceholderRejectionAndAnalyzedAtEndpoint(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "analyzed.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := &Server{db: db, hostName: "test-host"}
+	task := &Task{ID: "task_an_1", Title: "Analyzed Test", GroupName: "Personal", ProjectName: "Ackbar", Status: "DONE"}
+	if err := db.CreateTask(task); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// 1. POST /v1/tasks/deliverable rejects <fill: placeholders for retros
+	stubPayload, _ := json.Marshal(map[string]any{
+		"task_id":    task.ID,
+		"kind":       "retro",
+		"content_md": "# Retro\n\nOutcome: <fill: outcome>",
+	})
+	recStub := httptest.NewRecorder()
+	srv.handleTaskDeliverable(recStub, httptest.NewRequest(http.MethodPost, "/v1/tasks/deliverable", bytes.NewReader(stubPayload)))
+	if recStub.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for retro with <fill: stub, got %d: %s", recStub.Code, recStub.Body.String())
+	}
+
+	// 2. Attach valid retro + standalone retro
+	validPayload, _ := json.Marshal(map[string]any{
+		"task_id":    task.ID,
+		"kind":       "retro",
+		"content_md": "# Retro — Valid\n\nAll good.",
+	})
+	recValid := httptest.NewRecorder()
+	srv.handleTaskDeliverable(recValid, httptest.NewRequest(http.MethodPost, "/v1/tasks/deliverable", bytes.NewReader(validPayload)))
+	if recValid.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", recValid.Code, recValid.Body.String())
+	}
+	var created TaskDeliverable
+	_ = json.Unmarshal(recValid.Body.Bytes(), &created)
+
+	standalone := &TaskDeliverable{
+		TaskID:    "",
+		Kind:      "retro",
+		Title:     "Unanalyzed Standalone",
+		Host:      "test-host",
+		FilePath:  "/tmp/unanalyzed.retro.md",
+		ContentMD: "# Standalone",
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(standalone, false); err != nil {
+		t.Fatalf("upsert standalone: %v", err)
+	}
+
+	// 3. Mark first retro analyzed via POST /v1/retros/analyzed
+	tsStr := "2026-12-18T20:00:00Z"
+	markBody, _ := json.Marshal(map[string]any{
+		"ids":         []string{created.ID},
+		"analyzed_at": tsStr,
+	})
+	recMark := httptest.NewRecorder()
+	srv.handleMarkRetrosAnalyzed(recMark, httptest.NewRequest(http.MethodPost, "/v1/retros/analyzed", bytes.NewReader(markBody)))
+	if recMark.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from handleMarkRetrosAnalyzed, got %d: %s", recMark.Code, recMark.Body.String())
+	}
+	var markResp struct {
+		Updated    int      `json:"updated"`
+		IDs        []string `json:"ids"`
+		AnalyzedAt string   `json:"analyzed_at"`
+	}
+	_ = json.Unmarshal(recMark.Body.Bytes(), &markResp)
+	if markResp.Updated != 1 || len(markResp.IDs) != 1 || markResp.IDs[0] != created.ID {
+		t.Fatalf("unexpected mark response: %+v", markResp)
+	}
+
+	// 4. GET /v1/retros?unanalyzed_only=true returns only the standalone unanalyzed retro
+	recList := httptest.NewRecorder()
+	srv.handleListRetros(recList, httptest.NewRequest(http.MethodGet, "/v1/retros?unanalyzed_only=true", nil))
+	if recList.Code != http.StatusOK {
+		t.Fatalf("handleListRetros failed: %d", recList.Code)
+	}
+	var listResp struct {
+		Retros []RetroSummary `json:"retros"`
+		Count  int            `json:"count"`
+	}
+	_ = json.Unmarshal(recList.Body.Bytes(), &listResp)
+	if listResp.Count != 1 || listResp.Retros[0].ID != standalone.ID {
+		t.Fatalf("expected only standalone unanalyzed retro %s, got %+v", standalone.ID, listResp.Retros)
+	}
+
+	// 5. Re-upserting without analyzed_at preserves existing analyzed_at
+	reingest := &TaskDeliverable{
+		TaskID:    task.ID,
+		Kind:      "retro",
+		Title:     "Retrospective",
+		Host:      "test-host",
+		ContentMD: "# Retro — Valid\n\nAll good. Updated.",
+	}
+	if _, err := db.UpsertTaskDeliverableLWW(reingest, false); err != nil {
+		t.Fatalf("re-upsert: %v", err)
+	}
+	fetched, err := db.GetTaskDeliverableByID(created.ID)
+	if err != nil || fetched == nil || fetched.AnalyzedAt == nil {
+		t.Fatalf("expected AnalyzedAt preserved after re-ingest, got %+v (err=%v)", fetched, err)
+	}
+	if fetched.AnalyzedAt.UTC().Format(time.RFC3339) != tsStr {
+		t.Errorf("expected AnalyzedAt=%s, got %s", tsStr, fetched.AnalyzedAt.UTC().Format(time.RFC3339))
+	}
+}

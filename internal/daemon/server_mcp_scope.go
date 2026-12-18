@@ -364,6 +364,30 @@ func (e *mcpWorkspaceEnforcer) matchesRetroMap(m map[string]any) bool {
 	return false
 }
 
+func (e *mcpWorkspaceEnforcer) matchesDeliverable(del *TaskDeliverable) bool {
+	if !e.restricted() {
+		return true
+	}
+	if del == nil {
+		return false
+	}
+	if del.TaskID != "" && e.db != nil {
+		if task, err := e.db.GetTaskByID(del.TaskID); err == nil && task != nil {
+			return e.matchesTask(task)
+		}
+		return false
+	}
+	if del.Metrics != nil {
+		if del.Metrics.NodePath != "" {
+			return e.matchesNodePath(del.Metrics.NodePath)
+		}
+		if strings.Contains(del.Metrics.Repo, "/") {
+			return e.matchesNodePath(del.Metrics.Repo)
+		}
+	}
+	return false
+}
+
 func mcpArgString(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -598,8 +622,42 @@ func (e *mcpWorkspaceEnforcer) checkToolCall(ctx context.Context, s *Server, loc
 			if err != nil || del == nil {
 				return forbiddenWorkspaceResult(fmt.Sprintf("deliverable %q not found", delID))
 			}
-			task, err := e.db.GetTaskByID(del.TaskID)
-			if err != nil || task == nil || !e.matchesTask(task) {
+			if !e.matchesDeliverable(del) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("deliverable %q belongs to a disallowed workspace", delID))
+			}
+		}
+		return nil
+
+	case "mark_retros_analyzed":
+		if e.db == nil {
+			return forbiddenWorkspaceResult("cannot verify deliverable workspaces")
+		}
+		var ids []string
+		switch raw := args["ids"].(type) {
+		case []any:
+			for _, item := range raw {
+				if s, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						ids = append(ids, trimmed)
+					}
+				}
+			}
+		case []string:
+			for _, s := range raw {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					ids = append(ids, trimmed)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			return forbiddenWorkspaceResult("ids is required for workspace-scoped mark_retros_analyzed")
+		}
+		for _, delID := range ids {
+			del, err := e.db.GetTaskDeliverableByID(delID)
+			if err != nil || del == nil {
+				return forbiddenWorkspaceResult(fmt.Sprintf("deliverable %q not found", delID))
+			}
+			if !e.matchesDeliverable(del) {
 				return forbiddenWorkspaceResult(fmt.Sprintf("deliverable %q belongs to a disallowed workspace", delID))
 			}
 		}

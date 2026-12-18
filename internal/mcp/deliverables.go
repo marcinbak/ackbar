@@ -32,6 +32,9 @@ func executeListRetros(ctx context.Context, client *DaemonClient, args map[strin
 	if taskID := getString(args, "task_id"); taskID != "" {
 		v.Set("task_id", taskID)
 	}
+	if unanalyzed, ok := getBool(args, "unanalyzed_only"); ok && unanalyzed {
+		v.Set("unanalyzed_only", "true")
+	}
 	if limit := getInt(args, "limit", 0); limit > 0 {
 		v.Set("limit", strconv.Itoa(limit))
 	}
@@ -65,11 +68,15 @@ func executeListRetros(ctx context.Context, client *DaemonClient, args map[strin
 		title := getString(r, "title")
 		host := getString(r, "host")
 		filePath := getString(r, "file_path")
+		analyzedAt := getString(r, "analyzed_at")
 		hasContent, _ := r["has_content_md"].(bool)
 		contentChars := getInt(r, "content_chars", 0)
 
 		sb.WriteString(fmt.Sprintf("%d. **%s** (`%s`)\n", i+1, title, id))
 		sb.WriteString(fmt.Sprintf("   - Task: `%s` | Host: `%s`\n", taskID, host))
+		if analyzedAt != "" {
+			sb.WriteString(fmt.Sprintf("   - Analyzed At: `%s`\n", analyzedAt))
+		}
 		if filePath != "" {
 			sb.WriteString(fmt.Sprintf("   - Path: `%s`\n", filePath))
 		}
@@ -100,6 +107,44 @@ func executeListRetros(ctx context.Context, client *DaemonClient, args map[strin
 	return &CallToolResult{
 		Content: []ToolContent{{Type: "text", Text: strings.TrimSpace(sb.String())}},
 	}, nil
+}
+
+func executeMarkRetrosAnalyzed(ctx context.Context, client *DaemonClient, args map[string]any) (*CallToolResult, error) {
+	rawIDs := getStringSlice(args, "ids")
+	var ids []string
+	for _, raw := range rawIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return formatError("ids is required and must be a non-empty array of retro deliverable IDs"), nil
+	}
+
+	payload := map[string]any{
+		"ids": ids,
+	}
+	if analyzedAt := getString(args, "analyzed_at"); analyzedAt != "" {
+		payload["analyzed_at"] = analyzedAt
+	}
+
+	var data map[string]any
+	if err := client.doRequest(ctx, http.MethodPost, "/v1/retros/analyzed", payload, &data); err != nil {
+		return formatError(fmt.Sprintf("Failed to mark retros analyzed: %v", err)), nil
+	}
+
+	updated := getInt(data, "updated", 0)
+	analyzedAt := getString(data, "analyzed_at")
+	var updatedIDs []string
+	if rawList, ok := data["ids"].([]any); ok {
+		for _, item := range rawList {
+			if s, ok := item.(string); ok && s != "" {
+				updatedIDs = append(updatedIDs, s)
+			}
+		}
+	}
+
+	return formatSuccess(fmt.Sprintf("Marked %d retrospective(s) as analyzed at %s (IDs: %s).", updated, analyzedAt, strings.Join(updatedIDs, ", "))), nil
 }
 
 func executeGetDeliverable(ctx context.Context, client *DaemonClient, args map[string]any) (*CallToolResult, error) {
