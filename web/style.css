@@ -9899,5 +9899,259 @@ dialog.note-edit-modal::backdrop {
   gap: 6px;
 }
 
+/* Remote MCP & OAuth Settings */
+.mcp-host-row {
+  margin-bottom: 10px;
+}
+
+.mcp-host-select-wrap {
+  flex: 1;
+  max-width: 340px;
+}
+
+.mcp-host-select-wrap .form-input {
+  flex: 1;
+}
+
+.mcp-secret-banner {
+  background: rgba(34, 197, 94, 0.1);
+  border: 1px solid var(--accent-green);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.mcp-secret-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-bright);
+}
+
+.mcp-secret-notice {
+  font-size: 11px;
+  color: var(--accent-green);
+  font-weight: 600;
+}
+
+.mcp-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-secret-code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-bright);
+  word-break: break-all;
+  user-select: all;
+}
+
+.mcp-create-box {
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.mcp-subsection-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-bright);
+  margin-bottom: 8px;
+}
+
+.mcp-create-grid {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.mcp-create-grid .form-input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.mcp-workspaces-block {
+  margin-bottom: 10px;
+}
+
+.mcp-workspaces-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.mcp-workspaces-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 10px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.mcp-ws-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.mcp-create-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mcp-inline-status {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mcp-inline-status.is-error {
+  color: var(--accent-red, #ff5555);
+}
+
+.mcp-inline-status.is-success {
+  color: var(--accent-green);
+}
+
+.mcp-list-block {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.mcp-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mcp-list-header .mcp-subsection-title {
+  margin-bottom: 0;
+}
+
+.mcp-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-item-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.mcp-item-card.is-revoked {
+  opacity: 0.65;
+}
+
+.mcp-item-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.mcp-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.mcp-item-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.mcp-grant-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mcp-token-prefix {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-code);
+  color: var(--text-main);
+}
+
+.mcp-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-blue, #38bdf8);
+}
+
+.mcp-badge-revoked {
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--accent-red, #ff5555);
+}
+
+.mcp-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mcp-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mcp-danger-btn {
+  color: var(--accent-red, #ff5555);
+}
+
+.mcp-empty-state {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 6px 2px;
+}
+
+.mcp-error-state {
+  font-size: 12px;
+  color: var(--accent-red, #ff5555);
+  padding: 6px 8px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  border-radius: 6px;
+}
+
+
 
 

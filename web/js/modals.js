@@ -58,6 +58,7 @@ import {
 } from './workspaces.js';
 import { syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { renderNotes, refreshNotes } from './notes.js';
+import { renderMCPSettingsSection } from './mcp-settings.js';
 
 
 function showSettingsModal() {
@@ -401,6 +402,8 @@ function showSettingsModal() {
                 <button class="btn btn-secondary btn-sm" id="btnOpenAgentSetupFromSettings">⚙️ Agent Tool &amp; Skill Setup</button>
               </div>
             </div>
+
+            <div class="settings-section" id="settingsMCPContainer"></div>
           </div>
         </div>
       </div>
@@ -507,6 +510,13 @@ function showSettingsModal() {
       m.showAgentSetupModal();
     });
   });
+
+  const mcpContainer = document.getElementById('settingsMCPContainer');
+  if (mcpContainer) {
+    renderMCPSettingsSection(mcpContainer).catch(err => {
+      console.warn('Failed to render MCP settings section:', err);
+    });
+  }
 
   // Render Accounts List
   async function renderSettingsAccountsList() {

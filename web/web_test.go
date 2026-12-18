@@ -34,6 +34,7 @@ func TestGetFS(t *testing.T) {
 		"js/context-menu.js",
 		"js/details.js",
 		"js/fleet-update.js",
+		"js/mcp-settings.js",
 		"js/mermaid.js",
 		"js/modals.js",
 		"js/palette.js",

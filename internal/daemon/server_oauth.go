@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,13 +27,14 @@ const (
 	OAuthScopeControl  = "ackbar:control"
 	OAuthDefaultScopes = OAuthScopeRead + " " + OAuthScopeControl
 
-	oauthAuthCodeTTL     = 5 * time.Minute
-	oauthAccessTokenTTL  = 1 * time.Hour
-	oauthRefreshTokenTTL = 30 * 24 * time.Hour
-	oauthCSRFTTL         = 10 * time.Minute
-	oauthMaxClients      = 100
-	oauthMaxBodyBytes    = 64 << 10
-	oauthCSRFCookieName  = "ackbar_oauth_csrf"
+	oauthAuthCodeTTL           = 5 * time.Minute
+	oauthAccessTokenTTL        = 1 * time.Hour
+	oauthRefreshTokenTTL       = 30 * 24 * time.Hour
+	oauthCSRFTTL               = 10 * time.Minute
+	oauthMaxClients            = 100
+	oauthMaxBodyBytes          = 64 << 10
+	oauthProxyMaxResponseBytes = 2 << 20
+	oauthCSRFCookieName        = "ackbar_oauth_csrf"
 )
 
 type oauthContextKey int
@@ -1196,7 +1198,99 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{}`))
 }
 
+func (s *Server) proxyOAuthAdminIfRemote(w http.ResponseWriter, r *http.Request) bool {
+	targetHost := strings.TrimSpace(r.URL.Query().Get("host"))
+	if targetHost == "" || s.isLocalHost(targetHost) {
+		return false
+	}
+	if r.Header.Get("X-Ackbar-Proxied") != "" {
+		writeOAuthError(w, http.StatusBadGateway, "proxy_loop", "Refusing to proxy an already-proxied request")
+		return true
+	}
+
+	var target *HostRecord
+	if s.db != nil {
+		hosts, err := s.db.ListHosts()
+		if err != nil {
+			writeOAuthError(w, http.StatusInternalServerError, "server_error", "Failed to list hosts")
+			return true
+		}
+		for _, h := range hosts {
+			if h == nil {
+				continue
+			}
+			if strings.EqualFold(h.Name, targetHost) {
+				target = h
+				break
+			}
+			if short := ShortRemoteHostIdentifier(h.Name); short != "" && strings.EqualFold(short, targetHost) {
+				target = h
+				break
+			}
+		}
+	}
+	if target == nil || strings.TrimSpace(target.URL) == "" {
+		writeOAuthError(w, http.StatusNotFound, "host_not_found", fmt.Sprintf("Host %q not found", targetHost))
+		return true
+	}
+
+	var bodyReader io.Reader
+	if r.Body != nil {
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, oauthMaxBodyBytes+1))
+		if err != nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "Failed to read request body")
+			return true
+		}
+		if len(bodyBytes) > oauthMaxBodyBytes {
+			writeOAuthError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Request body exceeds maximum allowed size")
+			return true
+		}
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+	}
+
+	q := r.URL.Query()
+	q.Del("host")
+	targetURL := strings.TrimRight(strings.TrimSpace(target.URL), "/") + r.URL.Path
+	if encoded := q.Encode(); encoded != "" {
+		targetURL += "?" + encoded
+	}
+
+	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bodyReader)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Failed to construct proxy request")
+		return true
+	}
+	outReq.Header.Set("X-Ackbar-Proxied", "1")
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		outReq.Header.Set("Content-Type", ct)
+	}
+	if tok := s.activeToken(); tok != "" {
+		outReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadGateway, "upstream_unreachable", fmt.Sprintf("Failed to reach host %q: %v", targetHost, err))
+		return true
+	}
+	defer resp.Body.Close()
+
+	if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, oauthProxyMaxResponseBytes))
+	return true
+}
+
 func (s *Server) handleOAuthRevokeAllTokens(w http.ResponseWriter, r *http.Request) {
+	if s.proxyOAuthAdminIfRemote(w, r) {
+		return
+	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1286,6 +1380,9 @@ func (s *Server) resolveWorkspaceIDs(rawRefs []string) ([]string, error) {
 }
 
 func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
+	if s.proxyOAuthAdminIfRemote(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		creds, err := s.db.ListMCPCredentials()
@@ -1365,6 +1462,9 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPTokenByID(w http.ResponseWriter, r *http.Request) {
+	if s.proxyOAuthAdminIfRemote(w, r) {
+		return
+	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1394,6 +1494,9 @@ func (s *Server) handleMCPTokenByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthGrants(w http.ResponseWriter, r *http.Request) {
+	if s.proxyOAuthAdminIfRemote(w, r) {
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1410,6 +1513,9 @@ func (s *Server) handleOAuthGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthGrantByID(w http.ResponseWriter, r *http.Request) {
+	if s.proxyOAuthAdminIfRemote(w, r) {
+		return
+	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE, OPTIONS")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

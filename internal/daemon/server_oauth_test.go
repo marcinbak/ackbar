@@ -1537,3 +1537,198 @@ func TestMCPReviewFixes_OAuthAndCredentials(t *testing.T) {
 		t.Fatalf("expected 400 invalid_grant when exchanging auth code from revoked credential, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOAuthAdminHostProxy(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	const daemonToken = "proxy-test-static-token"
+
+	peerDB, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB peer: %v", err)
+	}
+	defer peerDB.Close()
+	if err := peerDB.CreateWorkspace(&Workspace{ID: "ws_peer_personal", Name: "Personal"}); err != nil {
+		t.Fatalf("peer CreateWorkspace: %v", err)
+	}
+
+	peerSrv := NewServer(peerDB)
+	peerSrv.SetToken(daemonToken)
+	peerHTTP := httptest.NewServer(peerSrv.Mux())
+	defer peerHTTP.Close()
+
+	localDB, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB local: %v", err)
+	}
+	defer localDB.Close()
+	if err := localDB.SaveHost(&HostRecord{
+		Name: "dev4u@macmini.local",
+		URL:  peerHTTP.URL,
+	}); err != nil {
+		t.Fatalf("local SaveHost: %v", err)
+	}
+
+	localSrv := NewServer(localDB)
+	localSrv.SetToken(daemonToken)
+	localMux := localSrv.Mux()
+
+	// 1. POST /v1/mcp/tokens?host=macmini proxies to peer via short identifier
+	createReq := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/mcp/tokens?host=macmini",
+		strings.NewReader(`{"label":"Gemini Personal","scope":"ackbar:read","allowed_workspaces":["Personal"]}`),
+	)
+	createReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	createReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	localMux.ServeHTTP(rec, createReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/mcp/tokens?host=macmini: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Token      string        `json:"token"`
+		Credential MCPCredential `json:"credential"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created token: %v", err)
+	}
+	if !strings.HasPrefix(created.Token, "ackbar_mcp_") || created.Credential.Label != "Gemini Personal" {
+		t.Fatalf("unexpected created response: %+v", created)
+	}
+
+	// Local DB should have 0 credentials; peer DB should have 1
+	localCreds, _ := localDB.ListMCPCredentials()
+	if len(localCreds) != 0 {
+		t.Fatalf("expected 0 local credentials, got %d", len(localCreds))
+	}
+
+	// 2. GET /v1/mcp/tokens?host=dev4u@macmini.local proxies to peer via exact name
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=dev4u@macmini.local", nil)
+	listReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, listReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/mcp/tokens?host=...: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var listed []MCPCredential
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode listed tokens: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != created.Credential.ID {
+		t.Fatalf("expected 1 proxied credential %q, got %+v", created.Credential.ID, listed)
+	}
+
+	// 3. Static-token-only enforcement: MCP token cannot access proxied admin endpoints
+	mcpReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=macmini", nil)
+	mcpReq.Header.Set("Authorization", "Bearer "+created.Token)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, mcpReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for MCP token on proxied /v1/mcp/tokens, got %d", rec.Code)
+	}
+
+	// Seed two OAuth grants on peer
+	now := time.Now().Unix()
+	_ = peerDB.SaveOAuthClient(&OAuthClient{
+		ClientID:                "ackbar_cli_1",
+		ClientName:              "Gemini App",
+		RedirectURIs:            []string{"https://gemini.google.com/cb"},
+		TokenEndpointAuthMethod: "none",
+		CreatedAt:               now,
+	}, oauthMaxClients, now)
+	_ = peerDB.SaveOAuthClient(&OAuthClient{
+		ClientID:                "ackbar_cli_2",
+		ClientName:              "Claude Desktop",
+		RedirectURIs:            []string{"https://claude.ai/cb"},
+		TokenEndpointAuthMethod: "none",
+		CreatedAt:               now,
+	}, oauthMaxClients, now)
+	if err := peerDB.SaveOAuthTokenPairScoped(
+		"ackbar_at_peer1", "ackbar_rt_peer1", "fam_peer_1", "ackbar_cli_1",
+		OAuthScopeRead, "", []string{"ws_peer_personal"}, "Phone", "",
+		now+3600, now+86400, now,
+	); err != nil {
+		t.Fatalf("SaveOAuthTokenPairScoped 1: %v", err)
+	}
+	if err := peerDB.SaveOAuthTokenPairScoped(
+		"ackbar_at_peer2", "ackbar_rt_peer2", "fam_peer_2", "ackbar_cli_2",
+		OAuthDefaultScopes, "", nil, "Laptop", "",
+		now+3600, now+86400, now,
+	); err != nil {
+		t.Fatalf("SaveOAuthTokenPairScoped 2: %v", err)
+	}
+
+	// 4. GET /v1/oauth/grants?host=macmini returns peer grants
+	grantsReq := httptest.NewRequest(http.MethodGet, "/v1/oauth/grants?host=macmini", nil)
+	grantsReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, grantsReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/oauth/grants?host=macmini: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var grants []OAuthGrantSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &grants); err != nil {
+		t.Fatalf("decode grants: %v", err)
+	}
+	if len(grants) != 2 {
+		t.Fatalf("expected 2 proxied grants, got %d", len(grants))
+	}
+
+	// 5. DELETE /v1/oauth/grants/fam_peer_1?host=macmini revokes fam_peer_1 on peer
+	delGrantReq := httptest.NewRequest(http.MethodDelete, "/v1/oauth/grants/fam_peer_1?host=macmini", nil)
+	delGrantReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, delGrantReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/oauth/grants/fam_peer_1?host=macmini: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	remainingGrants, _ := peerDB.ListActiveOAuthGrants(now)
+	if len(remainingGrants) != 1 || remainingGrants[0].FamilyID != "fam_peer_2" {
+		t.Fatalf("expected only fam_peer_2 remaining on peer, got %+v", remainingGrants)
+	}
+
+	// 6. DELETE /v1/oauth/tokens?host=macmini&client_id=ackbar_cli_2 preserves client_id and revokes on peer
+	delAllReq := httptest.NewRequest(http.MethodDelete, "/v1/oauth/tokens?host=macmini&client_id=ackbar_cli_2", nil)
+	delAllReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, delAllReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/oauth/tokens?host=macmini&client_id=ackbar_cli_2: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	remainingGrants, _ = peerDB.ListActiveOAuthGrants(now)
+	if len(remainingGrants) != 0 {
+		t.Fatalf("expected 0 remaining grants on peer, got %+v", remainingGrants)
+	}
+
+	// 7. DELETE /v1/mcp/tokens/{id}?host=macmini revokes credential on peer
+	delCredReq := httptest.NewRequest(http.MethodDelete, "/v1/mcp/tokens/"+created.Credential.ID+"?host=macmini", nil)
+	delCredReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, delCredReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/mcp/tokens/{id}?host=macmini: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	active, _ := peerDB.IsMCPCredentialActive(created.Credential.ID)
+	if active {
+		t.Fatalf("expected peer credential %q to be revoked", created.Credential.ID)
+	}
+
+	// 8. Unknown host returns 404
+	unknownReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=nonexistent-peer", nil)
+	unknownReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, unknownReq)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown host, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Non-looping behavior: already-proxied request targeting remote host is rejected with 502
+	loopReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=macmini", nil)
+	loopReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	loopReq.Header.Set("X-Ackbar-Proxied", "1")
+	rec = httptest.NewRecorder()
+	localMux.ServeHTTP(rec, loopReq)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for already-proxied loop request, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
