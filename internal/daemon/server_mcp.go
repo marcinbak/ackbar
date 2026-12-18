@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -22,7 +23,7 @@ const (
 
 func isSupportedMCPProtocolVersion(v string) bool {
 	switch v {
-	case "2025-06-18", "2025-03-26", "2024-11-05":
+	case "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05":
 		return true
 	default:
 		return false
@@ -105,6 +106,7 @@ func (st *mcpSessionStore) delete(id string) {
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if protoHeader := strings.TrimSpace(r.Header.Get("MCP-Protocol-Version")); protoHeader != "" {
 		if !isSupportedMCPProtocolVersion(protoHeader) {
+			log.Printf("[MCP] Rejecting unsupported MCP-Protocol-Version=%q method=%s", protoHeader, r.Method)
 			http.Error(w, fmt.Sprintf("Unsupported MCP-Protocol-Version: %s", protoHeader), http.StatusBadRequest)
 			return
 		}
