@@ -226,6 +226,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
 | `fill` | Fill | `100%` | `100%` (keeps `20px` inline gutter) |
 
 * **Categorized Settings Rail:** `.settings-layout` renders 6 keyboard-accessible tabs (`General`, `Appearance`, `Lifecycle`, `Notifications`, `Accounts`, `Integrations`), collapsing horizontally at `<= 680px`.
+* **Remote MCP & OAuth Panel ([`mcp-settings.js`](../web/js/mcp-settings.js)):** Mounted under **Integrations**; selects any fleet host via `?host=` proxying, creates/revokes workspace-scoped `ackbar_mcp_...` credentials (one-time copyable banner cleared on modal close), and lists/revokes active OAuth 2.1 grants.
 * **No-Flash Boot:** Inline [`index.html`](../web/index.html) script restores `ackbar.web_theme` and `ackbar.web_chat_width` from `localStorage` before paint.
 * **Live Preview & Revert:** [`modals.js`](../web/js/modals.js) previews theme and width cards immediately, reverts on cancel/close, and saves via `/v1/settings`.
 

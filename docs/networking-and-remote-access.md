@@ -172,7 +172,7 @@ export ACKBAR_PUBLIC_URL="https://legion.yourdomain.com"
 ackbard -host 127.0.0.1
 ```
 
-1. *(Optional, recommended)* Mint a dedicated, workspace-scoped MCP token per client instead of typing master `ACKBAR_TOKEN` into the browser:
+1. *(Optional, recommended)* Mint a dedicated, workspace-scoped MCP token per client via **Web UI → Settings → Integrations → Remote MCP & OAuth** (select your tunnel host from any fleet machine) or via `curl`:
    ```bash
    curl -s -X POST http://127.0.0.1:7777/v1/mcp/tokens \
      -H "Authorization: Bearer $ACKBAR_TOKEN" -H "Content-Type: application/json" \

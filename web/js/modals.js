@@ -58,6 +58,7 @@ import {
 } from './workspaces.js';
 import { syncWorkBoardToActiveWorkspace } from './tasks.js';
 import { renderNotes, refreshNotes } from './notes.js';
+import { renderMCPSettingsSection } from './mcp-settings.js';
 
 
 function showSettingsModal() {
@@ -401,6 +402,8 @@ function showSettingsModal() {
                 <button class="btn btn-secondary btn-sm" id="btnOpenAgentSetupFromSettings">⚙️ Agent Tool &amp; Skill Setup</button>
               </div>
             </div>
+
+            <div class="settings-section" id="settingsMCPContainer"></div>
           </div>
         </div>
       </div>
@@ -412,9 +415,18 @@ function showSettingsModal() {
     <button class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
   `;
 
+  let mcpSettingsController = null;
+
   showModal('⚙️ Settings', bodyHtml, footerHtml, {
     wide: true,
     onClose: () => {
+      mcpSettingsController?.clearSecretBanner?.();
+      const banner = document.getElementById('mcpTokenSecretBanner');
+      if (banner) {
+        banner.innerHTML = '';
+        banner.hidden = true;
+        banner.setAttribute?.('hidden', '');
+      }
       if (!saved) {
         applyTheme(initialTheme, { persist: false });
         applyChatWidth(initialChatWidth, { persist: false });
@@ -507,6 +519,17 @@ function showSettingsModal() {
       m.showAgentSetupModal();
     });
   });
+
+  const mcpContainer = document.getElementById('settingsMCPContainer');
+  if (mcpContainer) {
+    renderMCPSettingsSection(mcpContainer)
+      .then(ctrl => {
+        mcpSettingsController = ctrl;
+      })
+      .catch(err => {
+        console.warn('Failed to render MCP settings section:', err);
+      });
+  }
 
   // Render Accounts List
   async function renderSettingsAccountsList() {

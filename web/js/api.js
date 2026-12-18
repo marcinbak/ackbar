@@ -1102,6 +1102,88 @@ async function deleteNote(id) {
   return res.json();
 }
 
+function withHostQuery(path, host = '') {
+  const cleanHost = String(host || '').trim();
+  if (!cleanHost) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}host=${encodeURIComponent(cleanHost)}`;
+}
+
+async function parseMCPAPIError(res, fallbackMsg) {
+  const errText = await res.text().catch(() => '');
+  let msg = errText;
+  let code = '';
+  try {
+    const errObj = JSON.parse(errText);
+    if (errObj && typeof errObj === 'object') {
+      code = errObj.error || '';
+      msg = errObj.error_description || errObj.message || errObj.error || errText;
+    }
+  } catch (_) {}
+  const err = new Error(String(msg || fallbackMsg || `HTTP ${res.status}`).trim());
+  err.status = res.status;
+  if (code) err.code = code;
+  return err;
+}
+
+async function fetchMCPTokens(host = '') {
+  const res = await fetch(withHostQuery('/v1/mcp/tokens', host));
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to fetch MCP tokens (${res.status})`);
+  }
+  return (await res.json()) || [];
+}
+
+async function createMCPToken(payload, host = '') {
+  const res = await fetch(withHostQuery('/v1/mcp/tokens', host), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  });
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to create MCP token (${res.status})`);
+  }
+  return res.json();
+}
+
+async function revokeMCPToken(id, host = '') {
+  const res = await fetch(withHostQuery(`/v1/mcp/tokens/${encodeURIComponent(id)}`, host), {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to revoke MCP token (${res.status})`);
+  }
+  return res.json();
+}
+
+async function fetchOAuthGrants(host = '') {
+  const res = await fetch(withHostQuery('/v1/oauth/grants', host));
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to fetch OAuth grants (${res.status})`);
+  }
+  return (await res.json()) || [];
+}
+
+async function revokeOAuthGrant(familyId, host = '') {
+  const res = await fetch(withHostQuery(`/v1/oauth/grants/${encodeURIComponent(familyId)}`, host), {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to revoke OAuth grant (${res.status})`);
+  }
+  return res.json();
+}
+
+async function revokeAllOAuthTokens(host = '') {
+  const res = await fetch(withHostQuery('/v1/oauth/tokens', host), {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    throw await parseMCPAPIError(res, `Failed to revoke all OAuth tokens (${res.status})`);
+  }
+  return res.json();
+}
+
 export {
   fetchProviders,
   fetchVersion,
@@ -1145,5 +1227,11 @@ export {
   provisionAllHosts,
   fetchNotes,
   saveNote,
-  deleteNote
+  deleteNote,
+  fetchMCPTokens,
+  createMCPToken,
+  revokeMCPToken,
+  fetchOAuthGrants,
+  revokeOAuthGrant,
+  revokeAllOAuthTokens
 };
