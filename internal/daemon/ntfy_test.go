@@ -803,3 +803,181 @@ func TestNtfy_ResolveTaskSessionAndFormatting(t *testing.T) {
 		t.Errorf("expected 'fallback-proj', got %q", p)
 	}
 }
+
+func TestSettings_PropagateLifecycleSettingsToFleet(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	var receivedMu sync.Mutex
+	var receivedBody map[string]string
+	var receivedHeader string
+	var receivedCount int
+
+	mockPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/settings" && r.Method == http.MethodPost {
+			var m map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&m); err == nil {
+				receivedMu.Lock()
+				receivedBody = m
+				receivedHeader = r.Header.Get(settingsPropagatedHeader)
+				receivedCount++
+				receivedMu.Unlock()
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockPeer.Close()
+
+	_ = db.SaveHost(&HostRecord{
+		Name:      "devbox",
+		URL:       mockPeer.URL,
+		Online:    true,
+		CreatedAt: time.Now(),
+	})
+
+	s := NewServer(db)
+	s.SetHostIdentity("local", "Local Master")
+
+	// a) POST /v1/settings propagates only allowlisted lifecycle keys + fleet_lifecycle_updated_at
+	postBody, _ := json.Marshal(map[string]string{
+		"auto_done_enabled":    "false",
+		"auto_done_hours":      "48",
+		"auto_archive_enabled": "false",
+		"auto_archive_days":    "14",
+		"host_name":            "primary-mac",
+		"workspaces_root":      "~/Ackbar/custom-ws",
+		"typesafe_api_key":     "super-secret-key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(postBody))
+	w := httptest.NewRecorder()
+	s.handleSettings(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from handleSettings, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		receivedMu.Lock()
+		done := receivedCount > 0
+		receivedMu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	receivedMu.Lock()
+	rec := receivedBody
+	hdr := receivedHeader
+	receivedMu.Unlock()
+	if rec == nil {
+		t.Fatalf("expected mockPeer to receive lifecycle settings propagation")
+	}
+	if hdr != "true" {
+		t.Errorf("expected %s=true header, got %q", settingsPropagatedHeader, hdr)
+	}
+	expectedLifecycle := map[string]string{
+		"auto_done_enabled":    "false",
+		"auto_done_hours":      "48",
+		"auto_archive_enabled": "false",
+		"auto_archive_days":    "14",
+	}
+	for k, want := range expectedLifecycle {
+		if rec[k] != want {
+			t.Errorf("expected propagated %s=%q, got %q", k, want, rec[k])
+		}
+	}
+	if _, ok := parseSettingsTimestamp(rec[fleetLifecycleUpdatedAtKey]); !ok {
+		t.Errorf("expected valid RFC3339Nano %s in propagated payload, got %q", fleetLifecycleUpdatedAtKey, rec[fleetLifecycleUpdatedAtKey])
+	}
+	for _, forbidden := range []string{"host_name", "workspaces_root", "typesafe_api_key"} {
+		if _, exists := rec[forbidden]; exists {
+			t.Errorf("host-local key %q must NOT be propagated to peer", forbidden)
+		}
+	}
+	if len(rec) != len(expectedLifecycle)+1 {
+		t.Errorf("expected only 5 keys in propagated payload, got %d: %+v", len(rec), rec)
+	}
+
+	// b) Receiving POST /v1/settings with X-Ackbar-Settings-Propagated: true saves newer settings and does NOT re-propagate
+	receivedMu.Lock()
+	receivedBody = nil
+	receivedCount = 0
+	receivedMu.Unlock()
+
+	newerTS := time.Now().UTC().Add(1 * time.Hour).Format(time.RFC3339Nano)
+	propBody, _ := json.Marshal(map[string]string{
+		"auto_done_enabled":        "true",
+		"auto_done_hours":          "72",
+		fleetLifecycleUpdatedAtKey: newerTS,
+	})
+	reqProp := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(propBody))
+	reqProp.Header.Set(settingsPropagatedHeader, "true")
+	wProp := httptest.NewRecorder()
+	s.handleSettings(wProp, reqProp)
+	if wProp.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for propagated POST, got %d", wProp.Code)
+	}
+	if got, _ := db.GetSetting("auto_done_enabled"); got != "true" {
+		t.Errorf("expected auto_done_enabled='true', got %q", got)
+	}
+	if got, _ := db.GetSetting("auto_done_hours"); got != "72" {
+		t.Errorf("expected auto_done_hours='72', got %q", got)
+	}
+	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+		t.Errorf("expected %s=%q, got %q", fleetLifecycleUpdatedAtKey, newerTS, got)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	receivedMu.Lock()
+	repropagated := receivedCount
+	receivedMu.Unlock()
+	if repropagated != 0 {
+		t.Errorf("expected propagated POST not to re-propagate to peers, got %d calls", repropagated)
+	}
+
+	// c) Receiving a stale propagated POST does NOT overwrite newer local lifecycle settings
+	staleTS := time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339Nano)
+	staleBody, _ := json.Marshal(map[string]string{
+		"auto_done_enabled":        "false",
+		"auto_done_hours":          "12",
+		fleetLifecycleUpdatedAtKey: staleTS,
+	})
+	reqStale := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(staleBody))
+	reqStale.Header.Set(settingsPropagatedHeader, "true")
+	wStale := httptest.NewRecorder()
+	s.handleSettings(wStale, reqStale)
+	if wStale.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for stale propagated POST, got %d", wStale.Code)
+	}
+	if got, _ := db.GetSetting("auto_done_enabled"); got != "true" {
+		t.Errorf("stale propagation must not overwrite auto_done_enabled, got %q", got)
+	}
+	if got, _ := db.GetSetting("auto_done_hours"); got != "72" {
+		t.Errorf("stale propagation must not overwrite auto_done_hours, got %q", got)
+	}
+	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+		t.Errorf("stale propagation must not overwrite %s, got %q", fleetLifecycleUpdatedAtKey, got)
+	}
+
+	// Direct non-propagated POST without lifecycle keys strips fleet_lifecycle_updated_at
+	spoofBody, _ := json.Marshal(map[string]string{
+		"hide_session_tabs":        "true",
+		fleetLifecycleUpdatedAtKey: time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano),
+	})
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(spoofBody))
+	wSpoof := httptest.NewRecorder()
+	s.handleSettings(wSpoof, reqSpoof)
+	if wSpoof.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for non-lifecycle POST, got %d", wSpoof.Code)
+	}
+	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+		t.Errorf("non-lifecycle POST must not overwrite %s, got %q", fleetLifecycleUpdatedAtKey, got)
+	}
+}

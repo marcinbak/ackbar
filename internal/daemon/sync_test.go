@@ -625,3 +625,115 @@ func TestZeroInputSupervisorSpawnAndBind_LWWSync(t *testing.T) {
 		t.Fatalf("expected federated query on legion to return macbook worker session with CurrentTaskID='task_ngl_101', got %+v", wrkFed)
 	}
 }
+
+func TestFleetLifecycleSettings_SyncCatchUpAndLWW(t *testing.T) {
+	dbA, err := InitDB(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatalf("InitDB A: %v", err)
+	}
+	defer dbA.Close()
+
+	dbB, err := InitDB(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatalf("InitDB B: %v", err)
+	}
+	defer dbB.Close()
+
+	t1 := time.Date(2026, 12, 18, 10, 0, 0, 123456000, time.UTC)
+	if err := dbA.SetSettings(map[string]string{
+		"auto_done_enabled":        "false",
+		"auto_done_hours":          "48",
+		"auto_archive_enabled":     "false",
+		"auto_archive_days":        "14",
+		"host_name":                "host-a",
+		"typesafe_api_key":         "secret-a",
+		fleetLifecycleUpdatedAtKey: t1.Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("SetSettings A: %v", err)
+	}
+
+	// Incremental query after t1 omits fleet settings
+	stateAfter, err := dbA.GetSyncStateSince(t1, "host-a")
+	if err != nil {
+		t.Fatalf("GetSyncStateSince after t1: %v", err)
+	}
+	if len(stateAfter.FleetSettings) != 0 {
+		t.Fatalf("expected no FleetSettings when since == updatedAt, got %+v", stateAfter.FleetSettings)
+	}
+
+	// Catch-up query from zero / earlier time includes only allowlisted lifecycle keys
+	stateCatchUp, err := dbA.GetSyncStateSince(t1.Add(-time.Minute), "host-a")
+	if err != nil {
+		t.Fatalf("GetSyncStateSince catch-up: %v", err)
+	}
+	if !stateCatchUp.FleetSettingsUpdatedAt.Equal(t1) {
+		t.Fatalf("expected FleetSettingsUpdatedAt=%v, got %v", t1, stateCatchUp.FleetSettingsUpdatedAt)
+	}
+	if len(stateCatchUp.FleetSettings) != 4 {
+		t.Fatalf("expected 4 allowlisted keys in FleetSettings, got %+v", stateCatchUp.FleetSettings)
+	}
+	if _, hasSecret := stateCatchUp.FleetSettings["typesafe_api_key"]; hasSecret {
+		t.Fatalf("host-local key must not be exported in FleetSettings")
+	}
+
+	// Apply catch-up payload on offline peer B
+	if _, err := dbB.ApplySyncState(stateCatchUp); err != nil {
+		t.Fatalf("ApplySyncState catch-up: %v", err)
+	}
+	for k, want := range map[string]string{
+		"auto_done_enabled":        "false",
+		"auto_done_hours":          "48",
+		"auto_archive_enabled":     "false",
+		"auto_archive_days":        "14",
+		fleetLifecycleUpdatedAtKey: t1.Format(time.RFC3339Nano),
+	} {
+		if got, _ := dbB.GetSetting(k); got != want {
+			t.Errorf("peer B setting %s: expected %q, got %q", k, want, got)
+		}
+	}
+
+	// Stale payload (older than t1) must be ignored
+	stalePayload := &SyncStatePayload{
+		SourceHost:             "host-c",
+		Timestamp:              time.Now().UTC(),
+		FleetSettingsUpdatedAt: t1.Add(-time.Second),
+		FleetSettings: map[string]string{
+			"auto_done_enabled": "true",
+			"auto_done_hours":   "12",
+		},
+	}
+	if _, err := dbB.ApplySyncState(stalePayload); err != nil {
+		t.Fatalf("ApplySyncState stale: %v", err)
+	}
+	if got, _ := dbB.GetSetting("auto_done_enabled"); got != "false" {
+		t.Errorf("stale payload overwrote auto_done_enabled: got %q", got)
+	}
+
+	// Newer payload applies allowlisted keys and ignores non-allowlisted keys
+	t2 := t1.Add(time.Minute)
+	newerPayload := &SyncStatePayload{
+		SourceHost:             "host-c",
+		Timestamp:              time.Now().UTC(),
+		FleetSettingsUpdatedAt: t2,
+		FleetSettings: map[string]string{
+			"auto_done_enabled": "true",
+			"host_name":         "evil-overwrite",
+			"workspaces_root":   "/evil",
+			"typesafe_api_key":  "evil-key",
+		},
+	}
+	if _, err := dbB.ApplySyncState(newerPayload); err != nil {
+		t.Fatalf("ApplySyncState newer: %v", err)
+	}
+	if got, _ := dbB.GetSetting("auto_done_enabled"); got != "true" {
+		t.Errorf("expected auto_done_enabled='true', got %q", got)
+	}
+	if got, _ := dbB.GetSetting(fleetLifecycleUpdatedAtKey); got != t2.Format(time.RFC3339Nano) {
+		t.Errorf("expected %s=%q, got %q", fleetLifecycleUpdatedAtKey, t2.Format(time.RFC3339Nano), got)
+	}
+	for _, forbidden := range []string{"host_name", "workspaces_root", "typesafe_api_key"} {
+		if got, _ := dbB.GetSetting(forbidden); got != "" {
+			t.Errorf("non-allowlisted key %q must be ignored in ApplySyncState, got %q", forbidden, got)
+		}
+	}
+}

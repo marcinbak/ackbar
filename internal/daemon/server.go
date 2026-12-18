@@ -1071,6 +1071,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
+		if req == nil {
+			req = make(map[string]string)
+		}
 		propagateNtfy := req["propagate_ntfy"] == "true"
 		delete(req, "propagate_ntfy")
 
@@ -1095,19 +1098,61 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			req["workspaces_root"] = cleanedRoot
 		}
 
+		isPropagated := r.Header.Get(settingsPropagatedHeader) == "true"
+		hasLifecycleKey := false
+		for _, k := range fleetLifecycleSettingKeys {
+			if _, ok := req[k]; ok {
+				hasLifecycleKey = true
+				break
+			}
+		}
+		if hasLifecycleKey {
+			if isPropagated {
+				if incomingTS, ok := parseSettingsTimestamp(req[fleetLifecycleUpdatedAtKey]); ok {
+					localRaw, _ := s.db.GetSetting(fleetLifecycleUpdatedAtKey)
+					if localTS, hasLocal := parseSettingsTimestamp(localRaw); hasLocal && !incomingTS.After(localTS) {
+						for _, k := range fleetLifecycleSettingKeys {
+							delete(req, k)
+						}
+						delete(req, fleetLifecycleUpdatedAtKey)
+					} else {
+						req[fleetLifecycleUpdatedAtKey] = incomingTS.UTC().Format(time.RFC3339Nano)
+					}
+				} else {
+					req[fleetLifecycleUpdatedAtKey] = time.Now().UTC().Format(time.RFC3339Nano)
+				}
+			} else {
+				req[fleetLifecycleUpdatedAtKey] = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+		} else {
+			delete(req, fleetLifecycleUpdatedAtKey)
+		}
+
 		if err := s.db.SetSettings(req); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if propagateNtfy && strings.TrimSpace(req["ntfy_topic"]) != "" {
-			server := strings.TrimSpace(req["ntfy_server"])
-			if server == "" {
-				server = s.NtfyServer()
+		if !isPropagated {
+			fleetSubset := make(map[string]string)
+			if propagateNtfy && strings.TrimSpace(req["ntfy_topic"]) != "" {
+				server := strings.TrimSpace(req["ntfy_server"])
+				if server == "" {
+					server = s.NtfyServer()
+				}
+				fleetSubset["ntfy_topic"] = strings.TrimSpace(req["ntfy_topic"])
+				fleetSubset["ntfy_server"] = server
 			}
-			go s.propagateSettingsToFleet(map[string]string{
-				"ntfy_topic":  strings.TrimSpace(req["ntfy_topic"]),
-				"ntfy_server": server,
-			})
+			if hasLifecycleKey {
+				for _, k := range fleetLifecycleSettingKeys {
+					if v, ok := req[k]; ok {
+						fleetSubset[k] = v
+					}
+				}
+				fleetSubset[fleetLifecycleUpdatedAtKey] = req[fleetLifecycleUpdatedAtKey]
+			}
+			if len(fleetSubset) > 0 {
+				go s.propagateSettingsToFleet(fleetSubset)
+			}
 		}
 		if newHost, ok := req["host_name"]; ok && newHost != "" {
 			s.hostName = newHost
