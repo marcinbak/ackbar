@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -77,8 +79,9 @@ func isPathWithinOrEqual(target, parent string) bool {
 
 func checkSensitivePath(p string) error {
 	clean := filepath.Clean(p)
+	lower := strings.ToLower(filepath.ToSlash(clean))
 	for _, sub := range sensitiveSubstrings {
-		if strings.Contains(clean, sub) || strings.HasSuffix(clean, strings.TrimSuffix(sub, "/")) {
+		if strings.Contains(lower, sub) || strings.HasSuffix(lower, strings.TrimSuffix(sub, "/")) {
 			return fmt.Errorf("access denied: forbidden sensitive file path")
 		}
 	}
@@ -103,6 +106,33 @@ func checkPermittedRoots(p string, sess *Session, extraAllowedRoot, homeDir stri
 	return false
 }
 
+func validateResolvedPathTarget(target string, sess *Session, extraAllowedRoot, homeDir, errPrefix string) error {
+	cleanTarget := filepath.Clean(target)
+	if err := checkSensitivePath(cleanTarget); err != nil {
+		return err
+	}
+	if !checkPermittedRoots(cleanTarget, sess, extraAllowedRoot, homeDir) {
+		return fmt.Errorf("access denied: %s outside permitted directories", errPrefix)
+	}
+	return nil
+}
+
+func validateDanglingSymlink(path string, sess *Session, extraAllowedRoot, homeDir, errPrefix string) (bool, error) {
+	fi, lerr := os.Lstat(path)
+	if lerr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false, nil
+	}
+	rawTarget, rerr := os.Readlink(path)
+	if rerr != nil {
+		return true, fmt.Errorf("access denied: %s outside permitted directories", errPrefix)
+	}
+	target := rawTarget
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return true, validateResolvedPathTarget(target, sess, extraAllowedRoot, homeDir, errPrefix)
+}
+
 func validatePermittedFilePath(cleanPath string, sess *Session, extraAllowedRoot, homeDir string) error {
 	clean := filepath.Clean(cleanPath)
 	if err := checkSensitivePath(clean); err != nil {
@@ -113,26 +143,23 @@ func validatePermittedFilePath(cleanPath string, sess *Session, extraAllowedRoot
 	}
 
 	if target, err := filepath.EvalSymlinks(clean); err == nil {
-		cleanTarget := filepath.Clean(target)
-		if err := checkSensitivePath(cleanTarget); err != nil {
-			return err
-		}
-		if !checkPermittedRoots(cleanTarget, sess, extraAllowedRoot, homeDir) {
-			return fmt.Errorf("access denied: symlink target outside permitted directories")
-		}
-	} else if fi, lerr := os.Lstat(clean); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if rawTarget, rerr := os.Readlink(clean); rerr == nil {
-			target := rawTarget
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(clean), target)
+		return validateResolvedPathTarget(target, sess, extraAllowedRoot, homeDir, "symlink target")
+	} else if isSym, symErr := validateDanglingSymlink(clean, sess, extraAllowedRoot, homeDir, "symlink target"); isSym {
+		return symErr
+	} else if errors.Is(err, os.ErrNotExist) {
+		// Validate the nearest existing ancestor when the leaf does not exist so escaping symlinks fail closed.
+		anc := filepath.Dir(clean)
+		for anc != "" {
+			if ancTarget, aerr := filepath.EvalSymlinks(anc); aerr == nil {
+				return validateResolvedPathTarget(ancTarget, sess, extraAllowedRoot, homeDir, "symlink ancestor")
+			} else if isAncSym, ancSymErr := validateDanglingSymlink(anc, sess, extraAllowedRoot, homeDir, "symlink ancestor"); isAncSym {
+				return ancSymErr
 			}
-			cleanTarget := filepath.Clean(target)
-			if err := checkSensitivePath(cleanTarget); err != nil {
-				return err
+			parent := filepath.Dir(anc)
+			if parent == anc {
+				break
 			}
-			if !checkPermittedRoots(cleanTarget, sess, extraAllowedRoot, homeDir) {
-				return fmt.Errorf("access denied: symlink target outside permitted directories")
-			}
+			anc = parent
 		}
 	}
 	return nil
@@ -303,33 +330,28 @@ func tryCrossOSOtherUserFallback(p, homeDir string) string {
 	return ""
 }
 
-func (s *Server) resolveFilePath(sess *Session, reqPath string) (string, error) {
-	return s.resolveFilePathWithOrigCwd(sess, reqPath, "")
-}
-
-func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd string) (string, error) {
-	rawReq := strings.TrimSpace(reqPath)
+func normalizeRequestedFilePath(sess *Session, rawPath, origCwd, homeDir string) (rawReq, normReq, cleanPath string, err error) {
+	rawReq = strings.TrimSpace(rawPath)
 	if rawReq == "" {
-		return "", fmt.Errorf("empty file path")
+		return "", "", "", fmt.Errorf("empty file path")
 	}
 
-	reqPath = stripFileScheme(rawReq)
-	cleanReqPath, _, _ := splitFilePathAndLine(reqPath)
+	normReq = stripFileScheme(rawReq)
+	cleanReqPath, _, _ := splitFilePathAndLine(normReq)
 	if cleanReqPath != "" {
-		reqPath = cleanReqPath
+		normReq = cleanReqPath
 	}
 
-	homeDir, _ := os.UserHomeDir()
-	if reqPath == "~" || strings.HasPrefix(reqPath, "~/") {
+	if normReq == "~" || strings.HasPrefix(normReq, "~/") {
 		if homeDir == "" {
-			return "", fmt.Errorf("user home directory not found")
+			return "", "", "", fmt.Errorf("user home directory not found")
 		}
-		reqPath = filepath.Join(homeDir, strings.TrimPrefix(reqPath, "~"))
+		normReq = filepath.Join(homeDir, strings.TrimPrefix(normReq, "~"))
 	}
 
 	var targetPath string
-	if filepath.IsAbs(reqPath) {
-		targetPath = filepath.Clean(reqPath)
+	if filepath.IsAbs(normReq) {
+		targetPath = filepath.Clean(normReq)
 	} else {
 		cwd := ""
 		if sess != nil && sess.Cwd != "" {
@@ -339,16 +361,16 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 			cwd = origCwd
 		}
 		if cwd == "" {
-			var err error
-			cwd, err = os.Getwd()
-			if err != nil {
-				return "", fmt.Errorf("cannot resolve relative path without session working directory")
+			var wdErr error
+			cwd, wdErr = os.Getwd()
+			if wdErr != nil {
+				return "", "", "", fmt.Errorf("cannot resolve relative path without session working directory")
 			}
 		}
-		targetPath = filepath.Clean(filepath.Join(cwd, reqPath))
+		targetPath = filepath.Clean(filepath.Join(cwd, normReq))
 	}
 
-	cleanPath := filepath.Clean(targetPath)
+	cleanPath = filepath.Clean(targetPath)
 
 	// Cross-OS same-username fallback (/Users/<user> <-> /home/<user>)
 	if homeDir != "" && filepath.IsAbs(cleanPath) {
@@ -366,25 +388,26 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 					rewritten = filepath.Join(cleanHome, strings.TrimPrefix(strings.TrimPrefix(cleanPath, linuxPrefix), "/"))
 				}
 				if rewritten != "" {
-					if _, err := os.Stat(cleanPath); err != nil {
+					if _, statErr := os.Stat(cleanPath); statErr != nil {
 						cleanPath = filepath.Clean(rewritten)
 					}
 				}
 			}
 		}
 	}
+	return rawReq, normReq, cleanPath, nil
+}
 
-	primaryErr := validatePermittedFilePath(cleanPath, sess, origCwd, homeDir)
+func resolveDirectFileAndRel(sess *Session, rawReq, normReq, cleanPath, origCwd, homeDir string) (resolved string, primaryErr error, rel string, isSafeRel bool) {
+	primaryErr = validatePermittedFilePath(cleanPath, sess, origCwd, homeDir)
 	if primaryErr == nil {
 		if fi, err := os.Stat(cleanPath); err == nil && !fi.IsDir() {
-			return cleanPath, nil
+			return cleanPath, nil, "", false
 		}
 	}
 
-	// Fallback probes
 	var candidatePaths []string
 
-	// a) Percent-decoded variant
 	if strings.Contains(rawReq, "%") {
 		if unescaped, err := url.PathUnescape(rawReq); err == nil && unescaped != rawReq {
 			cleanUnescaped := stripFileScheme(unescaped)
@@ -410,21 +433,17 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		}
 	}
 
-	// b) Cross-OS different-username rewrite
 	if alt := tryCrossOSOtherUserFallback(cleanPath, homeDir); alt != "" {
 		candidatePaths = append(candidatePaths, alt)
 	}
 
-	// c) Deleted worktree -> repo root
 	candidatePaths = append(candidatePaths, tryWorktreeRootFallbacks(cleanPath)...)
 	for _, cand := range append([]string(nil), candidatePaths...) {
 		candidatePaths = append(candidatePaths, tryWorktreeRootFallbacks(cand)...)
 	}
 
-	// d) Relative / CWD-scoped fallbacks
-	var rel string
-	if !filepath.IsAbs(reqPath) {
-		rel = reqPath
+	if !filepath.IsAbs(normReq) {
+		rel = normReq
 	} else if sess != nil && sess.Cwd != "" && isPathWithinOrEqual(cleanPath, sess.Cwd) {
 		rel = strings.TrimPrefix(cleanPath, filepath.Clean(sess.Cwd))
 		rel = strings.TrimPrefix(rel, string(filepath.Separator))
@@ -440,20 +459,95 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		rel = filepath.Clean(rel)
 	}
 
-	isSafeRel := isSafeRelPath(rel)
-
+	isSafeRel = isSafeRelPath(rel)
 	if isSafeRel && origCwd != "" && (sess == nil || origCwd != sess.Cwd) {
 		candidatePaths = append(candidatePaths, filepath.Join(origCwd, rel))
 	}
 
-	// Probe candidate list
 	for _, cand := range candidatePaths {
 		cand = filepath.Clean(cand)
 		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
 			if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
-				return cand, nil
+				return cand, nil, "", false
 			}
 		}
+	}
+	return "", primaryErr, rel, isSafeRel
+}
+
+func collectWorktreeDirs(sess *Session, origCwd string) []string {
+	var roots []string
+	if sess != nil && sess.Cwd != "" {
+		roots = append(roots, sess.Cwd)
+	}
+	if origCwd != "" && (sess == nil || origCwd != sess.Cwd) {
+		roots = append(roots, origCwd)
+	}
+	var wtDirs []string
+	for _, root := range roots {
+		for _, wtBase := range []string{
+			filepath.Join(root, ".worktrees"),
+			filepath.Join(root, ".claude", "worktrees"),
+		} {
+			entries, err := os.ReadDir(wtBase)
+			if err != nil {
+				continue
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				lvl1 := filepath.Join(wtBase, entry.Name())
+				wtDirs = append(wtDirs, lvl1)
+				// Skip descending into an existing git worktree root so repo subdirs cannot shadow worktree files.
+				if _, gitErr := os.Stat(filepath.Join(lvl1, ".git")); gitErr == nil {
+					continue
+				}
+				if subEntries, serr := os.ReadDir(lvl1); serr == nil {
+					for _, sub := range subEntries {
+						if !sub.IsDir() || strings.HasPrefix(sub.Name(), ".") {
+							continue
+						}
+						wtDirs = append(wtDirs, filepath.Join(lvl1, sub.Name()))
+					}
+				}
+			}
+		}
+	}
+	return wtDirs
+}
+
+func findFileInWorktreeDirs(wtDirs []string, rel string, sess *Session, origCwd, homeDir string) string {
+	var bestMatch string
+	var bestModTime time.Time
+	for _, wtDir := range wtDirs {
+		cand := filepath.Join(wtDir, rel)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
+				if bestMatch == "" || fi.ModTime().After(bestModTime) {
+					bestMatch = cand
+					bestModTime = fi.ModTime()
+				}
+			}
+		}
+	}
+	return bestMatch
+}
+
+func (s *Server) resolveFilePath(sess *Session, reqPath string) (string, error) {
+	return s.resolveFilePathWithOrigCwd(sess, reqPath, "")
+}
+
+func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd string) (string, error) {
+	homeDir, _ := os.UserHomeDir()
+	rawReq, normReq, cleanPath, err := normalizeRequestedFilePath(sess, reqPath, origCwd, homeDir)
+	if err != nil {
+		return "", err
+	}
+
+	resolved, primaryErr, rel, isSafeRel := resolveDirectFileAndRel(sess, rawReq, normReq, cleanPath, origCwd, homeDir)
+	if resolved != "" {
+		return resolved, nil
 	}
 
 	var accCfgDir string
@@ -461,64 +555,11 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		accCfgDir = resolveSessionAccountConfigDir(sess, homeDir, s.db)
 	}
 
-	// Worktree discovery in repo roots (up to depth 2 to support branch names with '/')
 	if isSafeRel {
-		var roots []string
-		if sess != nil && sess.Cwd != "" {
-			roots = append(roots, sess.Cwd)
-		}
-		if origCwd != "" && (sess == nil || origCwd != sess.Cwd) {
-			roots = append(roots, origCwd)
-		}
-		var bestMatch string
-		var bestModTime time.Time
-		probeWorktreeDir := func(wtDir string) {
-			cand := filepath.Join(wtDir, rel)
-			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
-				if validatePermittedFilePath(cand, sess, origCwd, homeDir) == nil {
-					if bestMatch == "" || fi.ModTime().After(bestModTime) {
-						bestMatch = cand
-						bestModTime = fi.ModTime()
-					}
-				}
-			}
-		}
-		for _, root := range roots {
-			subdirs := []string{
-				filepath.Join(root, ".worktrees"),
-				filepath.Join(root, ".claude", "worktrees"),
-			}
-			for _, wtBase := range subdirs {
-				entries, err := os.ReadDir(wtBase)
-				if err != nil {
-					continue
-				}
-				for _, entry := range entries {
-					if !entry.IsDir() {
-						continue
-					}
-					lvl1 := filepath.Join(wtBase, entry.Name())
-					probeWorktreeDir(lvl1)
-					// Skip descending into an existing git worktree root so repo subdirs cannot shadow worktree files.
-					if _, gitErr := os.Stat(filepath.Join(lvl1, ".git")); gitErr == nil {
-						continue
-					}
-					if subEntries, serr := os.ReadDir(lvl1); serr == nil {
-						for _, sub := range subEntries {
-							if !sub.IsDir() || strings.HasPrefix(sub.Name(), ".") {
-								continue
-							}
-							probeWorktreeDir(filepath.Join(lvl1, sub.Name()))
-						}
-					}
-				}
-			}
-		}
-		if bestMatch != "" {
-			return bestMatch, nil
+		if wtMatch := findFileInWorktreeDirs(collectWorktreeDirs(sess, origCwd), rel, sess, origCwd, homeDir); wtMatch != "" {
+			return wtMatch, nil
 		}
 
-		// Agent-scoped artifact lookup: Antigravity brain first for antigravity sessions, then session transcript, then Claude run/plan dirs.
 		if sess != nil && sess.Agent == "antigravity" {
 			if agyCand := findAntigravityArtifactPath(rel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
 				return agyCand, nil
@@ -537,7 +578,6 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		}
 	}
 
-	// Non-existent absolute Antigravity brain path -> probe alternate brain/subagent/scratch dirs
 	if brainRel := extractBrainRelPath(cleanPath); brainRel != "" {
 		if agyCand := findAntigravityArtifactPath(brainRel, homeDir, accCfgDir, sess, origCwd); agyCand != "" {
 			return agyCand, nil
@@ -548,4 +588,166 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 		return cleanPath, nil
 	}
 	return "", primaryErr
+}
+
+func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, origCwd string, rawPaths []string) map[string]bool {
+	existing := make(map[string]bool)
+	homeDir, _ := os.UserHomeDir()
+
+	type pendingRelItem struct {
+		rawPath  string
+		rel      string
+		brainRel string
+	}
+
+	seen := make(map[string]struct{}, len(rawPaths))
+	var pending []pendingRelItem
+
+	for _, rawPath := range rawPaths {
+		if ctx != nil && ctx.Err() != nil {
+			return existing
+		}
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		if _, dup := seen[rawPath]; dup {
+			continue
+		}
+		seen[rawPath] = struct{}{}
+
+		rawReq, normReq, cleanPath, err := normalizeRequestedFilePath(sess, rawPath, origCwd, homeDir)
+		if err != nil {
+			continue
+		}
+		if checkSensitivePath(cleanPath) != nil {
+			continue
+		}
+		resolved, _, rel, isSafeRel := resolveDirectFileAndRel(sess, rawReq, normReq, cleanPath, origCwd, homeDir)
+		if resolved != "" {
+			existing[rawPath] = true
+			continue
+		}
+		brainRel := extractBrainRelPath(cleanPath)
+		if isSafeRel || brainRel != "" {
+			item := pendingRelItem{rawPath: rawPath}
+			if isSafeRel {
+				item.rel = rel
+			} else {
+				item.brainRel = brainRel
+			}
+			pending = append(pending, item)
+		}
+	}
+
+	if len(pending) == 0 || (ctx != nil && ctx.Err() != nil) {
+		return existing
+	}
+
+	var accCfgDir string
+	if s != nil && s.db != nil && sess != nil {
+		accCfgDir = resolveSessionAccountConfigDir(sess, homeDir, s.db)
+	}
+
+	relRawMap := make(map[string][]string)
+	for _, it := range pending {
+		if it.rel != "" {
+			relRawMap[it.rel] = append(relRawMap[it.rel], it.rawPath)
+		}
+	}
+
+	// Scan worktrees once across all remaining relative paths.
+	if len(relRawMap) > 0 {
+		wtDirs := collectWorktreeDirs(sess, origCwd)
+		if len(wtDirs) > 0 {
+			for rel, rawList := range relRawMap {
+				if ctx != nil && ctx.Err() != nil {
+					return existing
+				}
+				if findFileInWorktreeDirs(wtDirs, rel, sess, origCwd, homeDir) != "" {
+					for _, rawPath := range rawList {
+						existing[rawPath] = true
+					}
+					delete(relRawMap, rel)
+				}
+			}
+		}
+	}
+
+	remainingKeys := func(includeBrain bool) ([]string, map[string][]string) {
+		combined := make(map[string][]string)
+		for rel, rawList := range relRawMap {
+			combined[rel] = append(combined[rel], rawList...)
+		}
+		if includeBrain {
+			for _, it := range pending {
+				if it.brainRel != "" && !existing[it.rawPath] {
+					combined[it.brainRel] = append(combined[it.brainRel], it.rawPath)
+				}
+			}
+		}
+		keys := make([]string, 0, len(combined))
+		for k := range combined {
+			keys = append(keys, k)
+		}
+		return keys, combined
+	}
+
+	markResolved := func(found map[string]string, lookup map[string][]string, isBrainPhase bool) {
+		for rel := range found {
+			for _, rawPath := range lookup[rel] {
+				existing[rawPath] = true
+			}
+			if !isBrainPhase || relRawMap[rel] != nil {
+				delete(relRawMap, rel)
+			}
+		}
+	}
+
+	runAntigravity := func() {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		keys, lookup := remainingKeys(true)
+		if len(keys) == 0 {
+			return
+		}
+		found := findAntigravityArtifactPathsBatch(ctx, keys, homeDir, accCfgDir, sess, origCwd)
+		markResolved(found, lookup, true)
+	}
+
+	runTranscript := func() {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		keys, lookup := remainingKeys(false)
+		if len(keys) == 0 {
+			return
+		}
+		found := findPathsInSessionTranscriptBatch(ctx, keys, homeDir, accCfgDir, sess, origCwd)
+		markResolved(found, lookup, false)
+	}
+
+	runClaude := func() {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		keys, lookup := remainingKeys(false)
+		if len(keys) == 0 {
+			return
+		}
+		found := findClaudeArtifactPathsBatch(ctx, keys, homeDir, accCfgDir, sess, origCwd)
+		markResolved(found, lookup, false)
+	}
+
+	if sess != nil && sess.Agent == "antigravity" {
+		runAntigravity()
+		runTranscript()
+		runClaude()
+	} else {
+		runTranscript()
+		runClaude()
+		runAntigravity()
+	}
+
+	return existing
 }

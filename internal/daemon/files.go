@@ -184,7 +184,7 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If remote host, proxy request
-	if targetHost != "" && !s.isLocalHost(targetHost) {
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
 		hostRec := s.resolveHost(targetHost)
 		if hostRec != nil && hostRec.URL != "" {
 			q := r.URL.Query()
@@ -417,7 +417,7 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 	// Cross-host handling:
 	// If the file is on a remote host and the user wants to open it in a local viewer (Preview, browser, etc.),
 	// the local daemon downloads the file content from the remote daemon and caches it locally before launching.
-	if targetHost != "" && !s.isLocalHost(targetHost) {
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
 		hostRec := s.resolveHost(targetHost)
 		if hostRec == nil || hostRec.URL == "" {
 			http.Error(w, fmt.Sprintf("Remote host %q not found or unreachable", targetHost), http.StatusNotFound)
@@ -614,7 +614,7 @@ func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if targetHost != "" && !s.isLocalHost(targetHost) {
+	if targetHost != "" && !s.isLocalHost(targetHost) && r.Header.Get("X-Ackbar-Proxied") == "" {
 		hostRec := s.resolveHost(targetHost)
 		if hostRec == nil || hostRec.URL == "" {
 			http.Error(w, fmt.Sprintf("Remote host %q not found or unreachable", targetHost), http.StatusNotFound)
@@ -641,6 +641,7 @@ func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fwdReq.Header.Set("Content-Type", "application/json")
+		fwdReq.Header.Set("X-Ackbar-Proxied", "1")
 		if auth := r.Header.Get("Authorization"); auth != "" {
 			fwdReq.Header.Set("Authorization", auth)
 		} else if tok := r.Header.Get("X-Ackbar-Token"); tok != "" {
@@ -673,27 +674,9 @@ func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seen := make(map[string]struct{}, len(req.Paths))
-	existing := make(map[string]bool)
-	for _, rawPath := range req.Paths {
-		if strings.TrimSpace(rawPath) == "" {
-			continue
-		}
-		if _, dup := seen[rawPath]; dup {
-			continue
-		}
-		seen[rawPath] = struct{}{}
-
-		// Omit any resolution, validation, permission, or directory error to avoid an existence oracle.
-		filePath, err := s.resolveFilePathWithOrigCwd(effectiveSess, rawPath, origCwd)
-		if err != nil {
-			continue
-		}
-		fi, err := os.Stat(filePath)
-		if err != nil || fi.IsDir() {
-			continue
-		}
-		existing[rawPath] = true
+	existing := s.resolveExistingFilesBatch(r.Context(), effectiveSess, origCwd, req.Paths)
+	if r.Context().Err() != nil {
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")

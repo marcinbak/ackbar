@@ -5251,19 +5251,6 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
     });
   }
 
-  const mediaEl = card.querySelector('video, audio');
-  if (mediaEl) {
-    mediaEl.addEventListener('error', () => {
-      handleChatPreviewMediaError(card, filePath);
-    });
-  }
-  const sourceEl = card.querySelector('source');
-  if (sourceEl) {
-    sourceEl.addEventListener('error', () => {
-      handleChatPreviewMediaError(card, filePath);
-    });
-  }
-
   const previewBtn = card.querySelector('button[data-action="preview"]');
   if (previewBtn) {
     previewBtn.addEventListener('click', (e) => {
