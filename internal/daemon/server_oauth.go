@@ -243,17 +243,26 @@ func requestClientIP(r *http.Request) string {
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
-// oauthCSRFStore tracks bounded single-use CSRF tokens for the consent form.
+type oauthCSRFEntry struct {
+	binding   string
+	expiresAt time.Time
+}
+
+// oauthCSRFStore tracks bounded single-use CSRF tokens bound to an authorization request.
 type oauthCSRFStore struct {
 	mu     sync.Mutex
-	tokens map[string]time.Time
+	tokens map[string]oauthCSRFEntry
 }
 
 func newOAuthCSRFStore() *oauthCSRFStore {
-	return &oauthCSRFStore{tokens: make(map[string]time.Time)}
+	return &oauthCSRFStore{tokens: make(map[string]oauthCSRFEntry)}
 }
 
-func (c *oauthCSRFStore) issue() (string, error) {
+func oauthCSRFBinding(clientID, redirectURI, codeChallenge string) string {
+	return clientID + "\x00" + redirectURI + "\x00" + codeChallenge
+}
+
+func (c *oauthCSRFStore) issue(binding string) (string, error) {
 	tok, err := randomOAuthHex(32)
 	if err != nil {
 		return "", err
@@ -263,29 +272,32 @@ func (c *oauthCSRFStore) issue() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for k, exp := range c.tokens {
-		if exp.Before(now) {
+	for k, entry := range c.tokens {
+		if entry.expiresAt.Before(now) {
 			delete(c.tokens, k)
 		}
 	}
 	if len(c.tokens) >= 512 {
 		var oldestKey string
 		var oldestTime time.Time
-		for k, exp := range c.tokens {
-			if oldestKey == "" || exp.Before(oldestTime) {
+		for k, entry := range c.tokens {
+			if oldestKey == "" || entry.expiresAt.Before(oldestTime) {
 				oldestKey = k
-				oldestTime = exp
+				oldestTime = entry.expiresAt
 			}
 		}
 		if oldestKey != "" {
 			delete(c.tokens, oldestKey)
 		}
 	}
-	c.tokens[tok] = now.Add(oauthCSRFTTL)
+	c.tokens[tok] = oauthCSRFEntry{
+		binding:   binding,
+		expiresAt: now.Add(oauthCSRFTTL),
+	}
 	return tok, nil
 }
 
-func (c *oauthCSRFStore) consume(tok string) bool {
+func (c *oauthCSRFStore) consume(tok, binding string) bool {
 	if tok == "" {
 		return false
 	}
@@ -293,12 +305,19 @@ func (c *oauthCSRFStore) consume(tok string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	exp, ok := c.tokens[tok]
+	entry, ok := c.tokens[tok]
 	if !ok {
 		return false
 	}
+	if entry.expiresAt.Before(now) {
+		delete(c.tokens, tok)
+		return false
+	}
+	if !constantTimeEqual(entry.binding, binding) {
+		return false
+	}
 	delete(c.tokens, tok)
-	return !exp.Before(now)
+	return true
 }
 
 func validateOAuthRedirectURI(raw string) bool {
@@ -564,7 +583,8 @@ var oauthConsentTemplate = template.Must(template.New("oauth_consent").Parse(`<!
 </html>`))
 
 func (s *Server) renderOAuthConsent(w http.ResponseWriter, r *http.Request, status int, view oauthConsentView) {
-	csrfTok, err := s.oauthCSRF.issue()
+	binding := oauthCSRFBinding(view.ClientID, view.RedirectURI, view.CodeChallenge)
+	csrfTok, err := s.oauthCSRF.issue(binding)
 	if err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
@@ -694,13 +714,22 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify single-use CSRF token against cookie and server store.
-	formCSRF := r.PostFormValue("csrf_token")
-	cookieCSRF := ""
-	if c, err := r.Cookie(oauthCSRFCookieName); err == nil {
-		cookieCSRF = c.Value
+	// Verify same-origin headers (when sent by browsers) and single-use bound CSRF token.
+	// Avoid requiring the double-submit cookie because speculative GET prefetches and ephemeral
+	// mobile OAuth WebViews frequently overwrite or omit Set-Cookie across the consent POST.
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if !strings.EqualFold(origin, s.publicOrigin(r)) {
+			http.Error(w, "Cross-origin authorization request rejected", http.StatusForbidden)
+			return
+		}
 	}
-	if !constantTimeEqual(formCSRF, cookieCSRF) || !s.oauthCSRF.consume(formCSRF) {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		http.Error(w, "Cross-site authorization request rejected", http.StatusForbidden)
+		return
+	}
+	formCSRF := r.PostFormValue("csrf_token")
+	binding := oauthCSRFBinding(client.ClientID, redirectURI, codeChallenge)
+	if !s.oauthCSRF.consume(formCSRF, binding) {
 		http.Error(w, "Invalid or expired CSRF token", http.StatusForbidden)
 		return
 	}
