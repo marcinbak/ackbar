@@ -639,7 +639,7 @@ func TestFleetLifecycleSettings_SyncCatchUpAndLWW(t *testing.T) {
 	}
 	defer dbB.Close()
 
-	t1 := time.Date(2026, 12, 18, 10, 0, 0, 123456000, time.UTC)
+	t1 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	if err := dbA.SetSettings(map[string]string{
 		"auto_done_enabled":        "false",
 		"auto_done_hours":          "48",
@@ -709,6 +709,46 @@ func TestFleetLifecycleSettings_SyncCatchUpAndLWW(t *testing.T) {
 		t.Errorf("stale payload overwrote auto_done_enabled: got %q", got)
 	}
 
+	// s1: Future (>5m) timestamp payload must be ignored
+	futurePayload := &SyncStatePayload{
+		SourceHost:             "host-c",
+		Timestamp:              time.Now().UTC(),
+		FleetSettingsUpdatedAt: time.Now().UTC().Add(10 * time.Minute),
+		FleetSettings: map[string]string{
+			"auto_done_enabled": "true",
+			"auto_done_hours":   "12",
+		},
+	}
+	if _, err := dbB.ApplySyncState(futurePayload); err != nil {
+		t.Fatalf("ApplySyncState future: %v", err)
+	}
+	if got, _ := dbB.GetSetting("auto_done_enabled"); got != "false" {
+		t.Errorf("future (>5m) payload overwrote auto_done_enabled: got %q", got)
+	}
+
+	// s2: Invalid lifecycle values must be dropped in ApplySyncState
+	tInvalid := t1.Add(30 * time.Second)
+	invalidValPayload := &SyncStatePayload{
+		SourceHost:             "host-c",
+		Timestamp:              time.Now().UTC(),
+		FleetSettingsUpdatedAt: tInvalid,
+		FleetSettings: map[string]string{
+			"auto_done_enabled":    "maybe",
+			"auto_done_hours":      "NaN",
+			"auto_archive_enabled": "yes",
+			"auto_archive_days":    "9999999",
+		},
+	}
+	if _, err := dbB.ApplySyncState(invalidValPayload); err != nil {
+		t.Fatalf("ApplySyncState invalid values: %v", err)
+	}
+	if got, _ := dbB.GetSetting("auto_done_hours"); got != "48" {
+		t.Errorf("invalid payload overwrote auto_done_hours: got %q", got)
+	}
+	if got, _ := dbB.GetSetting(fleetLifecycleUpdatedAtKey); got != t1.Format(time.RFC3339Nano) {
+		t.Errorf("all-invalid payload updated %s: got %q", fleetLifecycleUpdatedAtKey, got)
+	}
+
 	// Newer payload applies allowlisted keys and ignores non-allowlisted keys
 	t2 := t1.Add(time.Minute)
 	newerPayload := &SyncStatePayload{
@@ -717,6 +757,8 @@ func TestFleetLifecycleSettings_SyncCatchUpAndLWW(t *testing.T) {
 		FleetSettingsUpdatedAt: t2,
 		FleetSettings: map[string]string{
 			"auto_done_enabled": "true",
+			"auto_done_hours":   "+Inf",
+			"auto_archive_days": "0.0001",
 			"host_name":         "evil-overwrite",
 			"workspaces_root":   "/evil",
 			"typesafe_api_key":  "evil-key",
@@ -727,6 +769,12 @@ func TestFleetLifecycleSettings_SyncCatchUpAndLWW(t *testing.T) {
 	}
 	if got, _ := dbB.GetSetting("auto_done_enabled"); got != "true" {
 		t.Errorf("expected auto_done_enabled='true', got %q", got)
+	}
+	if got, _ := dbB.GetSetting("auto_done_hours"); got != "48" {
+		t.Errorf("invalid +Inf auto_done_hours must be dropped, got %q", got)
+	}
+	if got, _ := dbB.GetSetting("auto_archive_days"); got != "14" {
+		t.Errorf("invalid 0.0001 auto_archive_days must be dropped, got %q", got)
 	}
 	if got, _ := dbB.GetSetting(fleetLifecycleUpdatedAtKey); got != t2.Format(time.RFC3339Nano) {
 		t.Errorf("expected %s=%q, got %q", fleetLifecycleUpdatedAtKey, t2.Format(time.RFC3339Nano), got)

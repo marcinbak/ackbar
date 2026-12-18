@@ -911,10 +911,15 @@ func TestSettings_PropagateLifecycleSettingsToFleet(t *testing.T) {
 	receivedCount = 0
 	receivedMu.Unlock()
 
-	newerTS := time.Now().UTC().Add(1 * time.Hour).Format(time.RFC3339Nano)
+	newerTS := time.Now().UTC().Add(1 * time.Second).Format(time.RFC3339Nano)
 	propBody, _ := json.Marshal(map[string]string{
 		"auto_done_enabled":        "true",
 		"auto_done_hours":          "72",
+		"host_name":                "spoofed-host",
+		"display_name":             "Spoofed Display",
+		"workspaces_root":          "/tmp/spoof",
+		"typesafe_api_key":         "spoofed-key",
+		"web_theme":                "paper-light",
 		fleetLifecycleUpdatedAtKey: newerTS,
 	})
 	reqProp := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(propBody))
@@ -932,6 +937,22 @@ func TestSettings_PropagateLifecycleSettingsToFleet(t *testing.T) {
 	}
 	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
 		t.Errorf("expected %s=%q, got %q", fleetLifecycleUpdatedAtKey, newerTS, got)
+	}
+	// s4: Propagated POST must drop host-local / non-allowlisted keys
+	for _, k := range []string{"host_name", "display_name", "workspaces_root", "typesafe_api_key", "web_theme"} {
+		expected := ""
+		if k == "host_name" {
+			expected = "primary-mac"
+		} else if k == "display_name" {
+			expected = "Local Master"
+		} else if k == "workspaces_root" {
+			expected = "~/Ackbar/custom-ws"
+		} else if k == "typesafe_api_key" {
+			expected = "super-secret-key"
+		}
+		if got, _ := db.GetSetting(k); got != expected {
+			t.Errorf("propagated POST must not overwrite %s: want %q, got %q", k, expected, got)
+		}
 	}
 
 	time.Sleep(100 * time.Millisecond)
@@ -966,6 +987,79 @@ func TestSettings_PropagateLifecycleSettingsToFleet(t *testing.T) {
 		t.Errorf("stale propagation must not overwrite %s, got %q", fleetLifecycleUpdatedAtKey, got)
 	}
 
+	// s1 & s3: Propagated POST with missing, invalid, or >5m future timestamp must not apply lifecycle keys
+	for name, ts := range map[string]string{
+		"missing": "",
+		"invalid": "not-a-timestamp",
+		"future":  time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano),
+	} {
+		badTSMap := map[string]string{
+			"auto_done_enabled": "false",
+			"auto_done_hours":   "10",
+		}
+		if ts != "" {
+			badTSMap[fleetLifecycleUpdatedAtKey] = ts
+		}
+		badTSBody, _ := json.Marshal(badTSMap)
+		reqBadTS := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(badTSBody))
+		reqBadTS.Header.Set(settingsPropagatedHeader, "true")
+		wBadTS := httptest.NewRecorder()
+		s.handleSettings(wBadTS, reqBadTS)
+		if wBadTS.Code != http.StatusOK {
+			t.Fatalf("%s timestamp: expected 200 OK, got %d", name, wBadTS.Code)
+		}
+		if got, _ := db.GetSetting("auto_done_enabled"); got != "true" {
+			t.Errorf("%s timestamp must not apply auto_done_enabled, got %q", name, got)
+		}
+		if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+			t.Errorf("%s timestamp must not update %s, got %q", name, fleetLifecycleUpdatedAtKey, got)
+		}
+	}
+
+	// s2: Propagated POST drops invalid lifecycle values (NaN, +Inf, 9999999, 0.0001)
+	validNewerTS := time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339Nano)
+	for _, invalidHours := range []string{"NaN", "+Inf", "9999999", "0.0001"} {
+		badValBody, _ := json.Marshal(map[string]string{
+			"auto_done_hours":          invalidHours,
+			"auto_archive_days":        invalidHours,
+			"auto_done_enabled":        "maybe",
+			fleetLifecycleUpdatedAtKey: validNewerTS,
+		})
+		reqBadVal := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(badValBody))
+		reqBadVal.Header.Set(settingsPropagatedHeader, "true")
+		wBadVal := httptest.NewRecorder()
+		s.handleSettings(wBadVal, reqBadVal)
+		if wBadVal.Code != http.StatusOK {
+			t.Fatalf("propagated invalid value %q: expected 200 OK, got %d", invalidHours, wBadVal.Code)
+		}
+		if got, _ := db.GetSetting("auto_done_hours"); got != "72" {
+			t.Errorf("propagated invalid auto_done_hours=%q must be dropped, got %q", invalidHours, got)
+		}
+		if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+			t.Errorf("propagated all-invalid payload must not bump %s, got %q", fleetLifecycleUpdatedAtKey, got)
+		}
+	}
+
+	// s2: Non-propagated POST rejects invalid lifecycle values with 400 Bad Request
+	for _, invalidCase := range []map[string]string{
+		{"auto_done_enabled": "maybe"},
+		{"auto_archive_enabled": "yes"},
+		{"auto_done_hours": "NaN"},
+		{"auto_done_hours": "+Inf"},
+		{"auto_done_hours": "9999999"},
+		{"auto_done_hours": "0.0001"},
+		{"auto_archive_days": "9999999"},
+		{"auto_archive_days": "0.0001"},
+	} {
+		invalidBody, _ := json.Marshal(invalidCase)
+		reqInvalid := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(invalidBody))
+		wInvalid := httptest.NewRecorder()
+		s.handleSettings(wInvalid, reqInvalid)
+		if wInvalid.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request for %+v, got %d", invalidCase, wInvalid.Code)
+		}
+	}
+
 	// Direct non-propagated POST without lifecycle keys strips fleet_lifecycle_updated_at
 	spoofBody, _ := json.Marshal(map[string]string{
 		"hide_session_tabs":        "true",
@@ -979,5 +1073,75 @@ func TestSettings_PropagateLifecycleSettingsToFleet(t *testing.T) {
 	}
 	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
 		t.Errorf("non-lifecycle POST must not overwrite %s, got %q", fleetLifecycleUpdatedAtKey, got)
+	}
+
+	// n1: Non-propagated POST submitting unchanged lifecycle values alongside web_theme does NOT bump timestamp or propagate
+	receivedMu.Lock()
+	receivedBody = nil
+	receivedCount = 0
+	receivedMu.Unlock()
+
+	unchangedBody, _ := json.Marshal(map[string]string{
+		"web_theme":            "warm-dark",
+		"auto_done_enabled":    "TRUE",
+		"auto_done_hours":      "72",
+		"auto_archive_enabled": "false",
+		"auto_archive_days":    "14",
+	})
+	reqUnchanged := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(unchangedBody))
+	wUnchanged := httptest.NewRecorder()
+	s.handleSettings(wUnchanged, reqUnchanged)
+	if wUnchanged.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for unchanged lifecycle POST, got %d", wUnchanged.Code)
+	}
+	if got, _ := db.GetSetting(fleetLifecycleUpdatedAtKey); got != newerTS {
+		t.Errorf("unchanged lifecycle POST must not bump %s: want %q, got %q", fleetLifecycleUpdatedAtKey, newerTS, got)
+	}
+	time.Sleep(100 * time.Millisecond)
+	receivedMu.Lock()
+	unchangedPropagated := receivedCount
+	receivedMu.Unlock()
+	if unchangedPropagated != 0 {
+		t.Errorf("unchanged lifecycle POST must not propagate to peers, got %d calls", unchangedPropagated)
+	}
+
+	// n4: Partial lifecycle update propagates ALL 4 effective lifecycle keys
+	partialBody, _ := json.Marshal(map[string]string{
+		"auto_archive_days": "30",
+	})
+	reqPartial := httptest.NewRequest(http.MethodPost, "/v1/settings", bytes.NewReader(partialBody))
+	wPartial := httptest.NewRecorder()
+	s.handleSettings(wPartial, reqPartial)
+	if wPartial.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for partial lifecycle POST, got %d", wPartial.Code)
+	}
+	deadlinePartial := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlinePartial) {
+		receivedMu.Lock()
+		done := receivedCount > 0
+		receivedMu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	receivedMu.Lock()
+	partialRec := receivedBody
+	receivedMu.Unlock()
+	if partialRec == nil {
+		t.Fatalf("expected partial lifecycle update to propagate to peer")
+	}
+	for k, want := range map[string]string{
+		"auto_done_enabled":    "true",
+		"auto_done_hours":      "72",
+		"auto_archive_enabled": "false",
+		"auto_archive_days":    "30",
+	} {
+		if partialRec[k] != want {
+			t.Errorf("partial propagation key %s: want %q, got %q", k, want, partialRec[k])
+		}
+	}
+	if _, ok := parseSettingsTimestamp(partialRec[fleetLifecycleUpdatedAtKey]); !ok {
+		t.Errorf("expected valid %s in partial propagation, got %q", fleetLifecycleUpdatedAtKey, partialRec[fleetLifecycleUpdatedAtKey])
 	}
 }

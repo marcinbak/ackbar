@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -3626,6 +3628,7 @@ func sortTasksForPrimary(d *DB, cluster []*Task) {
 const (
 	settingsPropagatedHeader   = "X-Ackbar-Settings-Propagated"
 	fleetLifecycleUpdatedAtKey = "fleet_lifecycle_updated_at"
+	maxFleetLifecycleClockSkew = 5 * time.Minute
 )
 
 var fleetLifecycleSettingKeys = []string{
@@ -3644,6 +3647,32 @@ func isFleetLifecycleSettingKey(key string) bool {
 	return false
 }
 
+func validateFleetLifecycleSetting(key, val string) (string, bool) {
+	trimmed := strings.TrimSpace(val)
+	switch key {
+	case "auto_done_enabled", "auto_archive_enabled":
+		lower := strings.ToLower(trimmed)
+		if lower == "true" || lower == "false" {
+			return lower, true
+		}
+		return "", false
+	case "auto_done_hours":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 1 || v > 720 {
+			return "", false
+		}
+		return trimmed, true
+	case "auto_archive_days":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 1 || v > 365 {
+			return "", false
+		}
+		return trimmed, true
+	default:
+		return "", false
+	}
+}
+
 func parseSettingsTimestamp(raw string) (time.Time, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -3656,6 +3685,61 @@ func parseSettingsTimestamp(raw string) (time.Time, bool) {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+func isValidIncomingLifecycleTimestamp(ts time.Time, now time.Time) bool {
+	return !ts.IsZero() && !ts.After(now.Add(maxFleetLifecycleClockSkew))
+}
+
+func (d *DB) ApplyFleetLifecycleSettingsLWW(incoming map[string]string, incomingTS time.Time) (bool, error) {
+	if !isValidIncomingLifecycleTimestamp(incomingTS, time.Now().UTC()) {
+		return false, nil
+	}
+	filtered := make(map[string]string)
+	for _, k := range fleetLifecycleSettingKeys {
+		if raw, ok := incoming[k]; ok {
+			if norm, valid := validateFleetLifecycleSetting(k, raw); valid {
+				filtered[k] = norm
+			}
+		}
+	}
+	if len(filtered) == 0 {
+		return false, nil
+	}
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var localRaw string
+	err = tx.QueryRow("SELECT value FROM settings WHERE key = ?;", fleetLifecycleUpdatedAtKey).Scan(&localRaw)
+	if err != nil && err != sql.ErrNoRows {
+		return false, err
+	}
+	if err == nil {
+		if localTS, hasLocal := parseSettingsTimestamp(localRaw); hasLocal && !incomingTS.After(localTS) {
+			return false, nil
+		}
+	}
+
+	filtered[fleetLifecycleUpdatedAtKey] = incomingTS.UTC().Format(time.RFC3339Nano)
+	stmt, err := tx.Prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;")
+	if err != nil {
+		return false, err
+	}
+	defer stmt.Close()
+
+	for k, v := range filtered {
+		if _, err := stmt.Exec(k, v); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type SyncStatePayload struct {
@@ -3962,21 +4046,8 @@ func (d *DB) ApplySyncState(payload *SyncStatePayload) ([]*Session, error) {
 
 	// 7. Reconcile Fleet Lifecycle Settings via LWW
 	if len(payload.FleetSettings) > 0 && !payload.FleetSettingsUpdatedAt.IsZero() {
-		filtered := make(map[string]string)
-		for _, k := range fleetLifecycleSettingKeys {
-			if v, ok := payload.FleetSettings[k]; ok {
-				filtered[k] = v
-			}
-		}
-		if len(filtered) > 0 {
-			localRaw, _ := d.GetSetting(fleetLifecycleUpdatedAtKey)
-			localUpdatedAt, hasLocal := parseSettingsTimestamp(localRaw)
-			if !hasLocal || payload.FleetSettingsUpdatedAt.After(localUpdatedAt) {
-				filtered[fleetLifecycleUpdatedAtKey] = payload.FleetSettingsUpdatedAt.UTC().Format(time.RFC3339Nano)
-				if err := d.SetSettings(filtered); err != nil {
-					return updatedSessions, err
-				}
-			}
+		if _, err := d.ApplyFleetLifecycleSettingsLWW(payload.FleetSettings, payload.FleetSettingsUpdatedAt); err != nil {
+			return updatedSessions, err
 		}
 	}
 
