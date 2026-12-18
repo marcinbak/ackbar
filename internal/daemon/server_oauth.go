@@ -855,28 +855,31 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	view.Label = label
 
 	workspaceMode := strings.ToLower(strings.TrimSpace(r.PostFormValue("workspace_mode")))
-	rawSelectedWS := r.PostForm["workspace_id"]
-	selectedWS := make([]string, 0, len(rawSelectedWS))
-	selectedSet := make(map[string]bool, len(rawSelectedWS))
+	var selectedWS []string
+	selectedSet := make(map[string]bool)
 	unknownWS := false
-	for _, rawID := range rawSelectedWS {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
-		}
-		if _, ok := wsByID[id]; !ok {
-			unknownWS = true
-			continue
-		}
-		if !selectedSet[id] {
-			selectedSet[id] = true
-			selectedWS = append(selectedWS, id)
+	if workspaceMode == "selected" {
+		rawSelectedWS := r.PostForm["workspace_id"]
+		selectedWS = make([]string, 0, len(rawSelectedWS))
+		for _, rawID := range rawSelectedWS {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			if _, ok := wsByID[id]; !ok {
+				unknownWS = true
+				continue
+			}
+			if !selectedSet[id] {
+				selectedSet[id] = true
+				selectedWS = append(selectedWS, id)
+			}
 		}
 	}
 	for i := range view.Workspaces {
 		view.Workspaces[i].Checked = selectedSet[view.Workspaces[i].ID]
 	}
-	view.AllWorkspaces = len(selectedWS) == 0 && workspaceMode != "selected"
+	view.AllWorkspaces = workspaceMode != "selected"
 
 	if unknownWS {
 		view.ErrorMessage = "One or more selected workspaces do not exist."
@@ -1046,6 +1049,13 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Authorization code is invalid, expired, or already used")
 			return
+		}
+		if rec.CredentialID != "" {
+			active, credErr := s.db.IsMCPCredentialActive(rec.CredentialID)
+			if credErr != nil || !active {
+				writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Issuing credential has been revoked")
+				return
+			}
 		}
 		if rec.ClientID != clientID || rec.RedirectURI != redirectURI {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Client or redirect_uri mismatch")
@@ -1252,7 +1262,7 @@ func (s *Server) resolveWorkspaceIDs(rawRefs []string) ([]string, error) {
 	for _, raw := range rawRefs {
 		ref := strings.TrimSpace(raw)
 		if ref == "" {
-			continue
+			return nil, fmt.Errorf("allowed_workspaces entries cannot be empty")
 		}
 		var canonicalID string
 		if ws, ok := byID[ref]; ok {

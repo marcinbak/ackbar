@@ -774,6 +774,11 @@ func (s *Server) handleTaskPropose(w http.ResponseWriter, r *http.Request) {
 		log.Printf("warn: failed to fetch tasks for deduplication: %v", err)
 	} else {
 		for _, et := range existingTasks {
+			etGroup := strings.TrimSpace(et.GroupName)
+			inGroup := strings.TrimSpace(groupName)
+			if etGroup != "" && inGroup != "" && !strings.EqualFold(etGroup, inGroup) {
+				continue
+			}
 			if strings.EqualFold(strings.TrimSpace(et.Title), title) &&
 				strings.EqualFold(strings.TrimSpace(et.ProjectName), projectName) &&
 				(et.Status == "NEW" || et.Status == "IN_PROGRESS") {

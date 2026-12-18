@@ -1364,3 +1364,176 @@ func TestMCPCredentialsCRUDAndGrantManagement(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPReviewFixes_OAuthAndCredentials(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	wsPersonal := &Workspace{ID: "ws_personal", Name: "Personal"}
+	if err := db.CreateWorkspace(wsPersonal); err != nil {
+		t.Fatalf("CreateWorkspace Personal: %v", err)
+	}
+	wsWork := &Workspace{ID: "ws_work", Name: "Work"}
+	if err := db.CreateWorkspace(wsWork); err != nil {
+		t.Fatalf("CreateWorkspace Work: %v", err)
+	}
+
+	const daemonToken = "review-fixes-admin-token"
+	srv := NewServer(db)
+	srv.SetToken(daemonToken)
+	srv.SetPublicURL("https://ackbar.example.com")
+	mux := srv.Mux()
+
+	// Fix #9: Blank entries in allowed_workspaces must be rejected with 400 (not silently dropped).
+	for _, body := range []string{
+		`{"label":"Blank WS","scope":"ackbar:read","allowed_workspaces":[""]}`,
+		`{"label":"Whitespace WS","scope":"ackbar:read","allowed_workspaces":["   "]}`,
+		`{"label":"Mixed Blank WS","scope":"ackbar:read","allowed_workspaces":["Personal",""]}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/mcp/tokens", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+daemonToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /v1/mcp/tokens %s: expected 400, got %d (%s)", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Register OAuth client
+	redirectURI := "https://claude.ai/api/mcp/auth_callback"
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"client_name":"Claude","redirect_uris":["`+redirectURI+`"]}`))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, dcrReq)
+	var dcr struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &dcr)
+
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	challenge := pkceS256(verifier)
+
+	getCSRF := func() string {
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {dcr.ClientID},
+			"redirect_uri":          {redirectURI},
+			"scope":                 {"ackbar:read"},
+			"state":                 {"st-fix"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		}
+		gr := httptest.NewRecorder()
+		mux.ServeHTTP(gr, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		return extractCSRFToken(t, gr.Body.String())
+	}
+
+	// Fix #12: workspace_mode=all ignores stale workspace_id checkboxes.
+	csrf := getCSRF()
+	allVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-fix"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read"},
+		"workspace_mode":        {"all"},
+		"workspace_id":          {wsWork.ID},
+		"csrf_token":            {csrf},
+		"token":                 {daemonToken},
+		"action":                {"approve"},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(allVals.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("workspace_mode=all with stale checkbox: expected 302, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	codeAll := loc.Query().Get("code")
+
+	exch := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {codeAll},
+		"client_id":     {dcr.ClientID},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(exch.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token exchange failed: %d", rec.Code)
+	}
+	var allTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &allTok)
+	tokRec, _ := db.ValidateOAuthAccessToken(allTok.AccessToken, time.Now().Unix())
+	if tokRec == nil || len(tokRec.AllowedWorkspaces) != 0 {
+		t.Fatalf("expected workspace_mode=all to yield empty AllowedWorkspaces, got %+v", tokRec)
+	}
+
+	// Fix #6: Revoking an MCP credential invalidates pending oauth_auth_codes before exchange.
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/mcp/tokens", strings.NewReader(`{"label":"Pending Code Test","scope":"ackbar:read","allowed_workspaces":["Personal"]}`))
+	createReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	createReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, createReq)
+	var created struct {
+		Token      string        `json:"token"`
+		Credential MCPCredential `json:"credential"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	csrf = getCSRF()
+	credVals := url.Values{
+		"client_id":             {dcr.ClientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {"st-fix"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"scope":                 {"ackbar:read"},
+		"workspace_mode":        {"all"},
+		"csrf_token":            {csrf},
+		"token":                 {created.Token},
+		"action":                {"approve"},
+	}
+	postReq = httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(credVals.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", rec.Code)
+	}
+	locPending, _ := url.Parse(rec.Header().Get("Location"))
+	pendingCode := locPending.Query().Get("code")
+
+	// Revoke credential BEFORE exchanging pendingCode
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/mcp/tokens/"+created.Credential.ID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+daemonToken)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, delReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/mcp/tokens failed: %d", rec.Code)
+	}
+
+	// Exchanging pendingCode must fail with 400 invalid_grant
+	exch.Set("code", pendingCode)
+	tokReq = httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(exch.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, tokReq)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid_grant when exchanging auth code from revoked credential, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

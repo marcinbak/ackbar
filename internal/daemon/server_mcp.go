@@ -262,7 +262,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			localBaseURL = "http://" + addr.String()
 		}
 
-		enforcer := newMCPWorkspaceEnforcer(s.db, authAllowedWorkspaces(r.Context()))
+		wsRoot, _ := s.workspacesRoot()
+		enforcer := newMCPWorkspaceEnforcer(s.db, authAllowedWorkspaces(r.Context()), wsRoot)
+		if enforcer.restricted() && sessionID != "" {
+			if !enforcer.resolveSessionAllowed(r.Context(), s, localBaseURL, sessionID) {
+				sendMCPResult(w, req.ID, forbiddenWorkspaceResult(fmt.Sprintf("caller session %q is outside allowed workspaces or not found", sessionID)))
+				return
+			}
+		}
 		if denied := enforcer.checkToolCall(r.Context(), s, localBaseURL, params.Name, params.Arguments, sessionID); denied != nil {
 			sendMCPResult(w, req.ID, denied)
 			return

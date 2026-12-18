@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -24,11 +25,52 @@ type mcpWorkspaceEnforcer struct {
 	allowedNamesList     []string
 	allowedProjectIDs    map[string]bool
 	allowedProjectNames  map[string]bool
+	allKnownProjectNames map[string]bool
 	allowedSubprojectIDs map[string]bool
 	allowedDirs          []string
 }
 
-func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string) *mcpWorkspaceEnforcer {
+func canonicalizeScopePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if trimmed == "~" {
+				trimmed = home
+			} else {
+				trimmed = filepath.Join(home, trimmed[2:])
+			}
+		}
+	}
+	clean := filepath.Clean(trimmed)
+	if clean == "." || clean == "/" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	// Resolve symlinks on the deepest existing ancestor so a symlink inside an allowed
+	// directory pointing outside cannot escape even when the final leaf does not exist yet.
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+	return clean
+}
+
+func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string, workspacesRoot string) *mcpWorkspaceEnforcer {
 	e := &mcpWorkspaceEnforcer{
 		db:                   db,
 		isRestricted:         len(allowedWorkspaceIDs) > 0,
@@ -36,6 +78,7 @@ func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string) *mcpWorkspace
 		allowedNames:         make(map[string]string),
 		allowedProjectIDs:    make(map[string]bool),
 		allowedProjectNames:  make(map[string]bool),
+		allKnownProjectNames: make(map[string]bool),
 		allowedSubprojectIDs: make(map[string]bool),
 	}
 	if !e.isRestricted {
@@ -52,12 +95,8 @@ func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string) *mcpWorkspace
 
 	dirSet := make(map[string]bool)
 	addDir := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return
-		}
-		clean := filepath.Clean(trimmed)
-		if clean == "." || clean == "/" {
+		clean := canonicalizeScopePath(raw)
+		if clean == "" {
 			return
 		}
 		if !dirSet[clean] {
@@ -68,6 +107,11 @@ func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string) *mcpWorkspace
 
 	if workspaces, err := db.ListWorkspaces(true); err == nil {
 		for _, ws := range workspaces {
+			for _, p := range ws.Projects {
+				if pn := strings.ToLower(strings.TrimSpace(p.Name)); pn != "" {
+					e.allKnownProjectNames[pn] = true
+				}
+			}
 			if !e.allowedIDs[ws.ID] {
 				continue
 			}
@@ -84,10 +128,18 @@ func newMCPWorkspaceEnforcer(db *DB, allowedWorkspaceIDs []string) *mcpWorkspace
 				if pn := strings.ToLower(strings.TrimSpace(p.Name)); pn != "" {
 					e.allowedProjectNames[pn] = true
 				}
-				addDir(p.ProjectDir)
+				if strings.TrimSpace(p.ProjectDir) != "" {
+					addDir(p.ProjectDir)
+				} else if workspacesRoot != "" && wsName != "" && strings.TrimSpace(p.Name) != "" {
+					addDir(filepath.Join(workspacesRoot, wsName, strings.TrimSpace(p.Name)))
+				}
 				for _, sp := range p.Subprojects {
 					e.allowedSubprojectIDs[sp.ID] = true
-					addDir(sp.ProjectDir)
+					if strings.TrimSpace(sp.ProjectDir) != "" {
+						addDir(sp.ProjectDir)
+					} else if workspacesRoot != "" && wsName != "" && strings.TrimSpace(p.Name) != "" && strings.TrimSpace(sp.Name) != "" {
+						addDir(filepath.Join(workspacesRoot, wsName, strings.TrimSpace(p.Name), strings.TrimSpace(sp.Name)))
+					}
 				}
 			}
 		}
@@ -135,12 +187,8 @@ func (e *mcpWorkspaceEnforcer) matchesDirectory(dir string) bool {
 	if !e.restricted() {
 		return true
 	}
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		return false
-	}
-	clean := filepath.Clean(trimmed)
-	if clean == "." || clean == "/" {
+	clean := canonicalizeScopePath(dir)
+	if clean == "" {
 		return false
 	}
 	for _, allowed := range e.allowedDirs {
@@ -149,6 +197,53 @@ func (e *mcpWorkspaceEnforcer) matchesDirectory(dir string) bool {
 		}
 	}
 	return false
+}
+
+func (e *mcpWorkspaceEnforcer) validateProjectArg(raw string) bool {
+	if !e.restricted() {
+		return true
+	}
+	cleaned := strings.Trim(strings.TrimSpace(raw), "/")
+	if cleaned == "" {
+		return true
+	}
+	if strings.Contains(cleaned, "/") {
+		return e.matchesNodePath(cleaned)
+	}
+	lower := strings.ToLower(cleaned)
+	if e.allKnownProjectNames[lower] {
+		return e.allowedProjectNames[lower]
+	}
+	return true
+}
+
+func mcpArgBool(m map[string]any, key string) (bool, bool) {
+	if m == nil {
+		return false, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false, false
+	}
+	switch val := v.(type) {
+	case bool:
+		return val, true
+	case string:
+		s := strings.ToLower(strings.TrimSpace(val))
+		if s == "true" || s == "1" || s == "yes" {
+			return true, true
+		}
+		if s == "false" || s == "0" || s == "no" {
+			return false, true
+		}
+	case float64:
+		return val != 0, true
+	case int:
+		return val != 0, true
+	case int64:
+		return val != 0, true
+	}
+	return false, false
 }
 
 func (e *mcpWorkspaceEnforcer) matchesEntity(workspaceID, projectID, subprojectID, nodePath string) bool {
@@ -305,7 +400,13 @@ func (e *mcpWorkspaceEnforcer) resolveSessionAllowed(ctx context.Context, s *Ser
 	if sessionID == "" {
 		return false
 	}
-	if e.db != nil {
+	isRemoteQualified := false
+	if parts := strings.SplitN(sessionID, ":", 3); len(parts) == 3 && strings.TrimSpace(parts[1]) != "" {
+		if s != nil && !s.isLocalHost(parts[1]) {
+			isRemoteQualified = true
+		}
+	}
+	if !isRemoteQualified && e.db != nil {
 		if sess, err := e.db.GetSession(sessionID); err == nil && sess != nil {
 			return e.matchesSession(sess)
 		}
@@ -361,10 +462,20 @@ func (e *mcpWorkspaceEnforcer) checkToolCall(ctx context.Context, s *Server, loc
 		return nil
 
 	case "get_current_task":
-		if wt := mcpArgString(args, "worktree_path"); wt != "" && e.db != nil {
-			if task, err := e.db.GetTaskByWorktree(wt); err == nil && task != nil && !e.matchesTask(task) {
-				return forbiddenWorkspaceResult("task for worktree_path is outside allowed workspaces")
+		wt := mcpArgString(args, "worktree_path")
+		if wt != "" {
+			if !e.matchesDirectory(wt) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("worktree_path %q does not belong to an allowed workspace", wt))
 			}
+			if e.db != nil {
+				if task, err := e.db.GetTaskByWorktree(wt); err == nil && task != nil && !e.matchesTask(task) {
+					return forbiddenWorkspaceResult("task for worktree_path is outside allowed workspaces")
+				}
+			}
+			return nil
+		}
+		if headerSessionID == "" {
+			return forbiddenWorkspaceResult("workspace-scoped token requires an explicit worktree_path or session_id for get_current_task")
 		}
 		return nil
 
@@ -425,8 +536,14 @@ func (e *mcpWorkspaceEnforcer) checkToolCall(ctx context.Context, s *Server, loc
 			strings.TrimSpace(sess.ProjectID) != "" ||
 			strings.TrimSpace(sess.SubprojectID) != "" ||
 			strings.TrimSpace(sess.NodePath) != ""
-		if hasExistingBinding && !e.matchesSession(sess) {
-			return forbiddenWorkspaceResult(fmt.Sprintf("session %q is bound to a disallowed workspace", sessionID))
+		if hasExistingBinding {
+			if !e.matchesSession(sess) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("session %q is bound to a disallowed workspace", sessionID))
+			}
+		} else {
+			if sess.IsSupervisor || strings.TrimSpace(sess.Cwd) == "" || !e.matchesDirectory(sess.Cwd) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("unbound session %q cannot be bound by a workspace-scoped token", sessionID))
+			}
 		}
 		return nil
 
@@ -444,6 +561,19 @@ func (e *mcpWorkspaceEnforcer) checkToolCall(ctx context.Context, s *Server, loc
 				if val := mcpArgString(args, key); val != "" && !e.matchesNodePath(val) {
 					return forbiddenWorkspaceResult(fmt.Sprintf("%s %q is outside allowed workspaces", key, val))
 				}
+			}
+			for _, key := range []string{"project_name", "project"} {
+				if val := mcpArgString(args, key); val != "" && !e.validateProjectArg(val) {
+					return forbiddenWorkspaceResult(fmt.Sprintf("%s %q is outside allowed workspaces", key, val))
+				}
+			}
+		}
+		if toolName == "attach_deliverable" {
+			if fp := mcpArgString(args, "file_path"); fp != "" && !e.matchesDirectory(fp) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("file_path %q does not belong to an allowed workspace", fp))
+			}
+			if host := mcpArgString(args, "host"); host != "" && (s == nil || !s.isLocalHost(host)) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("host %q is not permitted for workspace-scoped attach_deliverable", host))
 			}
 		}
 		return nil
@@ -493,6 +623,10 @@ func (e *mcpWorkspaceEnforcer) checkToolCall(ctx context.Context, s *Server, loc
 }
 
 func (e *mcpWorkspaceEnforcer) checkSpawnSession(args map[string]any) *mcp.CallToolResult {
+	if isSup, _ := mcpArgBool(args, "is_supervisor"); isSup {
+		return forbiddenWorkspaceResult("workspace-scoped tokens cannot spawn supervisor sessions")
+	}
+
 	hasTarget := false
 
 	if wsID := mcpArgString(args, "workspace_id"); wsID != "" {
@@ -526,7 +660,6 @@ func (e *mcpWorkspaceEnforcer) checkSpawnSession(args map[string]any) *mcp.CallT
 		}
 	}
 	if taskID := mcpArgString(args, "task_id"); taskID != "" {
-		hasTarget = true
 		if e.db == nil {
 			return forbiddenWorkspaceResult("cannot verify task_id workspace")
 		}
@@ -544,13 +677,43 @@ func (e *mcpWorkspaceEnforcer) checkSpawnSession(args map[string]any) *mcp.CallT
 
 func (e *mcpWorkspaceEnforcer) checkCreateTask(args map[string]any) *mcp.CallToolResult {
 	hasTarget := false
+	hasAutoStartTarget := false
 
-	for _, key := range []string{"project_node_path", "node_path", "group_name", "group", "repo_node_path"} {
+	if wsID := mcpArgString(args, "workspace_id"); wsID != "" {
+		hasTarget = true
+		hasAutoStartTarget = true
+		if !e.matchesWorkspaceID(wsID) {
+			return forbiddenWorkspaceResult(fmt.Sprintf("workspace_id %q is outside allowed workspaces", wsID))
+		}
+	}
+	if pID := mcpArgString(args, "project_id"); pID != "" {
+		hasTarget = true
+		hasAutoStartTarget = true
+		if !e.allowedProjectIDs[pID] {
+			return forbiddenWorkspaceResult(fmt.Sprintf("project_id %q is outside allowed workspaces", pID))
+		}
+	}
+
+	for _, key := range []string{"project_node_path", "node_path", "repo_node_path"} {
+		if val := mcpArgString(args, key); val != "" {
+			hasTarget = true
+			hasAutoStartTarget = true
+			if !e.matchesNodePath(val) {
+				return forbiddenWorkspaceResult(fmt.Sprintf("%s %q is outside allowed workspaces", key, val))
+			}
+		}
+	}
+	for _, key := range []string{"group_name", "group"} {
 		if val := mcpArgString(args, key); val != "" {
 			hasTarget = true
 			if !e.matchesNodePath(val) {
 				return forbiddenWorkspaceResult(fmt.Sprintf("%s %q is outside allowed workspaces", key, val))
 			}
+		}
+	}
+	for _, key := range []string{"project_name", "project"} {
+		if val := mcpArgString(args, key); val != "" && !e.validateProjectArg(val) {
+			return forbiddenWorkspaceResult(fmt.Sprintf("%s %q is outside allowed workspaces", key, val))
 		}
 	}
 
@@ -570,6 +733,7 @@ func (e *mcpWorkspaceEnforcer) checkCreateTask(args map[string]any) *mcp.CallToo
 				continue
 			}
 			hasTarget = true
+			hasAutoStartTarget = true
 			if !e.matchesNodePath(repoPath) {
 				return forbiddenWorkspaceResult(fmt.Sprintf("repo %q is outside allowed workspaces", repoPath))
 			}
@@ -578,6 +742,9 @@ func (e *mcpWorkspaceEnforcer) checkCreateTask(args map[string]any) *mcp.CallToo
 
 	if !hasTarget {
 		return forbiddenWorkspaceResult("workspace-scoped token requires an explicit allowed group_name, project_node_path, or repos")
+	}
+	if autoStart, _ := mcpArgBool(args, "auto_start"); autoStart && !hasAutoStartTarget {
+		return forbiddenWorkspaceResult("auto_start requires an explicit allowed repo_node_path, repos, project_node_path, project_id, or workspace_id")
 	}
 	return nil
 }
@@ -590,6 +757,9 @@ func (e *mcpWorkspaceEnforcer) checkProposeTask(args map[string]any) *mcp.CallTo
 	projectName := mcpArgString(args, "project_name")
 	if projectName == "" {
 		projectName = mcpArgString(args, "project")
+	}
+	if projectName != "" && !e.validateProjectArg(projectName) {
+		return forbiddenWorkspaceResult(fmt.Sprintf("project_name %q is outside allowed workspaces", projectName))
 	}
 	if groupName == "" && strings.Contains(projectName, "/") {
 		groupName = strings.SplitN(strings.Trim(projectName, "/"), "/", 2)[0]
@@ -637,7 +807,7 @@ func (e *mcpWorkspaceEnforcer) checkCreateNote(args map[string]any) *mcp.CallToo
 }
 
 func (e *mcpWorkspaceEnforcer) executeScopedStandup(s *Server, args map[string]any) (*mcp.CallToolResult, bool) {
-	if !e.restricted() || mcpArgString(args, "group") != "" {
+	if !e.restricted() {
 		return nil, false
 	}
 	days := 1
@@ -649,7 +819,18 @@ func (e *mcpWorkspaceEnforcer) executeScopedStandup(s *Server, args map[string]a
 			}
 		}
 	}
-	if len(e.allowedNamesList) == 0 {
+
+	var targetGroups []string
+	if group := mcpArgString(args, "group"); group != "" {
+		if !e.matchesNodePath(group) {
+			return forbiddenWorkspaceResult(fmt.Sprintf("group %q is outside allowed workspaces", group)), true
+		}
+		targetGroups = []string{group}
+	} else {
+		targetGroups = e.allowedNamesList
+	}
+
+	if len(targetGroups) == 0 {
 		return &mcp.CallToolResult{
 			Content: []mcp.ToolContent{{Type: "text", Text: "No allowed workspaces available for standup report."}},
 		}, true
@@ -657,7 +838,7 @@ func (e *mcpWorkspaceEnforcer) executeScopedStandup(s *Server, args map[string]a
 
 	var mdParts []string
 	var spokenParts []string
-	for _, wsName := range e.allowedNamesList {
+	for _, wsName := range targetGroups {
 		report, err := s.BuildStandupReport(wsName, days)
 		if err != nil {
 			return &mcp.CallToolResult{
@@ -699,6 +880,25 @@ func (e *mcpWorkspaceEnforcer) wrapTransport(base http.RoundTripper) http.RoundT
 }
 
 func (rt *mcpScopeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	callerRetroLimit := 0
+	if req.Method == http.MethodGet && req.URL.Path == "/v1/retros" {
+		callerRetroLimit = 20
+		q := req.URL.Query()
+		if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
+				callerRetroLimit = n
+			}
+		}
+		upstreamLimit := 500
+		if callerRetroLimit > upstreamLimit {
+			upstreamLimit = callerRetroLimit
+		}
+		clonedReq := req.Clone(req.Context())
+		q.Set("limit", strconv.Itoa(upstreamLimit))
+		clonedReq.URL.RawQuery = q.Encode()
+		req = clonedReq
+	}
+
 	resp, err := rt.base.RoundTrip(req)
 	if err != nil || resp == nil || req.Method != http.MethodGet || resp.StatusCode != http.StatusOK {
 		return resp, err
@@ -762,6 +962,9 @@ func (rt *mcpScopeRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 					if rMap, ok := item.(map[string]any); ok && rt.enforcer.matchesRetroMap(rMap) {
 						kept = append(kept, rMap)
 					}
+				}
+				if callerRetroLimit > 0 && len(kept) > callerRetroLimit {
+					kept = kept[:callerRetroLimit]
 				}
 				obj["retros"] = kept
 				if _, hasCount := obj["count"]; hasCount {

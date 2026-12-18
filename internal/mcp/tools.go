@@ -1724,15 +1724,20 @@ func executeMergePR(ctx context.Context, client *DaemonClient, args map[string]a
 
 func executeGetStandup(ctx context.Context, client *DaemonClient, args map[string]any) (*CallToolResult, error) {
 	group := getString(args, "group")
-	days := getString(args, "days")
-	if days == "" {
-		days = "1"
+	days := getInt(args, "days", 1)
+	if days <= 0 {
+		days = 1
+	} else if days > 60 {
+		days = 60
 	}
 
-	endpoint := fmt.Sprintf("/v1/standup?format=json&days=%s", days)
+	v := url.Values{}
+	v.Set("format", "json")
+	v.Set("days", fmt.Sprintf("%d", days))
 	if group != "" {
-		endpoint += "&group=" + group
+		v.Set("group", group)
 	}
+	endpoint := "/v1/standup?" + v.Encode()
 
 	var report map[string]any
 	if err := client.doRequest(ctx, http.MethodGet, endpoint, nil, &report); err != nil {

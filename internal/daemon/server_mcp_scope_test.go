@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -381,5 +383,362 @@ func TestMCPWorkspaceScopeEnforcement(t *testing.T) {
 	txt := resultText(res)
 	if res.IsError || !strings.Contains(txt, "Personal") || !strings.Contains(txt, "Work") {
 		t.Fatalf("unrestricted master token should see both workspaces, got: %s", txt)
+	}
+}
+
+func TestMCPReviewFixes_WorkspaceScopeHardening(t *testing.T) {
+	t.Setenv("ACKBAR_TOKEN", "")
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	tmpBase := t.TempDir()
+	personalDir := filepath.Join(tmpBase, "personal", "ackbar")
+	workDir := filepath.Join(tmpBase, "work", "secretapp")
+	outsideDir := filepath.Join(tmpBase, "outside")
+	for _, d := range []string{personalDir, workDir, outsideDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", d, err)
+		}
+	}
+	// Symlink inside personalDir pointing outside
+	escapeLink := filepath.Join(personalDir, "escape_link")
+	if err := os.Symlink(outsideDir, escapeLink); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	personalDoc := filepath.Join(personalDir, "plan.md")
+	_ = os.WriteFile(personalDoc, []byte("# Plan"), 0644)
+	outsideDoc := filepath.Join(outsideDir, "secret.md")
+	_ = os.WriteFile(outsideDoc, []byte("# Secret"), 0644)
+
+	wsPersonal := &Workspace{ID: "ws_personal", Name: "Personal"}
+	if err := db.CreateWorkspace(wsPersonal); err != nil {
+		t.Fatalf("CreateWorkspace Personal: %v", err)
+	}
+	wsWork := &Workspace{ID: "ws_work", Name: "Work"}
+	if err := db.CreateWorkspace(wsWork); err != nil {
+		t.Fatalf("CreateWorkspace Work: %v", err)
+	}
+
+	projPersonal := &Project{
+		ID:          "proj_personal_ackbar",
+		WorkspaceID: wsPersonal.ID,
+		Name:        "Ackbar",
+		ProjectDir:  personalDir,
+	}
+	if err := db.CreateProject(projPersonal); err != nil {
+		t.Fatalf("CreateProject Personal/Ackbar: %v", err)
+	}
+	projManaged := &Project{
+		ID:          "proj_personal_managed",
+		WorkspaceID: wsPersonal.ID,
+		Name:        "ManagedProj",
+		ProjectDir:  "",
+	}
+	if err := db.CreateProject(projManaged); err != nil {
+		t.Fatalf("CreateProject Personal/ManagedProj: %v", err)
+	}
+	projWork := &Project{
+		ID:          "proj_work_secret",
+		WorkspaceID: wsWork.ID,
+		Name:        "SecretApp",
+		ProjectDir:  workDir,
+	}
+	if err := db.CreateProject(projWork); err != nil {
+		t.Fatalf("CreateProject Work/SecretApp: %v", err)
+	}
+
+	now := time.Now().UTC()
+	sessPersonal := &Session{
+		ID:          "claude-code:local:nat-p1",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "nat-p1",
+		Name:        "Personal Session",
+		Cwd:         personalDir,
+		WorkspaceID: wsPersonal.ID,
+		ProjectID:   projPersonal.ID,
+		NodePath:    "Personal/Ackbar",
+		State:       StateIdle,
+		Managed:     true,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	sessWork := &Session{
+		ID:          "claude-code:local:nat-w1",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "nat-w1",
+		Name:        "Work Session",
+		Cwd:         workDir,
+		WorkspaceID: wsWork.ID,
+		ProjectID:   projWork.ID,
+		NodePath:    "Work/SecretApp",
+		State:       StateIdle,
+		Managed:     true,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	sessUnboundForeign := &Session{
+		ID:          "sess-unbound-foreign",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "nat-uf1",
+		Cwd:         workDir,
+		State:       StateIdle,
+		Managed:     true,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	sessUnboundGlobalSup := &Session{
+		ID:           "sess-unbound-sup",
+		Agent:        "claude-code",
+		Host:         "local",
+		NativeID:     "nat-us1",
+		Cwd:          personalDir,
+		IsSupervisor: true,
+		State:        StateIdle,
+		Managed:      true,
+		StartedAt:    now,
+		LastEventAt:  now,
+	}
+	sessUnboundPersonal := &Session{
+		ID:          "sess-unbound-personal",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "nat-up1",
+		Cwd:         personalDir,
+		State:       StateIdle,
+		Managed:     true,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	for _, sRec := range []*Session{sessPersonal, sessWork, sessUnboundForeign, sessUnboundGlobalSup, sessUnboundPersonal} {
+		if err := db.SaveSession(sRec); err != nil {
+			t.Fatalf("SaveSession %s: %v", sRec.ID, err)
+		}
+	}
+
+	taskPersonal := &Task{
+		ID:           "task-p1",
+		Title:        "Shared Bug Title",
+		GroupName:    "Personal",
+		ProjectName:  "Ackbar",
+		WorktreePath: personalDir,
+		Status:       "IN_PROGRESS",
+		Substatus:    "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	taskWork := &Task{
+		ID:           "task-w1",
+		Title:        "Work Secret Task",
+		GroupName:    "Work",
+		ProjectName:  "SecretApp",
+		WorktreePath: workDir,
+		Status:       "IN_PROGRESS",
+		Substatus:    "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	taskWorkDup := &Task{
+		ID:          "task-w-dup",
+		Title:       "Cross Workspace Dedup Test",
+		GroupName:   "Work",
+		ProjectName: "General",
+		Status:      "NEW",
+		Substatus:   "discovered",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	for _, tk := range []*Task{taskPersonal, taskWork, taskWorkDup} {
+		if err := db.CreateTask(tk); err != nil {
+			t.Fatalf("CreateTask %s: %v", tk.ID, err)
+		}
+	}
+
+	// Fix #10 setup: 1 older Personal retro + 2 newer Work retros
+	retros := []*TaskDeliverable{
+		{ID: "del-p-old", TaskID: taskPersonal.ID, Kind: "retro", Title: "Personal Old Retro", Host: "local", ContentMD: "p", CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)},
+		{ID: "del-w-new1", TaskID: taskWork.ID, Kind: "retro", Title: "Work New Retro 1", Host: "local", ContentMD: "w1", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour)},
+		{ID: "del-w-new2", TaskID: taskWork.ID, Kind: "retro", Title: "Work New Retro 2", Host: "local", ContentMD: "w2", CreatedAt: now.Add(-1 * time.Hour), UpdatedAt: now.Add(-1 * time.Hour)},
+	}
+	for _, d := range retros {
+		if err := db.InsertTaskDeliverable(d); err != nil {
+			t.Fatalf("InsertTaskDeliverable %s: %v", d.ID, err)
+		}
+	}
+
+	const daemonToken = "hardening-master-token"
+	srv := NewServer(db)
+	srv.SetToken(daemonToken)
+	ts := httptest.NewServer(srv.Mux())
+	defer ts.Close()
+
+	mcpToken := "ackbar_mcp_hardening_0123456789abcdef0123456789abcdef01234567"
+	if err := db.CreateMCPCredential(mcpToken, &MCPCredential{
+		ID:                "cred_hardening_1",
+		TokenPrefix:       mcpToken[:16],
+		Label:             "Hardening Personal",
+		Scope:             OAuthDefaultScopes,
+		AllowedWorkspaces: []string{wsPersonal.ID},
+		CreatedAt:         now.Unix(),
+	}); err != nil {
+		t.Fatalf("CreateMCPCredential: %v", err)
+	}
+
+	callToolWithHeader := func(bearer, toolName string, args map[string]any, headerSessID string) mcp.CallToolResult {
+		t.Helper()
+		payload := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": toolName, "arguments": args},
+		}
+		raw, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/mcp", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		if headerSessID != "" {
+			req.Header.Set("X-Ackbar-Session-ID", headerSessID)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("HTTP %s failed: %v", toolName, err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var env struct {
+			Result mcp.CallToolResult `json:"result"`
+		}
+		_ = json.Unmarshal(body, &env)
+		return env.Result
+	}
+	callTool := func(toolName string, args map[string]any) mcp.CallToolResult {
+		return callToolWithHeader(mcpToken, toolName, args, "")
+	}
+	resText := func(res mcp.CallToolResult) string {
+		if len(res.Content) == 0 {
+			return ""
+		}
+		return res.Content[0].Text
+	}
+
+	// Fix #1: attach_deliverable rejects foreign file_path, symlink escape, and remote host; allows local personal file
+	for _, args := range []map[string]any{
+		{"task_id": taskPersonal.ID, "file_path": outsideDoc},
+		{"task_id": taskPersonal.ID, "file_path": filepath.Join(escapeLink, "secret.md")},
+		{"task_id": taskPersonal.ID, "file_path": filepath.Join(escapeLink, "nonexistent.md")},
+		{"task_id": taskPersonal.ID, "content_md": "ok", "host": "remote-host"},
+	} {
+		res := callTool("attach_deliverable", args)
+		if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+			t.Fatalf("Fix #1: expected forbidden_workspace for attach_deliverable %v, got: %+v", args, res)
+		}
+	}
+	res := callTool("attach_deliverable", map[string]any{"task_id": taskPersonal.ID, "file_path": personalDoc, "host": "local"})
+	if res.IsError {
+		t.Fatalf("Fix #1: expected in-scope attach_deliverable to succeed, got: %s", resText(res))
+	}
+
+	// Fix #2: get_standup_report query injection blocked / routed safely
+	res = callTool("get_standup_report", map[string]any{"group": "Personal", "days": "1&group=Work"})
+	if res.IsError || strings.Contains(resText(res), "Work Secret Task") {
+		t.Fatalf("Fix #2: standup leaked Work task or errored: err=%v text=%s", res.IsError, resText(res))
+	}
+
+	// Fix #3: project_name / project validation on update_task, create_task, propose_task
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"update_task", map[string]any{"task_id": taskPersonal.ID, "project_name": "SecretApp"}},
+		{"update_task", map[string]any{"task_id": taskPersonal.ID, "project": "Work/SecretApp"}},
+		{"create_task", map[string]any{"title": "T", "group_name": "Personal", "project_name": "SecretApp"}},
+		{"propose_task", map[string]any{"title": "T", "group_name": "Personal", "project_name": "SecretApp"}},
+	} {
+		res = callTool(tc.tool, tc.args)
+		if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+			t.Fatalf("Fix #3: expected forbidden_workspace for %s %v, got: %+v", tc.tool, tc.args, res)
+		}
+	}
+
+	// Fix #4: bind_supervisor_session rejects unbound foreign-cwd & global supervisor; allows unbound personal cwd
+	for _, sid := range []string{sessUnboundForeign.ID, sessUnboundGlobalSup.ID} {
+		res = callTool("bind_supervisor_session", map[string]any{"session_id": sid, "node_path": "Personal/Ackbar"})
+		if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+			t.Fatalf("Fix #4: expected forbidden_workspace for bind_supervisor_session %s, got: %+v", sid, res)
+		}
+	}
+	res = callTool("bind_supervisor_session", map[string]any{"session_id": sessUnboundPersonal.ID, "node_path": "Personal/Ackbar"})
+	if strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("Fix #4: expected unbound personal-dir session to pass workspace check, got: %s", resText(res))
+	}
+	// X-Ackbar-Session-ID targeting Work session rejected
+	res = callToolWithHeader(mcpToken, "list_hosts", map[string]any{}, sessWork.ID)
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("Fix #4: expected forbidden_workspace for X-Ackbar-Session-ID=%s, got: %+v", sessWork.ID, res)
+	}
+
+	// Fix #5: symlink escape, is_supervisor, task_id-only spawn, auto_start without repo/project target, managed checkout path
+	for _, args := range []map[string]any{
+		{"node_path": "Personal/Ackbar", "is_supervisor": true},
+		{"task_id": taskPersonal.ID},
+		{"directory": escapeLink},
+		{"directory": filepath.Join(escapeLink, "sub")},
+	} {
+		res = callTool("spawn_session", args)
+		if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+			t.Fatalf("Fix #5: expected forbidden_workspace for spawn_session %v, got: %+v", args, res)
+		}
+	}
+	res = callTool("create_task", map[string]any{"title": "AutoStart Only Group", "group_name": "Personal", "auto_start": true})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("Fix #5: expected forbidden_workspace for auto_start with group_name only, got: %+v", res)
+	}
+	wsRoot, _ := srv.workspacesRoot()
+	enforcer := newMCPWorkspaceEnforcer(db, []string{wsPersonal.ID}, wsRoot)
+	if wsRoot != "" && !enforcer.matchesDirectory(filepath.Join(wsRoot, "Personal", "ManagedProj")) {
+		t.Fatalf("Fix #5: expected managed checkout path under workspacesRoot to be allowed")
+	}
+
+	// Fix #7: remote-qualified session_id does not collide with local native_id
+	if enforcer.resolveSessionAllowed(t.Context(), srv, ts.URL, "claude-code:remotebox:nat-p1") {
+		t.Fatalf("Fix #7: expected remote-qualified session_id to skip local native_id match")
+	}
+
+	// Fix #8: propose_task does not deduplicate across different workspaces
+	res = callTool("propose_task", map[string]any{
+		"title":        "Cross Workspace Dedup Test",
+		"group_name":   "Personal",
+		"project_name": "General",
+	})
+	if res.IsError {
+		t.Fatalf("Fix #8: propose_task failed: %s", resText(res))
+	}
+	if strings.Contains(resText(res), taskWorkDup.ID) || !strings.Contains(resText(res), `"group_name": "Personal"`) {
+		t.Fatalf("Fix #8: propose_task deduplicated against Work task instead of creating Personal task: %s", resText(res))
+	}
+
+	// Fix #10: list_retros with limit=1 returns Personal retro even when 2 newer Work retros exist
+	res = callTool("list_retros", map[string]any{"limit": 1})
+	if res.IsError || !strings.Contains(resText(res), "del-p-old") || strings.Contains(resText(res), "del-w-new") {
+		t.Fatalf("Fix #10: expected list_retros(limit=1) to return Personal retro, got: err=%v text=%s", res.IsError, resText(res))
+	}
+
+	// Fix #11: get_current_task rejects omitted worktree_path+session_id and foreign worktree_path; allows personal worktree_path
+	res = callTool("get_current_task", map[string]any{})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("Fix #11: expected forbidden_workspace for get_current_task without worktree_path/session_id, got: %+v", res)
+	}
+	res = callTool("get_current_task", map[string]any{"worktree_path": workDir})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("Fix #11: expected forbidden_workspace for get_current_task with workDir, got: %+v", res)
+	}
+	res = callTool("get_current_task", map[string]any{"worktree_path": personalDir})
+	if res.IsError || !strings.Contains(resText(res), taskPersonal.ID) {
+		t.Fatalf("Fix #11: expected get_current_task with personalDir to return %s, got: %+v", taskPersonal.ID, res)
 	}
 }

@@ -686,6 +686,9 @@ func (d *DB) RevokeMCPCredential(id string) (bool, int64, error) {
 	if _, err := tx.Exec(`UPDATE mcp_credentials SET revoked = 1 WHERE id = ?`, id); err != nil {
 		return false, 0, err
 	}
+	if _, err := tx.Exec(`UPDATE oauth_auth_codes SET used = 1 WHERE credential_id = ?`, id); err != nil {
+		return false, 0, err
+	}
 	res, err := tx.Exec(`UPDATE oauth_tokens SET revoked = 1 WHERE revoked = 0 AND credential_id = ?`, id)
 	if err != nil {
 		return false, 0, err
@@ -699,6 +702,21 @@ func (d *DB) RevokeMCPCredential(id string) (bool, int64, error) {
 		return false, 0, err
 	}
 	return true, revokedOAuth, nil
+}
+
+func (d *DB) IsMCPCredentialActive(id string) (bool, error) {
+	if d == nil || d.db == nil {
+		return false, errors.New("database not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	var count int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM mcp_credentials WHERE id = ? AND revoked = 0`, id).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (d *DB) TouchOAuthTokenLastUsed(tokenHash string, now int64) {
