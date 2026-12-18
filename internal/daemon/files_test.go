@@ -2275,4 +2275,128 @@ func TestHandleFileExists(t *testing.T) {
 			t.Fatalf("expected cancelled context to avoid scanning and return empty map, got scans=%d res=%v", scanCalls, cancelledRes)
 		}
 	})
+
+	t.Run("chained_dangling_symlinks_loop_and_deleted_cwd_bounds", func(t *testing.T) {
+		hop2 := filepath.Join(workDir, "hop2")
+		hop1 := filepath.Join(workDir, "hop1")
+		_ = os.Remove(hop1)
+		_ = os.Remove(hop2)
+		if err := os.Symlink("/etc/nonexistent-chained-target", hop2); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(hop2, hop1); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(hop1, sess, "", fakeHome); err == nil {
+			t.Fatalf("expected chained dangling symlink hop1 -> hop2 -> /etc/nonexistent to fail validation")
+		}
+		if err := validatePermittedFilePath(filepath.Join(hop1, "child.txt"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected leaf under chained dangling symlink to fail validation")
+		}
+
+		loopA := filepath.Join(workDir, "loopA")
+		loopB := filepath.Join(workDir, "loopB")
+		_ = os.Remove(loopA)
+		_ = os.Remove(loopB)
+		if err := os.Symlink(loopB, loopA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loopA, loopB); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(loopA, sess, "", fakeHome); err == nil {
+			t.Fatalf("expected symlink loop to fail closed")
+		}
+
+		// ENOTDIR under symlink pointing to regular file outside permitted roots must be rejected.
+		fileEscape := filepath.Join(workDir, "file-escape")
+		_ = os.Remove(fileEscape)
+		if err := os.Symlink("/etc/hosts", fileEscape); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePermittedFilePath(filepath.Join(fileEscape, "sub"), sess, "", fakeHome); err == nil {
+			t.Fatalf("expected ENOTDIR under symlinked /etc/hosts to fail validation")
+		}
+
+		// Deleted session Cwd outside $HOME/temp roots must stop ancestor walk at permitted root boundary (404, not 403).
+		deletedSess := &Session{
+			ID:    "claude-code:local:deleted-cwd",
+			Agent: "claude-code",
+			Host:  "local",
+			Cwd:   "/srv/deleted-ackbar-repo",
+		}
+		_ = db.SaveSession(deletedSess)
+		if err := validatePermittedFilePath("/srv/deleted-ackbar-repo/missing.png", deletedSess, "", fakeHome); err != nil {
+			t.Fatalf("expected deleted outside-home session cwd leaf not to fail validation, got: %v", err)
+		}
+		req404 := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=missing.png&session_id="+url.QueryEscape(deletedSess.ID), nil)
+		rec404 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec404, req404)
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 Not Found for missing file in deleted cwd, got %d: %s", rec404.Code, rec404.Body.String())
+		}
+	})
+
+	t.Run("independent_isSafeRel_and_brainRel_resolution", func(t *testing.T) {
+		agyNative := "8044b545-1cb1-4d3c-bcc1-2ca62079035c"
+		agySess := &Session{
+			ID:       "antigravity:local:" + agyNative,
+			Agent:    "antigravity",
+			Host:     "local",
+			NativeID: agyNative,
+			Cwd:      fakeHome,
+		}
+		if err := db.SaveSession(agySess); err != nil {
+			t.Fatal(err)
+		}
+		altDir := filepath.Join(fakeHome, ".gemini-profiles", "work", "antigravity-cli", "brain", agyNative, "n9")
+		if err := os.MkdirAll(altDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		altShot := filepath.Join(altDir, "shot.png")
+		if err := os.WriteFile(altShot, []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Path is inside fakeHome (so isSafeRel is true) AND contains /brain/<uuid>/shot.png (so brainRel is also non-empty).
+		brainInput := filepath.Join(fakeHome, ".gemini", "antigravity", "brain", agyNative, "shot.png")
+		got := server.resolveExistingFilesBatch(context.Background(), agySess, fakeHome, []string{brainInput})
+		if !got[brainInput] {
+			t.Fatalf("expected %q to resolve via brainRel independently of isSafeRel, got %v", brainInput, got)
+		}
+	})
+
+	t.Run("proxy_sets_x_ackbar_proxied_header_for_content_and_open", func(t *testing.T) {
+		var sawContentProxied string
+		remoteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/files/content" {
+				sawContentProxied = r.Header.Get("X-Ackbar-Proxied")
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer remoteServer.Close()
+
+		if err := db.SaveHost(&HostRecord{Name: "prox-check", URL: remoteServer.URL}); err != nil {
+			t.Fatal(err)
+		}
+
+		reqContent := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=a.txt&host=prox-check", nil)
+		recContent := httptest.NewRecorder()
+		server.Mux().ServeHTTP(recContent, reqContent)
+		if recContent.Code != http.StatusOK || sawContentProxied != "1" {
+			t.Fatalf("handleFileContent: code=%d X-Ackbar-Proxied=%q", recContent.Code, sawContentProxied)
+		}
+
+		sawContentProxied = ""
+		reqOpen := httptest.NewRequest(http.MethodPost, "/v1/files/open", strings.NewReader(`{"path":"a.txt","host":"prox-check","app":"browser"}`))
+		reqOpen.Header.Set("Content-Type", "application/json")
+		recOpen := httptest.NewRecorder()
+		server.Mux().ServeHTTP(recOpen, reqOpen)
+		if recOpen.Code != http.StatusOK || sawContentProxied != "1" {
+			t.Fatalf("handleFileOpen: code=%d X-Ackbar-Proxied=%q body=%s", recOpen.Code, sawContentProxied, recOpen.Body.String())
+		}
+	})
 }

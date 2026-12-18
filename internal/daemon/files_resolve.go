@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -117,20 +116,61 @@ func validateResolvedPathTarget(target string, sess *Session, extraAllowedRoot, 
 	return nil
 }
 
-func validateDanglingSymlink(path string, sess *Session, extraAllowedRoot, homeDir, errPrefix string) (bool, error) {
-	fi, lerr := os.Lstat(path)
-	if lerr != nil || fi.Mode()&os.ModeSymlink == 0 {
-		return false, nil
+const maxSymlinkHops = 16
+
+func validateDanglingSymlinkWithDepth(path string, sess *Session, extraAllowedRoot, homeDir, errPrefix string, depth int) (bool, error) {
+	cur := filepath.Clean(path)
+	seen := make(map[string]struct{})
+	first := true
+	for hop := depth; hop < maxSymlinkHops; hop++ {
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil || fi.Mode()&os.ModeSymlink == 0 {
+			if first {
+				return false, nil
+			}
+			if target, err := filepath.EvalSymlinks(cur); err == nil {
+				return true, validateResolvedPathTarget(target, sess, extraAllowedRoot, homeDir, errPrefix)
+			}
+			return true, validateAncestorSymlinks(cur, sess, extraAllowedRoot, homeDir, errPrefix, hop)
+		}
+		first = false
+		if _, dup := seen[cur]; dup {
+			return true, fmt.Errorf("access denied: %s symlink loop", errPrefix)
+		}
+		seen[cur] = struct{}{}
+
+		rawTarget, rerr := os.Readlink(cur)
+		if rerr != nil {
+			return true, fmt.Errorf("access denied: %s outside permitted directories", errPrefix)
+		}
+		target := rawTarget
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		cleanTarget := filepath.Clean(target)
+		if err := validateResolvedPathTarget(cleanTarget, sess, extraAllowedRoot, homeDir, errPrefix); err != nil {
+			return true, err
+		}
+		cur = cleanTarget
 	}
-	rawTarget, rerr := os.Readlink(path)
-	if rerr != nil {
-		return true, fmt.Errorf("access denied: %s outside permitted directories", errPrefix)
+	return true, fmt.Errorf("access denied: %s exceeded max symlink depth", errPrefix)
+}
+
+func validateAncestorSymlinks(clean string, sess *Session, extraAllowedRoot, homeDir, errPrefix string, depth int) error {
+	anc := filepath.Dir(clean)
+	for anc != "" && checkPermittedRoots(anc, sess, extraAllowedRoot, homeDir) {
+		if ancTarget, aerr := filepath.EvalSymlinks(anc); aerr == nil {
+			return validateResolvedPathTarget(ancTarget, sess, extraAllowedRoot, homeDir, errPrefix)
+		} else if isAncSym, ancSymErr := validateDanglingSymlinkWithDepth(anc, sess, extraAllowedRoot, homeDir, errPrefix, depth+1); isAncSym {
+			return ancSymErr
+		}
+		parent := filepath.Dir(anc)
+		if parent == anc {
+			break
+		}
+		anc = parent
 	}
-	target := rawTarget
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
-	}
-	return true, validateResolvedPathTarget(target, sess, extraAllowedRoot, homeDir, errPrefix)
+	return nil
 }
 
 func validatePermittedFilePath(cleanPath string, sess *Session, extraAllowedRoot, homeDir string) error {
@@ -144,25 +184,12 @@ func validatePermittedFilePath(cleanPath string, sess *Session, extraAllowedRoot
 
 	if target, err := filepath.EvalSymlinks(clean); err == nil {
 		return validateResolvedPathTarget(target, sess, extraAllowedRoot, homeDir, "symlink target")
-	} else if isSym, symErr := validateDanglingSymlink(clean, sess, extraAllowedRoot, homeDir, "symlink target"); isSym {
+	} else if isSym, symErr := validateDanglingSymlinkWithDepth(clean, sess, extraAllowedRoot, homeDir, "symlink target", 0); isSym {
 		return symErr
-	} else if errors.Is(err, os.ErrNotExist) {
-		// Validate the nearest existing ancestor when the leaf does not exist so escaping symlinks fail closed.
-		anc := filepath.Dir(clean)
-		for anc != "" {
-			if ancTarget, aerr := filepath.EvalSymlinks(anc); aerr == nil {
-				return validateResolvedPathTarget(ancTarget, sess, extraAllowedRoot, homeDir, "symlink ancestor")
-			} else if isAncSym, ancSymErr := validateDanglingSymlink(anc, sess, extraAllowedRoot, homeDir, "symlink ancestor"); isAncSym {
-				return ancSymErr
-			}
-			parent := filepath.Dir(anc)
-			if parent == anc {
-				break
-			}
-			anc = parent
-		}
+	} else {
+		// Check nearest existing ancestor inside permitted roots on any EvalSymlinks error (ENOENT, ENOTDIR, EACCES).
+		return validateAncestorSymlinks(clean, sess, extraAllowedRoot, homeDir, "symlink ancestor", 0)
 	}
-	return nil
 }
 
 func extractUUIDCandidate(sessionID string) string {
@@ -632,7 +659,8 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 			item := pendingRelItem{rawPath: rawPath}
 			if isSafeRel {
 				item.rel = rel
-			} else {
+			}
+			if brainRel != "" {
 				item.brainRel = brainRel
 			}
 			pending = append(pending, item)
@@ -676,7 +704,18 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 	remainingKeys := func(includeBrain bool) ([]string, map[string][]string) {
 		combined := make(map[string][]string)
 		for rel, rawList := range relRawMap {
-			combined[rel] = append(combined[rel], rawList...)
+			var unresolved []string
+			for _, rawPath := range rawList {
+				if !existing[rawPath] {
+					unresolved = append(unresolved, rawPath)
+				}
+			}
+			if len(unresolved) == 0 {
+				delete(relRawMap, rel)
+				continue
+			}
+			relRawMap[rel] = unresolved
+			combined[rel] = append(combined[rel], unresolved...)
 		}
 		if includeBrain {
 			for _, it := range pending {

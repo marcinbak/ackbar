@@ -195,6 +195,7 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			fwdReq.Header.Set("X-Ackbar-Proxied", "1")
 			if auth := r.Header.Get("Authorization"); auth != "" {
 				fwdReq.Header.Set("Authorization", auth)
 			} else if s.configuredToken != "" {
@@ -438,6 +439,7 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		fwdReq.Header.Set("X-Ackbar-Proxied", "1")
 		if auth := r.Header.Get("Authorization"); auth != "" {
 			fwdReq.Header.Set("Authorization", auth)
 		} else if s.configuredToken != "" {
