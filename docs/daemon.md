@@ -49,7 +49,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 * **`server_workspaces.go` & `db_workspaces.go`:** 3-level hierarchy (`workspaces` → `projects` → `subprojects` with `subpath`), CRUD endpoints, `BackfillHierarchyGitURLs`, and LWW peer sync.
 * **[`managed_workspace.go`](../internal/daemon/managed_workspace.go):** Resolves managed checkouts under `workspaces_root`, runs `git clone --` with credential redaction, and enforces symlink containment.
 * **`tcc_guard.go`:** Prunes `$HOME` TCC-protected containers (`Library`, `Pictures`, `Music`, `Movies`, `Desktop`, `Documents`, `Downloads`, `Public`, `.Trash`) and media bundles (`*.photoslibrary`, `*.photolibrary`, `*.aplibrary`, `*.musiclibrary`, `*.tvlibrary`, `*.theater`) during directory walks.
-* **`files.go`, `files_resolve.go`, & `files_resolve_artifacts.go`:** Workspace file serving (`GET /v1/files/content`), external launching (`POST /v1/files/open`), sandbox CSP headers, and path resolution (nested worktrees, session transcripts, Claude `dev-workflow-runs`/`plans`, Antigravity brain/scratch/subagents/profiles, and cross-OS homes).
+* **[`files.go`](../internal/daemon/files.go), [`files_resolve.go`](../internal/daemon/files_resolve.go), [`files_resolve_artifacts.go`](../internal/daemon/files_resolve_artifacts.go):** File serving (`/v1/files/content`), opening (`/v1/files/open`), batch existence checks (`/v1/files/exists`), `X-Ackbar-Proxied` loop guard, and path resolution.
 * **`server_tasks.go` & `task_scope.go`:** Task CRUD (`/v1/tasks`), canonical project node scope resolution (`resolveTaskNodeScope`), task moves, and subproject normalization.
 * **`server_notes.go` & `db_notes.go`:** Keep-style scratchpad notes & structured checklists CRUD (`/v1/notes`), server-side input bounds validation, `notes_changed` SSE broadcasts, and LWW peer replication.
 * **`server_deliverables.go`, `db_deliverables.go`, `deliverables_retro.go`:** Task deliverable endpoints (`/v1/deliverables`, `/v1/retros`, `/v1/tasks/deliverable`), rune-safe cursor pagination, auto-ingested `.retro.md` & `run-state.json` parsing, and LWW deliverable replication.
@@ -150,6 +150,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `POST` | `/v1/shutdown` | Gracefully shuts down daemon (supports `?drain=true` to defer restart until active headless turns complete). |
 | `GET` | `/v1/files/content` | Streams file content (`path`, `session_id`, `cwd`, `download`); applies sandbox CSP to `SVG`/`HTML`/`HTM`/`XML` and attachment disposition to uploaded `HTML`/`HTM`/`XML` ([`files.go`](../internal/daemon/files.go)). |
 | `POST` | `/v1/files/open` | Launches local or staged remote file in default application or VS Code (supports `path`, `session_id`, `cwd`, `app`). |
+| `POST` | `/v1/files/exists` | Batch-checks up to 100 candidate paths (`paths`, `session_id`, `host`, `cwd`); proxies remote hosts (`X-Ackbar-Proxied: 1`) and omits missing or sensitive entries ([`files.go`](../internal/daemon/files.go)). |
 
 ### PTY Terminal Sizing (`/v1/sessions/pty`)
 

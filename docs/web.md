@@ -195,6 +195,8 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
   * **Line-Range File Pills (`#L123`, `:123`):** Resolves file paths with line-range anchors (`#L75-L176`, `:75:10`, `:75`) into interactive badges (`file.go:75-176`), displaying custom symbol labels when available. Left-clicking opens `.md` / `.markdown` files directly in the built-in Right Inspector Pane Markdown Viewer (or code files in VS Code at the exact target line via URL scheme and CLI), with a dropdown menu (`▾`) for alternate actions (`View in Markdown Viewer`, `Open in VS Code`, `Copy Path`).
   * **Subagent Conversation Links (`conversation://<id>`):** Converts subagent conversation URIs into interactive `.chat-subagent-pill` buttons that switch straight to the child worker session tab.
   * **Local Video & Audio Preview Cards:** Detects `.mp4`, `.webm`, `.mp3`, and `.wav` media files in chat and renders playable preview cards.
+  * **Inline-Code Existence Check (`linkifyChatFiles`):** Batch-verifies inline `<code>` paths via `POST /v1/files/exists` (30s per-session cache); bare filenames render pill-only.
+  * **Media Preview Error Fallback (`handleChatPreviewMediaError`):** Broken `<img>`, `<video>`, `<audio>`, or `<source>` elements remove cards, strip `data-lightbox-media`, and restore `<code>`.
 
 ### 📊 11. Mermaid Flowchart & Architecture Diagram Rendering (`mermaid.js`)
 * **Automatic Detection:** Automatically identifies Mermaid diagrams in markdown code fences (````mermaid`) as well as unlabelled code blocks whose first non-comment line begins with valid diagram syntax (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `gantt`, `pie`, `gitGraph`, `mindmap`, `timeline`, `xychart-beta`, `C4Context`, etc.).
