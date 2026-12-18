@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -3623,18 +3625,137 @@ func sortTasksForPrimary(d *DB, cluster []*Task) {
 	})
 }
 
+const (
+	settingsPropagatedHeader   = "X-Ackbar-Settings-Propagated"
+	fleetLifecycleUpdatedAtKey = "fleet_lifecycle_updated_at"
+	maxFleetLifecycleClockSkew = 5 * time.Minute
+)
+
+var fleetLifecycleSettingKeys = []string{
+	"auto_done_enabled",
+	"auto_done_hours",
+	"auto_archive_enabled",
+	"auto_archive_days",
+}
+
+func isFleetLifecycleSettingKey(key string) bool {
+	for _, k := range fleetLifecycleSettingKeys {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func validateFleetLifecycleSetting(key, val string) (string, bool) {
+	trimmed := strings.TrimSpace(val)
+	switch key {
+	case "auto_done_enabled", "auto_archive_enabled":
+		lower := strings.ToLower(trimmed)
+		if lower == "true" || lower == "false" {
+			return lower, true
+		}
+		return "", false
+	case "auto_done_hours":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 1 || v > 720 {
+			return "", false
+		}
+		return trimmed, true
+	case "auto_archive_days":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 1 || v > 365 {
+			return "", false
+		}
+		return trimmed, true
+	default:
+		return "", false
+	}
+}
+
+func parseSettingsTimestamp(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func isValidIncomingLifecycleTimestamp(ts time.Time, now time.Time) bool {
+	return !ts.IsZero() && !ts.After(now.Add(maxFleetLifecycleClockSkew))
+}
+
+func (d *DB) ApplyFleetLifecycleSettingsLWW(incoming map[string]string, incomingTS time.Time) (bool, error) {
+	if !isValidIncomingLifecycleTimestamp(incomingTS, time.Now().UTC()) {
+		return false, nil
+	}
+	filtered := make(map[string]string)
+	for _, k := range fleetLifecycleSettingKeys {
+		if raw, ok := incoming[k]; ok {
+			if norm, valid := validateFleetLifecycleSetting(k, raw); valid {
+				filtered[k] = norm
+			}
+		}
+	}
+	if len(filtered) == 0 {
+		return false, nil
+	}
+
+	tx, err := d.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var localRaw string
+	err = tx.QueryRow("SELECT value FROM settings WHERE key = ?;", fleetLifecycleUpdatedAtKey).Scan(&localRaw)
+	if err != nil && err != sql.ErrNoRows {
+		return false, err
+	}
+	if err == nil {
+		if localTS, hasLocal := parseSettingsTimestamp(localRaw); hasLocal && !incomingTS.After(localTS) {
+			return false, nil
+		}
+	}
+
+	filtered[fleetLifecycleUpdatedAtKey] = incomingTS.UTC().Format(time.RFC3339Nano)
+	stmt, err := tx.Prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;")
+	if err != nil {
+		return false, err
+	}
+	defer stmt.Close()
+
+	for k, v := range filtered {
+		if _, err := stmt.Exec(k, v); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 type SyncStatePayload struct {
-	SourceHost    string            `json:"source_host"`
-	Timestamp     time.Time         `json:"timestamp"`
-	Nodes         []TreeNode        `json:"nodes,omitempty"`
-	Workspaces    []Workspace       `json:"workspaces,omitempty"`
-	Projects      []Project         `json:"projects,omitempty"`
-	Subprojects   []Subproject      `json:"subprojects,omitempty"`
-	NodeHostPaths []NodeHostPath    `json:"node_host_paths,omitempty"`
-	Tasks         []Task            `json:"tasks,omitempty"`
-	Workstreams   []TaskWorkstream  `json:"workstreams,omitempty"`
-	Deliverables  []TaskDeliverable `json:"deliverables,omitempty"`
-	Notes         []Note            `json:"notes,omitempty"`
+	SourceHost             string            `json:"source_host"`
+	Timestamp              time.Time         `json:"timestamp"`
+	Nodes                  []TreeNode        `json:"nodes,omitempty"`
+	Workspaces             []Workspace       `json:"workspaces,omitempty"`
+	Projects               []Project         `json:"projects,omitempty"`
+	Subprojects            []Subproject      `json:"subprojects,omitempty"`
+	NodeHostPaths          []NodeHostPath    `json:"node_host_paths,omitempty"`
+	Tasks                  []Task            `json:"tasks,omitempty"`
+	Workstreams            []TaskWorkstream  `json:"workstreams,omitempty"`
+	Deliverables           []TaskDeliverable `json:"deliverables,omitempty"`
+	Notes                  []Note            `json:"notes,omitempty"`
+	FleetSettings          map[string]string `json:"fleet_settings,omitempty"`
+	FleetSettingsUpdatedAt time.Time         `json:"fleet_settings_updated_at,omitempty"`
 }
 
 func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePayload, error) {
@@ -3778,6 +3899,26 @@ func (d *DB) GetSyncStateSince(since time.Time, sourceHost string) (*SyncStatePa
 	payload.Projects = prjs
 	payload.Subprojects = subs
 
+	// 7. Fleet lifecycle settings
+	if rawTS, err := d.GetSetting(fleetLifecycleUpdatedAtKey); err == nil && rawTS != "" {
+		if updatedAt, ok := parseSettingsTimestamp(rawTS); ok && (since.IsZero() || updatedAt.After(since)) {
+			if rows, err := d.db.Query("SELECT key, value FROM settings;"); err == nil {
+				fleetSettings := make(map[string]string)
+				for rows.Next() {
+					var k, v string
+					if err := rows.Scan(&k, &v); err == nil && isFleetLifecycleSettingKey(k) {
+						fleetSettings[k] = v
+					}
+				}
+				rows.Close()
+				if len(fleetSettings) > 0 {
+					payload.FleetSettings = fleetSettings
+					payload.FleetSettingsUpdatedAt = updatedAt.UTC()
+				}
+			}
+		}
+	}
+
 	return payload, nil
 }
 
@@ -3901,6 +4042,13 @@ func (d *DB) ApplySyncState(payload *SyncStatePayload) ([]*Session, error) {
 	// 6. Reconcile Notes via LWW
 	if len(payload.Notes) > 0 {
 		d.applySyncedNotes(payload.Notes)
+	}
+
+	// 7. Reconcile Fleet Lifecycle Settings via LWW
+	if len(payload.FleetSettings) > 0 && !payload.FleetSettingsUpdatedAt.IsZero() {
+		if _, err := d.ApplyFleetLifecycleSettingsLWW(payload.FleetSettings, payload.FleetSettingsUpdatedAt); err != nil {
+			return updatedSessions, err
+		}
 	}
 
 	return updatedSessions, nil
