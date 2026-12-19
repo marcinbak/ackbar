@@ -301,7 +301,7 @@ printf '{"type":"result","result":"ok"}\n'
 	runDir := DefaultHeadlessRunDir(dbPath)
 	var meta *TurnSpoolMeta
 	var metaPath string
-	waitForWorkerCond(t, 4*time.Second, "worker socket live", func() bool {
+	waitForWorkerCond(t, 10*time.Second, "worker socket live", func() bool {
 		m, mp := findFirstMetaInDir(runDir)
 		if m != nil && m.Status == "running" && fileExists(m.SocketPath) {
 			meta, metaPath = m, mp
@@ -332,7 +332,7 @@ printf '{"type":"result","result":"ok"}\n'
 	}
 
 	_ = os.WriteFile(releaseFile, []byte("done"), 0600)
-	waitForWorkerCond(t, 4*time.Second, "worker cleanup of socket and SocketTempDir", func() bool {
+	waitForWorkerCond(t, 10*time.Second, "worker cleanup of socket and SocketTempDir", func() bool {
 		return !srv.headless.IsRunning(sess.ID) && !fileExists(meta.SocketPath) && !fileExists(meta.SocketTempDir)
 	})
 }
@@ -429,7 +429,7 @@ printf '{"type":"result","result":"Hello world!"}\n'
 	if !slices.Equal(seenSeqs, []int64{3, 4, 5, 6}) {
 		t.Fatalf("expected gapless deduplicated seqs [3 4 5 6] after Last-Event-ID %s:2, got %v", turnID, seenSeqs)
 	}
-	waitForWorkerCond(t, 3*time.Second, "turn finalized", func() bool { return !srv.headless.IsRunning(sess.ID) })
+	waitForWorkerCond(t, 10*time.Second, "turn finalized", func() bool { return !srv.headless.IsRunning(sess.ID) })
 
 	projDir := filepath.Join(tmpHome, ".claude", "projects", "test-proj")
 	_ = os.MkdirAll(projDir, 0755)

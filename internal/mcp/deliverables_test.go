@@ -16,17 +16,27 @@ func TestMCP_DeliverablesToolRegistrationAndSchemas(t *testing.T) {
 		toolsByName[tool.Name] = tool
 	}
 
-	for _, name := range []string{"list_retros", "get_deliverable", "attach_deliverable"} {
+	for _, name := range []string{"list_retros", "mark_retros_analyzed", "get_deliverable", "attach_deliverable"} {
 		if _, ok := toolsByName[name]; !ok {
 			t.Fatalf("expected tool %q to be registered", name)
 		}
 	}
 
 	listRetros := toolsByName["list_retros"]
-	for _, prop := range []string{"since", "until", "node_path", "repo", "host", "agent", "task_id", "limit"} {
+	for _, prop := range []string{"since", "until", "node_path", "repo", "host", "agent", "task_id", "unanalyzed_only", "limit"} {
 		if _, ok := listRetros.InputSchema.Properties[prop]; !ok {
 			t.Errorf("list_retros missing property %q", prop)
 		}
+	}
+
+	markRetros := toolsByName["mark_retros_analyzed"]
+	for _, prop := range []string{"ids", "analyzed_at"} {
+		if _, ok := markRetros.InputSchema.Properties[prop]; !ok {
+			t.Errorf("mark_retros_analyzed missing property %q", prop)
+		}
+	}
+	if len(markRetros.InputSchema.Required) != 1 || markRetros.InputSchema.Required[0] != "ids" {
+		t.Errorf("mark_retros_analyzed required expected ['ids'], got %v", markRetros.InputSchema.Required)
 	}
 
 	getDel := toolsByName["get_deliverable"]
@@ -62,6 +72,7 @@ func TestMCP_ExecuteListRetros(t *testing.T) {
 					"kind":           "retro",
 					"has_content_md": true,
 					"content_chars":  500,
+					"analyzed_at":    "2026-11-15T10:00:00Z",
 					"metrics": map[string]any{
 						"node_path":     "Personal/Ackbar",
 						"repo":          "ackbar",
@@ -91,9 +102,10 @@ func TestMCP_ExecuteListRetros(t *testing.T) {
 	ctx := context.Background()
 
 	res, err := ExecuteTool(ctx, client, "list_retros", map[string]any{
-		"repo":  "ackbar",
-		"since": "2026-11-01",
-		"limit": 10,
+		"repo":            "ackbar",
+		"since":           "2026-11-01",
+		"unanalyzed_only": true,
+		"limit":           10,
 	})
 	if err != nil {
 		t.Fatalf("ExecuteTool failed: %v", err)
@@ -102,7 +114,7 @@ func TestMCP_ExecuteListRetros(t *testing.T) {
 		t.Fatalf("unexpected error response: %s", res.Content[0].Text)
 	}
 
-	if !strings.Contains(capturedQuery, "repo=ackbar") || !strings.Contains(capturedQuery, "since=2026-11-01") {
+	if !strings.Contains(capturedQuery, "repo=ackbar") || !strings.Contains(capturedQuery, "since=2026-11-01") || !strings.Contains(capturedQuery, "unanalyzed_only=true") {
 		t.Errorf("expected query params passed to daemon, got %q", capturedQuery)
 	}
 
@@ -110,8 +122,55 @@ func TestMCP_ExecuteListRetros(t *testing.T) {
 	if !strings.Contains(text, "del_retro_1") || !strings.Contains(text, "task_retro_101") {
 		t.Errorf("expected retro id and task id in table, got:\n%s", text)
 	}
+	if !strings.Contains(text, "2026-11-15T10:00:00Z") {
+		t.Errorf("expected analyzed_at in output, got:\n%s", text)
+	}
 	if !strings.Contains(text, "All gates green") {
 		t.Errorf("expected headline in output, got:\n%s", text)
+	}
+}
+
+func TestMCP_ExecuteMarkRetrosAnalyzed(t *testing.T) {
+	var capturedPayload map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/retros/analyzed" && r.Method == http.MethodPost {
+			_ = json.NewDecoder(r.Body).Decode(&capturedPayload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"updated":     2,
+				"ids":         []string{"del_1", "del_2"},
+				"analyzed_at": "2026-12-18T21:00:00Z",
+			})
+			return
+		}
+		http.Error(w, "not found: "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	client := NewDaemonClient(ts.URL)
+	ctx := context.Background()
+
+	res, err := ExecuteTool(ctx, client, "mark_retros_analyzed", map[string]any{
+		"ids":         []any{"del_1", "del_2"},
+		"analyzed_at": "2026-12-18T21:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteTool failed: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected error response: %s", res.Content[0].Text)
+	}
+	if capturedPayload["analyzed_at"] != "2026-12-18T21:00:00Z" {
+		t.Errorf("expected analyzed_at forwarded, got %v", capturedPayload["analyzed_at"])
+	}
+	if !strings.Contains(res.Content[0].Text, "del_1, del_2") {
+		t.Errorf("expected IDs in output, got: %s", res.Content[0].Text)
+	}
+
+	// Empty ids must return an error without hitting server
+	errRes, err := ExecuteTool(ctx, client, "mark_retros_analyzed", map[string]any{"ids": []any{}})
+	if err != nil || !errRes.IsError {
+		t.Fatalf("expected error for empty ids, got res=%+v err=%v", errRes, err)
 	}
 }
 

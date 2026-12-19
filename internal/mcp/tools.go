@@ -504,11 +504,37 @@ func GetRegisteredTools() []Tool {
 						Type:        "string",
 						Description: "Filter by exact task ID.",
 					},
+					"unanalyzed_only": {
+						Type:        "boolean",
+						Description: "When true, return only retrospectives whose analyzed_at is unset.",
+					},
 					"limit": {
 						Type:        "integer",
 						Description: "Maximum number of retros to return (default 50, max 200).",
 					},
 				},
+			},
+		},
+		{
+			Name:        "mark_retros_analyzed",
+			Description: "Marks one or more retrospective deliverables as analyzed with an analyzed_at timestamp so future synthesis runs can filter unanalyzed retros.",
+			Annotations: mutatingToolAnnotations(false),
+			InputSchema: ToolInputSchema{
+				Type: "object",
+				Properties: map[string]PropertyDef{
+					"ids": {
+						Type:        "array",
+						Description: "Non-empty list of retrospective deliverable IDs to mark as analyzed.",
+						Items: &PropertyDef{
+							Type: "string",
+						},
+					},
+					"analyzed_at": {
+						Type:        "string",
+						Description: "Optional RFC3339 timestamp to record as analyzed_at (defaults to current UTC time).",
+					},
+				},
+				Required: []string{"ids"},
 			},
 		},
 		{
@@ -914,6 +940,8 @@ func ExecuteTool(ctx context.Context, client *DaemonClient, name string, args ma
 		return executeAttachDeliverable(ctx, client, args)
 	case "list_retros":
 		return executeListRetros(ctx, client, args)
+	case "mark_retros_analyzed":
+		return executeMarkRetrosAnalyzed(ctx, client, args)
 	case "get_deliverable":
 		return executeGetDeliverable(ctx, client, args)
 	case "merge_pull_request":

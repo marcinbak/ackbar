@@ -179,12 +179,14 @@ func (s *Server) IngestDevWorkflowRuns() error {
 		return err
 	}
 
+	var allTasks []*Task
 	var activeTasks []*Task
 	var doneTasks []*Task
 	now := time.Now().UTC()
 
 	for i := range tasks {
 		t := &tasks[i]
+		allTasks = append(allTasks, t)
 		if !strings.EqualFold(t.Status, "DONE") {
 			activeTasks = append(activeTasks, t)
 		} else {
@@ -226,11 +228,17 @@ func (s *Server) IngestDevWorkflowRuns() error {
 		return sortedEntries[i].modTime.After(sortedEntries[j].modTime)
 	})
 
+	matchedRetroDedupKeys := make(map[string]bool)
+
 	if len(activeTasks) > 0 {
 		for _, item := range sortedEntries {
 			filePath := filepath.Join(runsDir, item.entry.Name())
-			if err := s.ingestSingleWorkflowRun(filePath, item.modTime, activeTasks); err != nil {
+			matched, err := s.ingestSingleWorkflowRun(filePath, item.modTime, activeTasks)
+			if err != nil {
 				log.Printf("[DevWorkflowWatcher] Error ingesting %s: %v", item.entry.Name(), err)
+			} else if matched {
+				retroBase := strings.ToLower(strings.TrimSuffix(item.entry.Name(), ".json") + ".retro.md")
+				matchedRetroDedupKeys["wf:retro:"+retroBase] = true
 			}
 		}
 	}
@@ -252,14 +260,20 @@ func (s *Server) IngestDevWorkflowRuns() error {
 				continue
 			}
 			retroPath := strings.TrimSuffix(jsonPath, ".json") + ".retro.md"
+			retroBase := strings.ToLower(filepath.Base(retroPath))
+			matchedRetroDedupKeys["wf:retro:"+retroBase] = true
 			retroData, err := readWorkflowFileBounded(retroPath, 1*1024*1024)
 			if err != nil {
+				continue
+			}
+			if hasUnfilledRetroStubs(string(retroData)) {
 				continue
 			}
 			del := TaskDeliverable{
 				TaskID:    matchedTask.ID,
 				Kind:      "retro",
 				Title:     "Retrospective",
+				Host:      s.HostName(),
 				FilePath:  retroPath,
 				Provider:  "local",
 				ContentMD: string(retroData),
@@ -273,7 +287,93 @@ func (s *Server) IngestDevWorkflowRuns() error {
 		}
 	}
 
+	var retroEntries []entryWithTime
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".retro.md") {
+			continue
+		}
+		var modTime time.Time
+		if info, infoErr := entry.Info(); infoErr == nil && info != nil {
+			modTime = info.ModTime()
+		}
+		retroEntries = append(retroEntries, entryWithTime{entry: entry, modTime: modTime})
+	}
+	sort.Slice(retroEntries, func(i, j int) bool {
+		return retroEntries[i].modTime.After(retroEntries[j].modTime)
+	})
+
+	for _, item := range retroEntries {
+		name := item.entry.Name()
+		dedupKey := "wf:retro:" + strings.ToLower(name)
+		if matchedRetroDedupKeys[dedupKey] || s.db.HasActiveTaskBoundRetroByDedupKey(dedupKey) {
+			continue
+		}
+		retroPath := filepath.Join(runsDir, name)
+		jsonPath := retroPath[:len(retroPath)-len(".retro.md")] + ".json"
+		if jsonData, jsonErr := readWorkflowFileBounded(jsonPath, 512*1024); jsonErr == nil {
+			var run DevWorkflowRun
+			if json.Unmarshal(jsonData, &run) == nil {
+				runModTime := item.modTime
+				if info, statErr := os.Stat(jsonPath); statErr == nil && info != nil {
+					runModTime = info.ModTime()
+				}
+				if matchedTask := s.matchWorkflowRunToTask(&run, runModTime, allTasks); matchedTask != nil {
+					hasActiveRetro := false
+					for _, d := range matchedTask.Deliverables {
+						if isRetroKind(d.Kind) && d.DeletedAt == nil {
+							hasActiveRetro = true
+							break
+						}
+					}
+					if hasActiveRetro {
+						continue
+					}
+				}
+			}
+		}
+		retroData, err := readWorkflowFileBounded(retroPath, 1*1024*1024)
+		if err != nil {
+			continue
+		}
+		content := string(retroData)
+		if hasUnfilledRetroStubs(content) {
+			continue
+		}
+		title := extractRetroTitle(content, name)
+		del := TaskDeliverable{
+			TaskID:    "",
+			Kind:      "retro",
+			Title:     title,
+			Host:      s.HostName(),
+			FilePath:  retroPath,
+			Provider:  "local",
+			ContentMD: content,
+		}
+		s.extractRetroMetrics(nil, &del)
+		if changed, err := s.db.UpsertTaskDeliverableLWW(&del, false); err == nil && changed {
+			s.pushSyncPayload(&SyncStatePayload{Deliverables: []TaskDeliverable{del}})
+		}
+	}
+
 	return nil
+}
+
+func extractRetroTitle(content, fileName string) string {
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "# ") {
+			title := strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+			if title != "" {
+				return title
+			}
+			break
+		}
+	}
+	slug := strings.TrimSuffix(fileName, ".retro.md")
+	if slug != "" {
+		return "Retrospective: " + slug
+	}
+	return "Retrospective"
 }
 
 func taskMatchesWorkflowRepo(task *Task, runRepo string) bool {
@@ -442,25 +542,25 @@ func (s *Server) resolveGitHubPRURLForTask(task *Task, prNumber int) string {
 	return ""
 }
 
-func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, activeTasks []*Task) error {
+func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, activeTasks []*Task) (bool, error) {
 	data, err := readWorkflowFileBounded(jsonPath, 2*1024*1024)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	var run DevWorkflowRun
 	if err := json.Unmarshal(data, &run); err != nil {
-		return fmt.Errorf("invalid json in %s: %w", jsonPath, err)
+		return false, fmt.Errorf("invalid json in %s: %w", jsonPath, err)
 	}
 
 	if run.Branch == "" && (run.Ticket == nil || *run.Ticket == "") && run.Worktree == "" {
-		return nil
+		return false, nil
 	}
 
 	// Strictly match against existing non-DONE tasks; NEVER auto-create new tasks.
 	task := s.matchWorkflowRunToTask(&run, modTime, activeTasks)
 	if task == nil {
-		return nil
+		return false, nil
 	}
 
 	oldStatus := task.Status
@@ -677,6 +777,7 @@ func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, act
 			TaskID:    task.ID,
 			Kind:      "plan",
 			Title:     "Change Brief",
+			Host:      s.HostName(),
 			FilePath:  briefPath,
 			Provider:  "local",
 			ContentMD: content,
@@ -687,17 +788,20 @@ func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, act
 	}
 	if retroData, err := readWorkflowFileBounded(retroPath, 1*1024*1024); err == nil {
 		content := string(retroData)
-		del := TaskDeliverable{
-			TaskID:    task.ID,
-			Kind:      "retrospective",
-			Title:     "Retrospective",
-			FilePath:  retroPath,
-			Provider:  "local",
-			ContentMD: content,
-		}
-		s.extractRetroMetrics(task, &del)
-		if changed, err := s.db.UpsertTaskDeliverableLWW(&del, false); err == nil && changed {
-			deliverableAdded = true
+		if !hasUnfilledRetroStubs(content) {
+			del := TaskDeliverable{
+				TaskID:    task.ID,
+				Kind:      "retro",
+				Title:     "Retrospective",
+				Host:      s.HostName(),
+				FilePath:  retroPath,
+				Provider:  "local",
+				ContentMD: content,
+			}
+			s.extractRetroMetrics(task, &del)
+			if changed, err := s.db.UpsertTaskDeliverableLWW(&del, false); err == nil && changed {
+				deliverableAdded = true
+			}
 		}
 	}
 
@@ -719,7 +823,7 @@ func (s *Server) ingestSingleWorkflowRun(jsonPath string, modTime time.Time, act
 		}
 	}
 
-	return nil
+	return true, nil
 }
 
 func extractBriefMetadata(briefPath string) (title string, notes string) {

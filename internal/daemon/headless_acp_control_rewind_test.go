@@ -214,10 +214,9 @@ fi
 	if err := srv.headless.CancelTurn(sess.ID); err != nil {
 		t.Fatalf("CancelTurn: %v", err)
 	}
-	end := time.Now().Add(2 * time.Second)
-	for time.Now().Before(end) && srv.headless.IsRunning(sess.ID) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForWorkerCond(t, 5*time.Second, "ACP cancel turn finished", func() bool {
+		return !srv.headless.IsRunning(sess.ID)
+	})
 	if !srv.headless.HasWarmWorker(sess.ID) {
 		t.Fatalf("expected warm worker retained after graceful ACP session/cancel")
 	}
