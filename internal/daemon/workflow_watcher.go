@@ -179,12 +179,14 @@ func (s *Server) IngestDevWorkflowRuns() error {
 		return err
 	}
 
+	var allTasks []*Task
 	var activeTasks []*Task
 	var doneTasks []*Task
 	now := time.Now().UTC()
 
 	for i := range tasks {
 		t := &tasks[i]
+		allTasks = append(allTasks, t)
 		if !strings.EqualFold(t.Status, "DONE") {
 			activeTasks = append(activeTasks, t)
 		} else {
@@ -307,6 +309,28 @@ func (s *Server) IngestDevWorkflowRuns() error {
 			continue
 		}
 		retroPath := filepath.Join(runsDir, name)
+		jsonPath := retroPath[:len(retroPath)-len(".retro.md")] + ".json"
+		if jsonData, jsonErr := readWorkflowFileBounded(jsonPath, 512*1024); jsonErr == nil {
+			var run DevWorkflowRun
+			if json.Unmarshal(jsonData, &run) == nil {
+				runModTime := item.modTime
+				if info, statErr := os.Stat(jsonPath); statErr == nil && info != nil {
+					runModTime = info.ModTime()
+				}
+				if matchedTask := s.matchWorkflowRunToTask(&run, runModTime, allTasks); matchedTask != nil {
+					hasActiveRetro := false
+					for _, d := range matchedTask.Deliverables {
+						if isRetroKind(d.Kind) && d.DeletedAt == nil {
+							hasActiveRetro = true
+							break
+						}
+					}
+					if hasActiveRetro {
+						continue
+					}
+				}
+			}
+		}
 		retroData, err := readWorkflowFileBounded(retroPath, 1*1024*1024)
 		if err != nil {
 			continue

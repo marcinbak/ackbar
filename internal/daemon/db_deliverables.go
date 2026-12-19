@@ -259,11 +259,25 @@ func migrateRetroDeliverables(db *sql.DB) error {
 					}
 				}
 			}
-			if absorbedAnalyzed != nil {
-				_, _ = db.Exec(`UPDATE task_deliverables SET analyzed_at = ? WHERE id = ?`, absorbedAnalyzed, winner.id)
+			var absorbedMeta string
+			if !winner.hasMeta {
+				for _, loser := range items[1:] {
+					if loser.hasMeta {
+						absorbedMeta = loser.metadataJSON
+						break
+					}
+				}
+			}
+			now := time.Now().UTC()
+			if absorbedAnalyzed != nil && absorbedMeta != "" {
+				_, _ = db.Exec(`UPDATE task_deliverables SET analyzed_at = ?, metadata_json = ?, updated_at = ? WHERE id = ?`, absorbedAnalyzed, absorbedMeta, now, winner.id)
+			} else if absorbedAnalyzed != nil {
+				_, _ = db.Exec(`UPDATE task_deliverables SET analyzed_at = ?, updated_at = ? WHERE id = ?`, absorbedAnalyzed, now, winner.id)
+			} else if absorbedMeta != "" {
+				_, _ = db.Exec(`UPDATE task_deliverables SET metadata_json = ?, updated_at = ? WHERE id = ?`, absorbedMeta, now, winner.id)
 			}
 			for _, loser := range items[1:] {
-				_, _ = db.Exec(`DELETE FROM task_deliverables WHERE id = ?`, loser.id)
+				_, _ = db.Exec(`UPDATE task_deliverables SET deleted_at = ?, updated_at = ?, content_md = '' WHERE id = ?`, now, now, loser.id)
 			}
 		}
 		return nil
@@ -358,6 +372,61 @@ func (d *DB) UpsertTaskDeliverableLWW(td *TaskDeliverable, isPeerSync bool) (boo
 	return changed, nil
 }
 
+// absorbStandaloneRetroTx absorbs analyzed_at from and soft-deletes matching active standalone
+// retros only when the incoming task-bound retro is active and references a dev-workflow-runs
+// path or exact standalone file_path (never by bare basename on an arbitrary workspace path).
+func absorbStandaloneRetroTx(tx *sql.Tx, td *TaskDeliverable) bool {
+	if td == nil || td.DeletedAt != nil || !isRetroKind(td.Kind) || td.TaskID == "" || td.FilePath == "" {
+		return false
+	}
+	cleanSlash := filepath.ToSlash(filepath.Clean(td.FilePath))
+	base := strings.ToLower(filepath.Base(cleanSlash))
+	if !strings.HasSuffix(base, ".retro.md") {
+		return false
+	}
+	var sRows *sql.Rows
+	var sErr error
+	if strings.Contains(cleanSlash, "/dev-workflow-runs/") {
+		standaloneKey := "wf:retro:" + base
+		sRows, sErr = tx.Query(`SELECT id, analyzed_at FROM task_deliverables WHERE task_id = '' AND deleted_at IS NULL AND (dedup_key = ? OR file_path = ?)`, standaloneKey, td.FilePath)
+	} else {
+		sRows, sErr = tx.Query(`SELECT id, analyzed_at FROM task_deliverables WHERE task_id = '' AND deleted_at IS NULL AND file_path = ?`, td.FilePath)
+	}
+	if sErr != nil {
+		return false
+	}
+	type standaloneMatch struct {
+		id         string
+		analyzedAt *time.Time
+	}
+	var matches []standaloneMatch
+	for sRows.Next() {
+		var sid string
+		var sa sql.NullTime
+		if scanErr := sRows.Scan(&sid, &sa); scanErr == nil {
+			m := standaloneMatch{id: sid}
+			if sa.Valid {
+				t := sa.Time
+				m.analyzedAt = &t
+			}
+			matches = append(matches, m)
+		}
+	}
+	_ = sRows.Close()
+	if len(matches) == 0 {
+		return false
+	}
+	now := time.Now().UTC()
+	for _, m := range matches {
+		if m.analyzedAt != nil && td.AnalyzedAt == nil {
+			t := *m.analyzedAt
+			td.AnalyzedAt = &t
+		}
+		_, _ = tx.Exec(`UPDATE task_deliverables SET deleted_at = ?, updated_at = ?, content_md = '' WHERE id = ?`, now, now, m.id)
+	}
+	return true
+}
+
 func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (bool, error) {
 	if td == nil {
 		return false, fmt.Errorf("deliverable is required")
@@ -375,44 +444,6 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 	}
 	if td.MetadataJSON == "" {
 		td.MetadataJSON = "{}"
-	}
-
-	// If a task-bound retro matches an active standalone retro by canonical .retro.md basename,
-	// absorb its analyzed_at and soft-delete the standalone duplicate.
-	if isRetroKind(td.Kind) && td.TaskID != "" && td.FilePath != "" {
-		base := strings.ToLower(filepath.Base(filepath.Clean(td.FilePath)))
-		if strings.HasSuffix(base, ".retro.md") {
-			standaloneKey := "wf:retro:" + base
-			sRows, sErr := tx.Query(`SELECT id, analyzed_at FROM task_deliverables WHERE task_id = '' AND dedup_key = ? AND deleted_at IS NULL`, standaloneKey)
-			if sErr == nil {
-				type standaloneMatch struct {
-					id         string
-					analyzedAt *time.Time
-				}
-				var matches []standaloneMatch
-				for sRows.Next() {
-					var sid string
-					var sa sql.NullTime
-					if scanErr := sRows.Scan(&sid, &sa); scanErr == nil {
-						m := standaloneMatch{id: sid}
-						if sa.Valid {
-							t := sa.Time
-							m.analyzedAt = &t
-						}
-						matches = append(matches, m)
-					}
-				}
-				_ = sRows.Close()
-				now := time.Now().UTC()
-				for _, m := range matches {
-					if m.analyzedAt != nil && td.AnalyzedAt == nil {
-						t := *m.analyzedAt
-						td.AnalyzedAt = &t
-					}
-					_, _ = tx.Exec(`UPDATE task_deliverables SET deleted_at = ?, updated_at = ?, content_md = '' WHERE id = ?`, now, now, m.id)
-				}
-			}
-		}
 	}
 
 	var existing TaskDeliverable
@@ -484,6 +515,7 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 	}
 
 	if !rowFound {
+		absorbStandaloneRetroTx(tx, td)
 		if td.CreatedAt.IsZero() {
 			if !td.UpdatedAt.IsZero() {
 				td.CreatedAt = td.UpdatedAt
@@ -504,6 +536,7 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 	}
 
 	if !isPeerSync {
+		absorbedStandalone := absorbStandaloneRetroTx(tx, td)
 		sameKind := (isRetroKind(td.Kind) && isRetroKind(existing.Kind)) || strings.EqualFold(td.Kind, existing.Kind)
 		sameTitle := td.Title == "" || td.Title == existing.Title
 		sameContent := (td.ContentMD != "" && td.ContentMD == existing.ContentMD) || (td.ContentMD == "" && existing.ContentMD != "") || (td.ContentMD == "" && existing.ContentMD == "")
@@ -531,7 +564,7 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 			td.HasContentMD = strings.TrimSpace(td.ContentMD) != ""
 			td.ContentBytes = len(td.ContentMD)
 			td.ContentChars = len([]rune(td.ContentMD))
-			return false, nil
+			return absorbedStandalone, nil
 		}
 
 		if strings.TrimSpace(td.ContentMD) == "" && existing.ContentMD != "" {
@@ -581,6 +614,8 @@ func upsertTaskDeliverableTx(tx *sql.Tx, td *TaskDeliverable, isPeerSync bool) (
 			td.DeletedAt, td.UpdatedAt, existing.ID)
 		return true, err
 	}
+
+	absorbStandaloneRetroTx(tx, td)
 
 	if strings.TrimSpace(td.ContentMD) == "" && existing.ContentMD != "" {
 		td.ContentMD = existing.ContentMD

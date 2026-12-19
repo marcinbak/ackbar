@@ -134,7 +134,8 @@ if [ -n "$MOBILE_DIFF" ] || [ -n "$MOBILE_UNTRACKED" ]; then
 
     if [ -n "$NON_VERSION_MOBILE_DIFF" ] || [ -n "$NON_VERSION_MOBILE_UNTRACKED" ]; then
         echo "Mobile changes detected vs $MERGE_BASE; running mobile gates..."
-        if [ ! -f "mobile/.dart_tool/package_config.json" ]; then
+        PUBSPEC_DIFF="$(git diff --name-only "$MERGE_BASE" -- mobile/pubspec.yaml mobile/pubspec.lock 2>/dev/null || true)"
+        if [ ! -f "mobile/.dart_tool/package_config.json" ] || [ -n "$PUBSPEC_DIFF" ]; then
             (cd mobile && flutter pub get --enforce-lockfile)
         fi
         (cd mobile && flutter analyze --no-pub --no-fatal-infos)

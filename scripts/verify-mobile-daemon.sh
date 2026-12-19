@@ -107,17 +107,23 @@ seed_daemon() {
     local seed_dir="$STATE_DIR/seed-repo"
     mkdir -p "$seed_dir"
 
-    curl -fsS -X POST "${base_url}/v1/workspaces" \
+    if ! curl -fsS -X POST "${base_url}/v1/workspaces" \
         -H "Content-Type: application/json" \
-        -d '{"name":"VerifyWorkspace"}' >/dev/null 2>&1 || true
+        -d '{"name":"VerifyWorkspace"}' >/dev/null; then
+        echo "WARNING: seed_daemon failed to POST /v1/workspaces" >&2
+    fi
 
-    curl -fsS -X POST "${base_url}/v1/tasks" \
+    if ! curl -fsS -X POST "${base_url}/v1/tasks" \
         -H "Content-Type: application/json" \
-        -d '{"title":"Verify Sample Task","group_name":"VerifyWorkspace","project_name":"SampleApp","status":"IN_PROGRESS"}' >/dev/null 2>&1 || true
+        -d '{"title":"Verify Sample Task","group_name":"VerifyWorkspace","project_name":"SampleApp","status":"IN_PROGRESS"}' >/dev/null; then
+        echo "WARNING: seed_daemon failed to POST /v1/tasks" >&2
+    fi
 
-    curl -fsS -X POST "${base_url}/v1/sessions/spawn" \
+    if ! curl -fsS -X POST "${base_url}/v1/sessions/spawn" \
         -H "Content-Type: application/json" \
-        -d "{\"agent\":\"claude\",\"directory\":\"${seed_dir}\",\"node_path\":\"VerifyWorkspace/SampleApp\",\"engine_type\":\"headless\"}" >/dev/null 2>&1 || true
+        -d "{\"agent\":\"claude\",\"cwd\":\"${seed_dir}\",\"node_path\":\"VerifyWorkspace/SampleApp\",\"engine_type\":\"headless\"}" >/dev/null; then
+        echo "WARNING: seed_daemon failed to POST /v1/sessions/spawn" >&2
+    fi
 }
 
 cmd_start() {
@@ -128,10 +134,14 @@ cmd_start() {
 
     mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
 
-    if [ "$FOREGROUND" = false ] && [ -f "$STATE_DIR/ackbard.pid" ] && [ -f "$STATE_DIR/ackbard.port" ]; then
+    if [ -f "$STATE_DIR/ackbard.pid" ] && [ -f "$STATE_DIR/ackbard.port" ]; then
         OLD_PID="$(tr -d '[:space:]' < "$STATE_DIR/ackbard.pid")"
         OLD_PORT="$(tr -d '[:space:]' < "$STATE_DIR/ackbard.port")"
         if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null && curl -fsS "http://127.0.0.1:${OLD_PORT}/healthz" >/dev/null 2>&1; then
+            if [ "$FOREGROUND" = true ]; then
+                echo "ERROR: verify daemon is already running for '${DEVICE}' (pid=${OLD_PID}, port=${OLD_PORT}). Run '$0 stop --device ${DEVICE}' first." >&2
+                exit 1
+            fi
             adb -s "$DEVICE" reverse "tcp:${OLD_PORT}" "tcp:${OLD_PORT}" >/dev/null
             if [ "$SEED" = true ]; then
                 seed_daemon "http://127.0.0.1:${OLD_PORT}"
