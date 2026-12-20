@@ -7053,3 +7053,278 @@ test('preview media error handlers strip lightbox metadata, remove card, and rev
     globalThis.fetch = prevFetch;
   }
 });
+
+test('SWR slow revalidation shows debounced .chat-history-syncing pill and removes it on completion', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:swr-sync-pill';
+    transcriptCache.setCachedTranscriptTail(sid, {
+      total: 2,
+      startIndex: 0,
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: 'Hello' }
+      ],
+      savedAt: Date.now()
+    });
+
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-swr-sync-pill',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container,
+      ephemeralCards: [],
+      _syncIndicatorDelayMs: 20
+    };
+
+    let releaseDaemon;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        await new Promise((r) => { releaseDaemon = r; });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => [
+            JSON.stringify({ type: 'meta', total: 2, window_start: 0, window_end: 2, has_more: false }),
+            JSON.stringify({ type: 'msg', index: 1, message: { role: 'assistant', content: 'Hello' } }),
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'user', content: 'Hi' } })
+          ].join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    const loadPromise = loadChatTranscript(tabObj);
+    assert.equal(container.querySelector('.chat-history-loading'), null);
+    assert.equal(container.classList.contains('is-loading'), false);
+    assert.equal(container.querySelector('.chat-history-syncing'), null, 'syncing pill must be debounced initially');
+
+    await new Promise((r) => setTimeout(r, 40));
+    const pill = container.querySelector('.chat-history-syncing');
+    assert.ok(pill, 'syncing pill must appear after debounce during slow SWR revalidation');
+    assert.ok(pill.textContent.includes('Syncing transcript...'));
+    assert.equal(container.querySelector('.chat-history-loading'), null);
+    assert.equal(container.classList.contains('is-loading'), false);
+
+    releaseDaemon();
+    await loadPromise;
+
+    assert.equal(container.querySelector('.chat-history-syncing'), null, 'syncing pill must be removed after completion');
+    assert.equal(container.querySelector('.chat-history-loading'), null);
+    assert.equal(container.classList.contains('is-loading'), false);
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('SWR revalidation failure (HTTP 500 and network error) renders .chat-history-sync-error with working Retry button', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:swr-sync-err';
+    transcriptCache.setCachedTranscriptTail(sid, {
+      total: 2,
+      startIndex: 0,
+      messages: [
+        { role: 'user', content: 'Question' },
+        { role: 'assistant', content: 'Cached answer' }
+      ],
+      savedAt: Date.now()
+    });
+
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-swr-sync-err',
+      session: { id: sid, agent: 'claude-code' },
+      chatMessagesEl: container,
+      ephemeralCards: [],
+      _syncIndicatorDelayMs: 500
+    };
+
+    let transcriptCalls = 0;
+    let mode = '500';
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        transcriptCalls++;
+        if (mode === '500') {
+          return { ok: false, status: 500, headers: new Headers() };
+        }
+        if (mode === 'network') {
+          throw new Error('network down');
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => [
+            JSON.stringify({ type: 'meta', total: 2, window_start: 0, window_end: 2, has_more: false }),
+            JSON.stringify({ type: 'msg', index: 1, message: { role: 'assistant', content: 'Fresh answer' } }),
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'user', content: 'Question' } })
+          ].join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    const errNotice1 = container.querySelector('.chat-history-sync-error');
+    assert.ok(errNotice1, 'HTTP 500 on unverified SWR must render .chat-history-sync-error');
+    assert.ok(errNotice1.textContent.includes('Sync failed'));
+    const retryBtn1 = errNotice1.querySelector('.chat-history-sync-retry-btn');
+    assert.ok(retryBtn1, 'error notice must include Retry button');
+
+    mode = 'network';
+    tabObj._lastTranscriptLoadAt = 0;
+    retryBtn1.click();
+    await tabObj._inFlightTranscriptPromise;
+    assert.equal(transcriptCalls, 2);
+    const errNotice2 = container.querySelector('.chat-history-sync-error');
+    assert.ok(errNotice2, 'network error on unverified SWR must render .chat-history-sync-error');
+    const retryBtn2 = errNotice2.querySelector('.chat-history-sync-retry-btn');
+    assert.ok(retryBtn2);
+
+    mode = 'ok';
+    tabObj._lastTranscriptLoadAt = 0;
+    retryBtn2.click();
+    await tabObj._inFlightTranscriptPromise;
+    assert.equal(transcriptCalls, 3);
+    assert.equal(container.querySelector('.chat-history-sync-error'), null, 'successful retry must clear .chat-history-sync-error');
+    assert.ok(container.textContent.includes('Fresh answer'));
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('handleChatStreamEvent turn_complete with empty text and no turn context still reconciles transcript', async () => {
+  const prevFetch = globalThis.fetch;
+  try {
+    const sid = 'claude-code:local:turn-complete-empty';
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-tc-empty',
+      session: { id: sid, agent: 'claude-code', engine_type: 'headless', state: 3 },
+      chatMessagesEl: container,
+      ephemeralCards: [],
+      sending: false
+    };
+
+    let transcriptFetches = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        transcriptFetches++;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => [
+            JSON.stringify({ type: 'meta', total: 2, window_start: 0, window_end: 2, has_more: false }),
+            JSON.stringify({ type: 'msg', index: 1, message: { role: 'assistant', content: 'Reconciled reply' } }),
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'user', content: 'Prompt' } })
+          ].join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    handleChatStreamEvent(tabObj, { type: 'turn_complete', text: '' });
+    assert.ok(tabObj._inFlightTranscriptPromise, 'empty turn_complete without turn context must trigger loadChatTranscript');
+    await tabObj._inFlightTranscriptPromise;
+    assert.equal(transcriptFetches, 1);
+    assert.ok(container.textContent.includes('Reconciled reply'));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('onSessionUpdated reloads idle headless transcript when updated_at advances and ignores unchanged updated_at', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevOpenTabs = state.openTabs;
+  try {
+    const sid = 'claude-code:local:idle-updated-at';
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-idle-updated-at',
+      viewMode: 'chat',
+      session: {
+        id: sid,
+        agent: 'claude-code',
+        engine_type: 'headless',
+        state: 3,
+        updated_at: '2026-12-18T10:00:00Z'
+      },
+      chatMessagesEl: container,
+      ephemeralCards: [],
+      sending: false
+    };
+    state.openTabs = new Map([[tabObj.id, tabObj]]);
+
+    let transcriptFetches = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        transcriptFetches++;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+          text: async () => [
+            JSON.stringify({ type: 'meta', total: 1, window_start: 0, window_end: 1, has_more: false }),
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'assistant', content: `Reply #${transcriptFetches}` } })
+          ].join('\n')
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    assert.equal(transcriptFetches, 1);
+
+    tabObj._lastTranscriptLoadAt = 0;
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      updated_at: '2026-12-18T10:00:00Z'
+    });
+    assert.equal(tabObj._inFlightTranscriptPromise, null);
+    assert.equal(transcriptFetches, 1);
+
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      updated_at: '2026-12-18T10:01:00Z'
+    });
+    assert.ok(tabObj._inFlightTranscriptPromise, 'newer updated_at on idle headless session must trigger loadChatTranscript');
+    await tabObj._inFlightTranscriptPromise;
+    assert.equal(transcriptFetches, 2);
+
+    tabObj._lastTranscriptLoadAt = 0;
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      updated_at: '2026-12-18T10:01:00Z'
+    });
+    assert.equal(tabObj._inFlightTranscriptPromise, null);
+    assert.equal(transcriptFetches, 2);
+  } finally {
+    state.openTabs = prevOpenTabs;
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+const (
+	monitorWorkerProbeMaxAttempts = 3
+	monitorWorkerProbeBackoff     = 250 * time.Millisecond
+)
+
 func (h *HeadlessRunner) monitorWorkerTurn(sess *Session, origSessionID string, meta *TurnSpoolMeta, trackedCmd *exec.Cmd, afterSeq int64) {
 	defer func() { h.mu.Lock(); h.activeMonitors--; h.mu.Unlock() }()
 	syncChildPID := func(workerID string, pid int) {
@@ -74,16 +79,42 @@ func (h *HeadlessRunner) monitorWorkerTurn(sess *Session, origSessionID string, 
 			_ = conn.Close()
 		}
 		refreshMetaAndChildPID()
-		probeResp, liveOnSocket := probeLiveWorker(curMeta, 0)
-		if probeResp != nil {
-			wid := ""
-			if curMeta != nil {
-				wid = curMeta.WorkerID
+		stillRunning := false
+		if curMeta != nil && isActiveTurnStatus(curMeta.Status) {
+			workerAlive := func(m *TurnSpoolMeta) bool {
+				if m == nil {
+					return false
+				}
+				if h.isTurnWorkerOwnedAlive(m.TurnID) {
+					return true
+				}
+				return m.WorkerPID > 1 && isProcessAlive(m.WorkerPID)
 			}
-			syncChildPID(wid, probeResp.ChildPID)
+			for attempt := 0; attempt < monitorWorkerProbeMaxAttempts; attempt++ {
+				if attempt > 0 {
+					time.Sleep(monitorWorkerProbeBackoff)
+					refreshMetaAndChildPID()
+					if curMeta == nil || !isActiveTurnStatus(curMeta.Status) {
+						break
+					}
+				}
+				probeResp, liveOnSocket := probeLiveWorker(curMeta, 0)
+				if probeResp != nil {
+					syncChildPID(curMeta.WorkerID, probeResp.ChildPID)
+				}
+				if liveOnSocket {
+					stillRunning = true
+					break
+				}
+				if time.Now().Before(dialDeadline) && h.isTurnWorkerOwnedAlive(curMeta.TurnID) {
+					stillRunning = true
+					break
+				}
+				if !workerAlive(curMeta) {
+					break
+				}
+			}
 		}
-		stillRunning := isActiveTurnStatus(curMeta.Status) &&
-			(liveOnSocket || (time.Now().Before(dialDeadline) && h.isTurnWorkerOwnedAlive(curMeta.TurnID)))
 		if !stillRunning {
 			events, _, _ := ReadTurnSpoolAfter(curMeta.SpoolPath, lastSeq)
 			superseded := h.isTurnSuperseded(curMeta.TurnID)

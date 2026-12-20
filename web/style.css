@@ -3712,6 +3712,58 @@ body.page-hidden *::after {
   letter-spacing: 0.01em;
 }
 
+.chat-history-syncing,
+.chat-history-sync-error {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  margin: 12px auto 4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.3;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chat-history-syncing {
+  color: var(--text-dim);
+  background: var(--bg-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.chat-history-syncing-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(6, 182, 212, 0.2);
+  border-top-color: var(--accent-cyan);
+  border-radius: 50%;
+  animation: spinFast 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.chat-history-sync-error {
+  color: var(--accent-red);
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.28);
+}
+
+.chat-history-sync-retry-btn {
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-history-sync-retry-btn:hover {
+  background: rgba(239, 68, 68, 0.14);
+}
+
 .chat-msg {
   display: flex;
   flex-direction: column;

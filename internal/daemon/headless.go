@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2226,6 +2227,9 @@ func parseHeadlessStream(sessionID string, r io.Reader, hooks streamParseHooks) 
 			hasEmittedThinkingDeltaInMsg = false
 			needsSeparation = false
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("[headless] stream scanner error for session %s: %v", sessionID, err)
 	}
 	if pendingTool != nil {
 		if hooks.onInteractiveBlock != nil {
