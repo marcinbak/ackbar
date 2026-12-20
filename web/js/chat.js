@@ -3409,6 +3409,27 @@ function isPromptInTranscriptTail(coalesced, promptNorm, promptTimestamp, tabObj
   return true;
 }
 
+const CHAT_SYNC_INDICATOR_DELAY_MS = 250;
+
+function parseSessionUpdatedAtMs(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function getSessionProgressMs(sess) {
+  if (!sess) return 0;
+  return Math.max(
+    parseSessionUpdatedAtMs(sess.last_event_at),
+    parseSessionUpdatedAtMs(sess.updated_at)
+  );
+}
+
 function hasRenderedTranscriptContent(container) {
   if (!container) return false;
   if (typeof container.querySelector === 'function') {
@@ -3418,7 +3439,13 @@ function hasRenderedTranscriptContent(container) {
   }
   if (container.children && container.children.length > 0) {
     for (const child of container.children) {
-      if (!child || !child.classList || !child.classList.contains('chat-history-loading')) {
+      if (
+        !child ||
+        !child.classList ||
+        (!child.classList.contains('chat-history-loading') &&
+          !child.classList.contains('chat-history-syncing') &&
+          !child.classList.contains('chat-history-sync-error'))
+      ) {
         return true;
       }
     }
@@ -3469,6 +3496,94 @@ function clearTranscriptLoadingState(container) {
       }
     }
   }
+}
+
+function showTranscriptSyncingState(container) {
+  if (!container) return;
+  const existing = typeof container.querySelector === 'function'
+    ? container.querySelector('.chat-history-syncing')
+    : null;
+  if (existing) return;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+  const pill = document.createElement('div');
+  pill.className = 'chat-history-syncing';
+  if (typeof pill.setAttribute === 'function') {
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+  }
+  pill.innerHTML = '<span class="chat-history-syncing-spinner" aria-hidden="true"></span><span class="chat-history-syncing-label">Syncing transcript...</span>';
+  container.appendChild(pill);
+}
+
+function clearTranscriptSyncingState(container) {
+  if (!container) return;
+  if (typeof container.querySelectorAll === 'function') {
+    const pills = container.querySelectorAll('.chat-history-syncing');
+    for (const pill of pills) {
+      if (pill && typeof pill.remove === 'function') {
+        pill.remove();
+      } else if (pill && typeof container.removeChild === 'function') {
+        container.removeChild(pill);
+      }
+    }
+  } else if (Array.isArray(container.children)) {
+    for (let i = container.children.length - 1; i >= 0; i--) {
+      const child = container.children[i];
+      if (child && child.classList && child.classList.contains('chat-history-syncing')) {
+        if (typeof child.remove === 'function') child.remove();
+        else if (typeof container.removeChild === 'function') container.removeChild(child);
+      }
+    }
+  }
+}
+
+function clearTranscriptSyncError(container) {
+  if (!container) return;
+  if (typeof container.querySelectorAll === 'function') {
+    const errs = container.querySelectorAll('.chat-history-sync-error');
+    for (const err of errs) {
+      if (err && typeof err.remove === 'function') {
+        err.remove();
+      } else if (err && typeof container.removeChild === 'function') {
+        container.removeChild(err);
+      }
+    }
+  } else if (Array.isArray(container.children)) {
+    for (let i = container.children.length - 1; i >= 0; i--) {
+      const child = container.children[i];
+      if (child && child.classList && child.classList.contains('chat-history-sync-error')) {
+        if (typeof child.remove === 'function') child.remove();
+        else if (typeof container.removeChild === 'function') container.removeChild(child);
+      }
+    }
+  }
+}
+
+function showTranscriptSyncError(tabObj, container) {
+  if (!container) return;
+  clearTranscriptSyncingState(container);
+  clearTranscriptSyncError(container);
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+  const notice = document.createElement('div');
+  notice.className = 'chat-history-sync-error';
+  if (typeof notice.setAttribute === 'function') {
+    notice.setAttribute('role', 'alert');
+  }
+  const label = document.createElement('span');
+  label.className = 'chat-history-sync-error-label';
+  label.textContent = 'Sync failed';
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'chat-history-sync-retry-btn';
+  retryBtn.textContent = 'Retry';
+  if (typeof retryBtn.addEventListener === 'function') {
+    retryBtn.addEventListener('click', () => {
+      loadChatTranscript(tabObj);
+    });
+  }
+  notice.appendChild(label);
+  notice.appendChild(retryBtn);
+  container.appendChild(notice);
 }
 
 function hasSWRPreRenderNodes(container) {
@@ -3535,6 +3650,10 @@ function clearSWRPreRenderMarkers(domMsgs) {
 async function loadChatTranscript(tabObj) {
   if (!tabObj || !tabObj.chatMessagesEl || !tabObj.session) return;
   if (tabObj._inFlightTranscriptPromise) {
+    if (getSessionProgressMs(tabObj.session) > (tabObj._inFlightTranscriptProgressMs || 0)) {
+      tabObj._pendingTranscriptReload = true;
+      return tabObj._inFlightTranscriptPromise;
+    }
     if ((Date.now() - (tabObj._lastTranscriptLoadAt || 0)) < 50) {
       return tabObj._inFlightTranscriptPromise;
     }
@@ -3548,8 +3667,15 @@ async function loadChatTranscript(tabObj) {
     const reqId = (tabObj._transcriptReqId || 0) + 1;
     tabObj._transcriptReqId = reqId;
     tabObj._lastTranscriptLoadAt = Date.now();
+    const initialSessionProgressMs = getSessionProgressMs(tabObj.session);
+    tabObj._inFlightTranscriptProgressMs = initialSessionProgressMs;
 
     const container = tabObj.chatMessagesEl;
+    clearTranscriptSyncError(container);
+    if (tabObj._syncIndicatorTimer) {
+      clearTimeout(tabObj._syncIndicatorTimer);
+      tabObj._syncIndicatorTimer = null;
+    }
     const hadRenderedContent = hasRenderedTranscriptContent(container);
     const isInitialLoad = !hadRenderedContent;
     let hadSWRPreRender = false;
@@ -3603,6 +3729,18 @@ async function loadChatTranscript(tabObj) {
     const allowForceInitialScroll = isInitialLoad && !hadSWRPreRender;
     tabObj._hasUnverifiedSWR = Boolean(hadSWRPreRender || tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container));
 
+    if (hadRenderedContent || hadSWRPreRender) {
+      const syncDelayMs = typeof tabObj._syncIndicatorDelayMs === 'number'
+        ? tabObj._syncIndicatorDelayMs
+        : CHAT_SYNC_INDICATOR_DELAY_MS;
+      tabObj._syncIndicatorTimer = setTimeout(() => {
+        tabObj._syncIndicatorTimer = null;
+        if (tabObj._transcriptReqId === reqId) {
+          showTranscriptSyncingState(container);
+        }
+      }, syncDelayMs);
+    }
+
     try {
       const res = await fetch(`${baseUrl}/v1/sessions/transcript?id=${encodeURIComponent(sessionId)}&format=ndjson&tail=${CHAT_PAGE_SIZE}&include_subagents=false`);
       if (tabObj._transcriptReqId !== reqId) return;
@@ -3623,6 +3761,14 @@ async function loadChatTranscript(tabObj) {
             tabObj.loadedTranscriptStartIndex = 0;
             tabObj._hasUnverifiedSWR = false;
           }
+          if (initialSessionProgressMs > 0) {
+            tabObj._lastTranscriptSessionUpdatedAt = Math.max(
+              parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt),
+              initialSessionProgressMs
+            );
+          }
+        } else if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
+          showTranscriptSyncError(tabObj, container);
         }
         return;
       }
@@ -3632,20 +3778,42 @@ async function loadChatTranscript(tabObj) {
         : '';
       const isNDJSON = contentType.includes('application/x-ndjson') || contentType.includes('ndjson');
 
+      let applied = false;
       tabObj._isRenderingTranscript = true;
       if (isNDJSON && ((res.body && typeof res.body.getReader === 'function') || typeof res.text === 'function')) {
-        await processNDJSONTranscript(tabObj, res, reqId, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
+        applied = await processNDJSONTranscript(tabObj, res, reqId, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
       } else {
         const data = await res.json();
         if (tabObj._transcriptReqId !== reqId) return;
-        processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
+        applied = processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
+      }
+      if (tabObj._transcriptReqId === reqId) {
+        if (applied) {
+          clearTranscriptSyncError(container);
+          if (initialSessionProgressMs > 0) {
+            tabObj._lastTranscriptSessionUpdatedAt = Math.max(
+              parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt),
+              initialSessionProgressMs
+            );
+          }
+        } else if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
+          showTranscriptSyncError(tabObj, container);
+        }
       }
     } catch (e) {
       console.warn('Failed to load chat transcript:', e);
+      if (tabObj._transcriptReqId === reqId && (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container))) {
+        showTranscriptSyncError(tabObj, container);
+      }
     } finally {
       tabObj._isRenderingTranscript = false;
       if (tabObj._transcriptReqId === reqId) {
+        if (tabObj._syncIndicatorTimer) {
+          clearTimeout(tabObj._syncIndicatorTimer);
+          tabObj._syncIndicatorTimer = null;
+        }
         clearTranscriptLoadingState(container);
+        clearTranscriptSyncingState(container);
       }
     }
   })();
@@ -3656,6 +3824,7 @@ async function loadChatTranscript(tabObj) {
   } finally {
     if (tabObj._inFlightTranscriptPromise === inFlightPromise) {
       tabObj._inFlightTranscriptPromise = null;
+      tabObj._inFlightTranscriptProgressMs = 0;
     }
     if (tabObj._pendingTranscriptReload) {
       tabObj._pendingTranscriptReload = false;
@@ -3909,7 +4078,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
       const { done, value } = await reader.read();
       if (tabObj._transcriptReqId !== reqId) {
   try { reader.cancel(); } catch (_) {}
-        return;
+        return false;
       }
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -3925,13 +4094,14 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
     }
   } else if (typeof res.text === 'function') {
     const text = await res.text();
-    if (tabObj._transcriptReqId !== reqId) return;
+    if (tabObj._transcriptReqId !== reqId) return false;
     for (const line of text.split('\n')) {
       await processLine(line.trim());
     }
   }
 
-  if (tabObj._transcriptReqId !== reqId || !meta || total === 0) return;
+  if (tabObj._transcriptReqId !== reqId || !meta) return false;
+  if (total === 0) return true;
 
   const coalesced = tabObj.allTranscriptMessages || [];
   const visibleMessages = coalesced.slice(startIndex, windowEnd);
@@ -4030,6 +4200,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
   }
 
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, meta, isInitialLoad);
+  return true;
 }
 
 function processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, isInitialLoad = false) {
@@ -4039,7 +4210,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
     if (tabObj.session && tabObj.session.blocked && (tabObj.session.state === 2 || tabObj.session.state === 'blocked')) {
       renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
     }
-    return;
+    return false;
   }
 
   const coalesced = coalesceTranscriptMessages(data.messages);
@@ -4094,7 +4265,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
     tabObj.isLoadingOlderTranscript = false;
     tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     finalizeTranscriptLoad(tabObj, container, 0, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, true, false, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
-    return;
+    return true;
   }
 
   const startIndex = total <= CHAT_PAGE_SIZE ? 0 : (total - CHAT_PAGE_SIZE);
@@ -4183,6 +4354,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   }
 
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
+  return true;
 }
 
 function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl, recentTurn = null) {
@@ -6780,6 +6952,10 @@ function clearTabChatTimers(tabObj) {
     clearTimeout(tabObj._thoughtRenderTimerId);
   }
   tabObj._thoughtRenderTimerId = null;
+  if (tabObj._syncIndicatorTimer) {
+    clearTimeout(tabObj._syncIndicatorTimer);
+  }
+  tabObj._syncIndicatorTimer = null;
 }
 
 function disconnectChatStream(tabObj) {
@@ -7637,12 +7813,17 @@ function handleChatStreamEvent(tabObj, evt) {
         (tabObj.activeTurnChecklist && tabObj.activeTurnChecklist.length > 0)
       );
       if (!hasTurnContext) {
+        if (!evt.text) {
+          setChatSending(tabObj, false);
+          loadChatTranscript(tabObj);
+          break;
+        }
         const domAssistants = tabObj.chatMessagesEl.querySelectorAll('.chat-msg.assistant-msg');
         const lastDomAssistant = domAssistants.length > 0 ? domAssistants[domAssistants.length - 1] : null;
         const lastDomText = lastDomAssistant
           ? (lastDomAssistant.dataset.rawContent || (lastDomAssistant.querySelector('.chat-msg-body') && lastDomAssistant.querySelector('.chat-msg-body').textContent) || '')
           : '';
-        if (!evt.text || (lastDomText && assistantTextsOverlap(lastDomText, evt.text)) ||
+        if ((lastDomText && assistantTextsOverlap(lastDomText, evt.text)) ||
             (tabObj.lastCompletedTurn && assistantTextsOverlap(tabObj.lastCompletedTurn.assistantText || '', evt.text))) {
           setChatSending(tabObj, false);
           break;
@@ -7964,6 +8145,7 @@ function onSessionUpdated(updatedSess) {
 
     const prevState = tabObj.session.state;
     const prevBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
+    const prevSessionProgressMs = getSessionProgressMs(tabObj.session);
     const nextRunningSubagents = typeof updatedSess.running_subagents === 'number' ? updatedSess.running_subagents : 0;
     tabObj.session = {
       ...tabObj.session,
@@ -8044,6 +8226,20 @@ function onSessionUpdated(updatedSess) {
         if (tabObj.session.engine_type === 'headless' && tabObj.viewMode === 'chat') {
           connectChatStream(tabObj);
         }
+      }
+    } else if (!working && !activeTurnUI && !tabObj.dispatchingPrompt) {
+      const nextProgressMs = getSessionProgressMs(updatedSess);
+      const lastLoadedProgressMs = parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt);
+      const baselineProgressMs = (lastLoadedProgressMs > 0 || tabObj._transcriptReqId > 0)
+        ? lastLoadedProgressMs
+        : prevSessionProgressMs;
+      if (
+        nextProgressMs > 0 &&
+        nextProgressMs > baselineProgressMs &&
+        (!tabObj._inFlightTranscriptPromise || nextProgressMs > (tabObj._inFlightTranscriptProgressMs || 0)) &&
+        (tabObj.session.engine_type === 'headless' || tabObj.viewMode === 'chat')
+      ) {
+        loadChatTranscript(tabObj);
       }
     }
   }
