@@ -1712,6 +1712,13 @@ func TestOAuthAdminHostProxy(t *testing.T) {
 	if active {
 		t.Fatalf("expected peer credential %q to be revoked", created.Credential.ID)
 	}
+	listedAfterRevoke, err := peerDB.ListMCPCredentials()
+	if err != nil {
+		t.Fatalf("ListMCPCredentials after revoke: %v", err)
+	}
+	if len(listedAfterRevoke) != 0 {
+		t.Fatalf("expected revoked credential to be omitted from ListMCPCredentials, got %+v", listedAfterRevoke)
+	}
 
 	// 8. Unknown host returns 404
 	unknownReq := httptest.NewRequest(http.MethodGet, "/v1/mcp/tokens?host=nonexistent-peer", nil)

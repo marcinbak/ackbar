@@ -373,7 +373,7 @@ async function renderMCPSettingsSection(container, options = {}) {
     try {
       const tokens = await api.fetchMCPTokens(host);
       if (reqSeq !== loadSeq) return;
-      const list = Array.isArray(tokens) ? tokens : [];
+      const list = (Array.isArray(tokens) ? tokens : []).filter(tok => !tok.revoked);
       if (list.length === 0) {
         tokensListEl.innerHTML = '<div class="mcp-empty-state">No MCP tokens created on this host yet.</div>';
         return;
@@ -382,27 +382,22 @@ async function renderMCPSettingsSection(container, options = {}) {
         const wsText = formatWorkspaceAllowlist(tok.allowed_workspaces, workspaces);
         const scopeLabel = formatMCPScopeLabel(tok.scope);
         const lastUsed = formatMCPTimestamp(tok.last_used_at);
-        const revokedBadge = tok.revoked
-          ? '<span class="mcp-badge mcp-badge-revoked">Revoked</span>'
-          : '';
-        const revokeBtnHtml = tok.revoked
-          ? ''
-          : `<button type="button" class="btn btn-secondary btn-sm mcp-danger-btn btn-revoke-mcp-token" data-token-id="${escapeHtml(tok.id)}">Revoke</button>`;
         return `
-          <div class="mcp-item-card${tok.revoked ? ' is-revoked' : ''}">
+          <div class="mcp-item-card">
             <div class="mcp-item-main">
               <div class="mcp-item-title-row">
                 <span class="mcp-item-title">${escapeHtml(tok.label || 'Unnamed Token')}</span>
                 <code class="mcp-token-prefix">${escapeHtml(tok.token_prefix || '')}…</code>
                 <span class="mcp-badge">${escapeHtml(scopeLabel)}</span>
-                ${revokedBadge}
               </div>
               <div class="mcp-item-meta">
                 <span>Workspaces: ${escapeHtml(wsText)}</span>
                 <span>Last used: ${escapeHtml(lastUsed)}</span>
               </div>
             </div>
-            <div class="mcp-item-actions">${revokeBtnHtml}</div>
+            <div class="mcp-item-actions">
+              <button type="button" class="btn btn-secondary btn-sm mcp-danger-btn btn-revoke-mcp-token" data-token-id="${escapeHtml(tok.id)}">Revoke</button>
+            </div>
           </div>
         `;
       }).join('');
