@@ -7251,22 +7251,22 @@ test('handleChatStreamEvent turn_complete with empty text and no turn context st
   }
 });
 
-test('onSessionUpdated reloads idle headless transcript when updated_at advances and ignores unchanged updated_at', async () => {
+test('onSessionUpdated reloads idle headless transcript on last_event_at advance, retries after failure, and queues newer updates within 50ms', async () => {
   const prevFetch = globalThis.fetch;
   const prevOpenTabs = state.openTabs;
   try {
-    const sid = 'claude-code:local:idle-updated-at';
+    const sid = 'claude-code:local:idle-last-event-at';
     const container = new MockElement('div');
     container.className = 'chat-messages-container';
     const tabObj = {
-      id: 'tab-idle-updated-at',
+      id: 'tab-idle-last-event-at',
       viewMode: 'chat',
       session: {
         id: sid,
         agent: 'claude-code',
         engine_type: 'headless',
         state: 3,
-        updated_at: '2026-12-18T10:00:00Z'
+        last_event_at: '2026-12-18T10:00:00Z'
       },
       chatMessagesEl: container,
       ephemeralCards: [],
@@ -7275,16 +7275,28 @@ test('onSessionUpdated reloads idle headless transcript when updated_at advances
     state.openTabs = new Map([[tabObj.id, tabObj]]);
 
     let transcriptFetches = 0;
+    let failNext = false;
+    let gateFetch = null;
     globalThis.fetch = async (url) => {
       if (String(url).includes('/v1/sessions/transcript')) {
         transcriptFetches++;
+        const callNum = transcriptFetches;
+        if (gateFetch) {
+          const gate = gateFetch;
+          gateFetch = null;
+          await gate;
+        }
+        if (failNext) {
+          failNext = false;
+          return { ok: false, status: 500, headers: new Headers() };
+        }
         return {
           ok: true,
           status: 200,
           headers: new Headers({ 'content-type': 'application/x-ndjson' }),
           text: async () => [
             JSON.stringify({ type: 'meta', total: 1, window_start: 0, window_end: 1, has_more: false }),
-            JSON.stringify({ type: 'msg', index: 0, message: { role: 'assistant', content: `Reply #${transcriptFetches}` } })
+            JSON.stringify({ type: 'msg', index: 0, message: { role: 'assistant', content: `Reply #${callNum}` } })
           ].join('\n')
         };
       }
@@ -7294,37 +7306,146 @@ test('onSessionUpdated reloads idle headless transcript when updated_at advances
     await loadChatTranscript(tabObj);
     assert.equal(transcriptFetches, 1);
 
+    // Unchanged last_event_at must be ignored.
     tabObj._lastTranscriptLoadAt = 0;
     chat.onSessionUpdated({
       id: sid,
       engine_type: 'headless',
       state: 3,
-      updated_at: '2026-12-18T10:00:00Z'
+      last_event_at: '2026-12-18T10:00:00Z'
     });
     assert.equal(tabObj._inFlightTranscriptPromise, null);
     assert.equal(transcriptFetches, 1);
 
+    // Failed refresh must NOT stamp _lastTranscriptSessionUpdatedAt, so subsequent update retries.
+    failNext = true;
     chat.onSessionUpdated({
       id: sid,
       engine_type: 'headless',
       state: 3,
-      updated_at: '2026-12-18T10:01:00Z'
+      last_event_at: '2026-12-18T10:01:00Z'
     });
-    assert.ok(tabObj._inFlightTranscriptPromise, 'newer updated_at on idle headless session must trigger loadChatTranscript');
+    assert.ok(tabObj._inFlightTranscriptPromise, 'newer last_event_at must trigger loadChatTranscript');
     await tabObj._inFlightTranscriptPromise;
     assert.equal(transcriptFetches, 2);
 
-    tabObj._lastTranscriptLoadAt = 0;
     chat.onSessionUpdated({
       id: sid,
       engine_type: 'headless',
       state: 3,
-      updated_at: '2026-12-18T10:01:00Z'
+      last_event_at: '2026-12-18T10:01:00Z'
+    });
+    assert.ok(tabObj._inFlightTranscriptPromise, 'subsequent onSessionUpdated after failed refresh must retry');
+    await tabObj._inFlightTranscriptPromise;
+    assert.equal(transcriptFetches, 3);
+    assert.ok(container.textContent.includes('Reply #3'));
+
+    // Unchanged last_event_at after success is ignored.
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      last_event_at: '2026-12-18T10:01:00Z'
     });
     assert.equal(tabObj._inFlightTranscriptPromise, null);
-    assert.equal(transcriptFetches, 2);
+    assert.equal(transcriptFetches, 3);
+
+    // Newer last_event_at arriving within 50ms of an in-flight load must queue a follow-up reload
+    // and the older in-flight response must not swallow the newer timestamp.
+    let releaseFirst;
+    gateFetch = new Promise((r) => { releaseFirst = r; });
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      last_event_at: '2026-12-18T10:02:00Z'
+    });
+    const inFlight = tabObj._inFlightTranscriptPromise;
+    assert.ok(inFlight);
+
+    chat.onSessionUpdated({
+      id: sid,
+      engine_type: 'headless',
+      state: 3,
+      last_event_at: '2026-12-18T10:03:00Z'
+    });
+    assert.equal(tabObj._pendingTranscriptReload, true, 'newer last_event_at within 50ms must set _pendingTranscriptReload');
+
+    releaseFirst();
+    await inFlight;
+    while (tabObj._inFlightTranscriptPromise) {
+      await tabObj._inFlightTranscriptPromise;
+    }
+    assert.equal(transcriptFetches, 5, 'follow-up reload must execute for the newer last_event_at');
+    assert.ok(container.textContent.includes('Reply #5'));
   } finally {
     state.openTabs = prevOpenTabs;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('invalid HTTP 200 transcript responses (missing meta or messages) show .chat-history-sync-error on unverified SWR', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevStorage = globalThis.sessionStorage;
+  globalThis.sessionStorage = createMockSessionStorage();
+  clearAllCachedTranscriptTails();
+
+  try {
+    const sid = 'claude-code:local:invalid-200-swr';
+    transcriptCache.setCachedTranscriptTail(sid, {
+      total: 1,
+      startIndex: 0,
+      messages: [{ role: 'assistant', content: 'Cached reply' }],
+      savedAt: Date.now()
+    });
+
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-invalid-200-swr',
+      session: {
+        id: sid,
+        agent: 'claude-code',
+        last_event_at: '2026-12-18T11:00:00Z'
+      },
+      chatMessagesEl: container,
+      ephemeralCards: [],
+      _syncIndicatorDelayMs: 500
+    };
+
+    let mode = 'ndjson-no-meta';
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/v1/sessions/transcript')) {
+        if (mode === 'ndjson-no-meta') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/x-ndjson' }),
+            text: async () => JSON.stringify({ type: 'msg', index: 0, message: { role: 'assistant', content: 'Orphan' } })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ unexpected: true })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ subagents: [] }) };
+    };
+
+    await loadChatTranscript(tabObj);
+    assert.ok(container.querySelector('.chat-history-sync-error'), 'NDJSON 200 without meta must show .chat-history-sync-error on unverified SWR');
+    assert.equal(tabObj._lastTranscriptSessionUpdatedAt, undefined, 'invalid NDJSON response must not stamp _lastTranscriptSessionUpdatedAt');
+
+    mode = 'json-no-messages';
+    tabObj._lastTranscriptLoadAt = 0;
+    await loadChatTranscript(tabObj);
+    assert.ok(container.querySelector('.chat-history-sync-error'), 'JSON 200 without messages array must show .chat-history-sync-error on unverified SWR');
+    assert.equal(tabObj._lastTranscriptSessionUpdatedAt, undefined, 'invalid JSON response must not stamp _lastTranscriptSessionUpdatedAt');
+  } finally {
+    clearAllCachedTranscriptTails();
+    globalThis.sessionStorage = prevStorage;
     globalThis.fetch = prevFetch;
   }
 });

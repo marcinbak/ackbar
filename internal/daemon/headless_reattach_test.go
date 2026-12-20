@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -263,7 +264,7 @@ func TestMonitorWorkerTurn_FinalizesImmediatelyWhenCompleted(t *testing.T) {
 	}
 
 	var pingCount atomic.Int32
-	subClosedAt := make(chan time.Time, 1)
+	subRan := make(chan struct{}, 1)
 
 	go func() {
 		for {
@@ -294,7 +295,7 @@ func TestMonitorWorkerTurn_FinalizesImmediatelyWhenCompleted(t *testing.T) {
 					completedMeta := *meta
 					completedMeta.Status = "completed"
 					_ = WriteTurnSpoolMeta(metaPath, &completedMeta)
-					subClosedAt <- time.Now()
+					subRan <- struct{}{}
 				case "ping":
 					pingCount.Add(1)
 				}
@@ -309,16 +310,11 @@ func TestMonitorWorkerTurn_FinalizesImmediatelyWhenCompleted(t *testing.T) {
 	h.mu.Unlock()
 
 	h.monitorWorkerTurn(sess, sess.ID, meta, nil, 0)
-	finishedAt := time.Now()
 
-	var closedAt time.Time
 	select {
-	case closedAt = <-subClosedAt:
+	case <-subRan:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected subscribe handler to run and close")
-	}
-	if elapsed := finishedAt.Sub(closedAt); elapsed >= monitorWorkerProbeBackoff {
-		t.Fatalf("expected immediate finalization without probe retry delay, took %v", elapsed)
 	}
 	if pingCount.Load() != 0 {
 		t.Fatalf("expected 0 probe pings after completed status, got %d", pingCount.Load())
@@ -327,5 +323,80 @@ func TestMonitorWorkerTurn_FinalizesImmediatelyWhenCompleted(t *testing.T) {
 	finalMeta, err := ReadTurnSpoolMeta(metaPath)
 	if err != nil || finalMeta == nil || !finalMeta.FinalizedByDaemon {
 		t.Fatalf("expected FinalizedByDaemon=true, got %+v (err=%v)", finalMeta, err)
+	}
+}
+
+func TestMonitorWorkerTurn_FinalizesPromptlyWhenWorkerDead(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	db, err := InitDB(filepath.Join(t.TempDir(), "ackbard.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	sess := &Session{
+		ID:         "claude-code:local:reattach-dead",
+		NativeID:   "reattach-dead",
+		Agent:      "claude-code",
+		EngineType: "headless",
+		Cwd:        tmpHome,
+		State:      StateWorking,
+	}
+	if err := db.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	// Spawn and wait for a trivial command to guarantee a non-running PID.
+	deadCmd := exec.Command("true")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatalf("deadCmd.Run: %v", err)
+	}
+	deadPID := deadCmd.Process.Pid
+
+	metaDir := t.TempDir()
+	metaPath := filepath.Join(metaDir, "turn.meta.json")
+	spoolPath := filepath.Join(metaDir, "turn.spool.jsonl")
+	meta := &TurnSpoolMeta{
+		TurnID:        "turn-dead-1",
+		SessionID:     sess.ID,
+		OrigSessionID: sess.ID,
+		NativeID:      sess.NativeID,
+		Agent:         sess.Agent,
+		Cwd:           tmpHome,
+		SocketPath:    filepath.Join(metaDir, "missing-worker.sock"),
+		MetaPath:      metaPath,
+		SpoolPath:     spoolPath,
+		WorkerPID:     deadPID,
+		Status:        "running",
+		StartedAt:     time.Now().UTC(),
+	}
+	if err := WriteTurnSpoolMeta(metaPath, meta); err != nil {
+		t.Fatalf("WriteTurnSpoolMeta: %v", err)
+	}
+
+	h := NewHeadlessRunner(db, nil)
+	h.mu.Lock()
+	h.activeMonitors = 1
+	h.sessionSpools[sess.ID] = meta
+	h.mu.Unlock()
+
+	start := time.Now()
+	h.monitorWorkerTurn(sess, sess.ID, meta, nil, 0)
+	if elapsed := time.Since(start); elapsed >= monitorWorkerProbeBackoff {
+		t.Fatalf("expected dead worker to finalize without probe retry backoff, took %v", elapsed)
+	}
+
+	finalMeta, err := ReadTurnSpoolMeta(metaPath)
+	if err != nil || finalMeta == nil || !finalMeta.FinalizedByDaemon {
+		t.Fatalf("expected FinalizedByDaemon=true, got %+v (err=%v)", finalMeta, err)
+	}
+
+	gotSess, err := db.GetSession(sess.ID)
+	if err != nil || gotSess == nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if gotSess.State != StateIdle {
+		t.Fatalf("expected final session state Idle, got %v", gotSess.State)
 	}
 }

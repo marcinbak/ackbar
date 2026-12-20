@@ -13,7 +13,7 @@ import (
 
 const (
 	monitorWorkerProbeMaxAttempts = 3
-	monitorWorkerProbeBackoff     = 250 * time.Millisecond
+	monitorWorkerProbeBackoff     = 500 * time.Millisecond
 )
 
 func (h *HeadlessRunner) monitorWorkerTurn(sess *Session, origSessionID string, meta *TurnSpoolMeta, trackedCmd *exec.Cmd, afterSeq int64) {
@@ -91,20 +91,29 @@ func (h *HeadlessRunner) monitorWorkerTurn(sess *Session, origSessionID string, 
 				return m.WorkerPID > 1 && isProcessAlive(m.WorkerPID)
 			}
 			for attempt := 0; attempt < monitorWorkerProbeMaxAttempts; attempt++ {
+				if h.isTurnSuperseded(curMeta.TurnID) {
+					break
+				}
 				if attempt > 0 {
 					time.Sleep(monitorWorkerProbeBackoff)
+					if h.isTurnSuperseded(curMeta.TurnID) {
+						break
+					}
 					refreshMetaAndChildPID()
 					if curMeta == nil || !isActiveTurnStatus(curMeta.Status) {
 						break
 					}
 				}
-				probeResp, liveOnSocket := probeLiveWorker(curMeta, 0)
-				if probeResp != nil {
-					syncChildPID(curMeta.WorkerID, probeResp.ChildPID)
-				}
-				if liveOnSocket {
-					stillRunning = true
-					break
+				if curMeta.SocketPath != "" {
+					if resp, pErr := callWorkerSocket(curMeta.SocketPath, workerIPCReq{Op: "ping", TurnID: curMeta.TurnID}, 250*time.Millisecond); pErr == nil && resp != nil {
+						if resp.OK && resp.TurnID == curMeta.TurnID {
+							syncChildPID(curMeta.WorkerID, resp.ChildPID)
+							stillRunning = true
+							break
+						}
+						// Worker is alive and explicitly moved off curMeta.TurnID; no retry needed.
+						break
+					}
 				}
 				if time.Now().Before(dialDeadline) && h.isTurnWorkerOwnedAlive(curMeta.TurnID) {
 					stillRunning = true

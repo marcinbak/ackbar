@@ -3422,6 +3422,14 @@ function parseSessionUpdatedAtMs(value) {
   return 0;
 }
 
+function getSessionProgressMs(sess) {
+  if (!sess) return 0;
+  return Math.max(
+    parseSessionUpdatedAtMs(sess.last_event_at),
+    parseSessionUpdatedAtMs(sess.updated_at)
+  );
+}
+
 function hasRenderedTranscriptContent(container) {
   if (!container) return false;
   if (typeof container.querySelector === 'function') {
@@ -3642,6 +3650,10 @@ function clearSWRPreRenderMarkers(domMsgs) {
 async function loadChatTranscript(tabObj) {
   if (!tabObj || !tabObj.chatMessagesEl || !tabObj.session) return;
   if (tabObj._inFlightTranscriptPromise) {
+    if (getSessionProgressMs(tabObj.session) > (tabObj._inFlightTranscriptProgressMs || 0)) {
+      tabObj._pendingTranscriptReload = true;
+      return tabObj._inFlightTranscriptPromise;
+    }
     if ((Date.now() - (tabObj._lastTranscriptLoadAt || 0)) < 50) {
       return tabObj._inFlightTranscriptPromise;
     }
@@ -3655,16 +3667,8 @@ async function loadChatTranscript(tabObj) {
     const reqId = (tabObj._transcriptReqId || 0) + 1;
     tabObj._transcriptReqId = reqId;
     tabObj._lastTranscriptLoadAt = Date.now();
-    const initialSessionUpdatedAtMs = parseSessionUpdatedAtMs(tabObj.session.updated_at);
-    const recordTranscriptSessionUpdatedAt = () => {
-      const curMs = parseSessionUpdatedAtMs(tabObj.session && tabObj.session.updated_at);
-      const prevMs = parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt);
-      const bestMs = Math.max(prevMs, initialSessionUpdatedAtMs, curMs);
-      if (bestMs > 0) {
-        tabObj._lastTranscriptSessionUpdatedAt = bestMs;
-      }
-    };
-    recordTranscriptSessionUpdatedAt();
+    const initialSessionProgressMs = getSessionProgressMs(tabObj.session);
+    tabObj._inFlightTranscriptProgressMs = initialSessionProgressMs;
 
     const container = tabObj.chatMessagesEl;
     clearTranscriptSyncError(container);
@@ -3768,17 +3772,27 @@ async function loadChatTranscript(tabObj) {
         : '';
       const isNDJSON = contentType.includes('application/x-ndjson') || contentType.includes('ndjson');
 
+      let applied = false;
       tabObj._isRenderingTranscript = true;
       if (isNDJSON && ((res.body && typeof res.body.getReader === 'function') || typeof res.text === 'function')) {
-        await processNDJSONTranscript(tabObj, res, reqId, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
+        applied = await processNDJSONTranscript(tabObj, res, reqId, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
       } else {
         const data = await res.json();
         if (tabObj._transcriptReqId !== reqId) return;
-        processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
+        applied = processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, allowForceInitialScroll);
       }
       if (tabObj._transcriptReqId === reqId) {
-        clearTranscriptSyncError(container);
-        recordTranscriptSessionUpdatedAt();
+        if (applied) {
+          clearTranscriptSyncError(container);
+          if (initialSessionProgressMs > 0) {
+            tabObj._lastTranscriptSessionUpdatedAt = Math.max(
+              parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt),
+              initialSessionProgressMs
+            );
+          }
+        } else if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
+          showTranscriptSyncError(tabObj, container);
+        }
       }
     } catch (e) {
       console.warn('Failed to load chat transcript:', e);
@@ -3804,6 +3818,7 @@ async function loadChatTranscript(tabObj) {
   } finally {
     if (tabObj._inFlightTranscriptPromise === inFlightPromise) {
       tabObj._inFlightTranscriptPromise = null;
+      tabObj._inFlightTranscriptProgressMs = 0;
     }
     if (tabObj._pendingTranscriptReload) {
       tabObj._pendingTranscriptReload = false;
@@ -4057,7 +4072,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
       const { done, value } = await reader.read();
       if (tabObj._transcriptReqId !== reqId) {
   try { reader.cancel(); } catch (_) {}
-        return;
+        return false;
       }
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -4073,13 +4088,14 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
     }
   } else if (typeof res.text === 'function') {
     const text = await res.text();
-    if (tabObj._transcriptReqId !== reqId) return;
+    if (tabObj._transcriptReqId !== reqId) return false;
     for (const line of text.split('\n')) {
       await processLine(line.trim());
     }
   }
 
-  if (tabObj._transcriptReqId !== reqId || !meta || total === 0) return;
+  if (tabObj._transcriptReqId !== reqId || !meta) return false;
+  if (total === 0) return true;
 
   const coalesced = tabObj.allTranscriptMessages || [];
   const visibleMessages = coalesced.slice(startIndex, windowEnd);
@@ -4178,6 +4194,7 @@ async function processNDJSONTranscript(tabObj, res, reqId, container, shouldStic
   }
 
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, meta, isInitialLoad);
+  return true;
 }
 
 function processJSONTranscript(tabObj, data, container, shouldStickToBottom, prevScrollTop, isInitialLoad = false) {
@@ -4187,7 +4204,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
     if (tabObj.session && tabObj.session.blocked && (tabObj.session.state === 2 || tabObj.session.state === 'blocked')) {
       renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
     }
-    return;
+    return false;
   }
 
   const coalesced = coalesceTranscriptMessages(data.messages);
@@ -4242,7 +4259,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
     tabObj.isLoadingOlderTranscript = false;
     tabObj._olderTranscriptReqId = (tabObj._olderTranscriptReqId || 0) + 1;
     finalizeTranscriptLoad(tabObj, container, 0, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, true, false, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
-    return;
+    return true;
   }
 
   const startIndex = total <= CHAT_PAGE_SIZE ? 0 : (total - CHAT_PAGE_SIZE);
@@ -4331,6 +4348,7 @@ function processJSONTranscript(tabObj, data, container, shouldStickToBottom, pre
   }
 
   finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPrompt, inFlightTurn, activePromptFromDaemon, daemonActiveTs, liveTurnMsgEl, liveActivityEl, recentTurn, inFlightOnDisk, isTurnActive, shouldStickToBottom, prevScrollTop, data, isInitialLoad);
+  return true;
 }
 
 function syncTranscriptProgressPanel(tabObj, coalesced, inFlightTurn, liveTurnMsgEl, recentTurn = null) {
@@ -8121,7 +8139,7 @@ function onSessionUpdated(updatedSess) {
 
     const prevState = tabObj.session.state;
     const prevBlockedReq = tabObj.session.blocked && tabObj.session.blocked.request_id;
-    const prevSessionUpdatedAtMs = parseSessionUpdatedAtMs(tabObj.session.updated_at);
+    const prevSessionProgressMs = getSessionProgressMs(tabObj.session);
     const nextRunningSubagents = typeof updatedSess.running_subagents === 'number' ? updatedSess.running_subagents : 0;
     tabObj.session = {
       ...tabObj.session,
@@ -8204,14 +8222,17 @@ function onSessionUpdated(updatedSess) {
         }
       }
     } else if (!working && !activeTurnUI && !tabObj.dispatchingPrompt) {
-      const nextUpdatedAtMs = parseSessionUpdatedAtMs(updatedSess.updated_at);
-      const baselineUpdatedAtMs = parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt) || prevSessionUpdatedAtMs;
+      const nextProgressMs = getSessionProgressMs(updatedSess);
+      const lastLoadedProgressMs = parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt);
+      const baselineProgressMs = (lastLoadedProgressMs > 0 || tabObj._transcriptReqId > 0)
+        ? lastLoadedProgressMs
+        : prevSessionProgressMs;
       if (
-        nextUpdatedAtMs > 0 &&
-        nextUpdatedAtMs > baselineUpdatedAtMs &&
+        nextProgressMs > 0 &&
+        nextProgressMs > baselineProgressMs &&
+        (!tabObj._inFlightTranscriptPromise || nextProgressMs > (tabObj._inFlightTranscriptProgressMs || 0)) &&
         (tabObj.session.engine_type === 'headless' || tabObj.viewMode === 'chat')
       ) {
-        tabObj._lastTranscriptSessionUpdatedAt = nextUpdatedAtMs;
         loadChatTranscript(tabObj);
       }
     }
