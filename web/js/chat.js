@@ -3761,6 +3761,12 @@ async function loadChatTranscript(tabObj) {
             tabObj.loadedTranscriptStartIndex = 0;
             tabObj._hasUnverifiedSWR = false;
           }
+          if (initialSessionProgressMs > 0) {
+            tabObj._lastTranscriptSessionUpdatedAt = Math.max(
+              parseSessionUpdatedAtMs(tabObj._lastTranscriptSessionUpdatedAt),
+              initialSessionProgressMs
+            );
+          }
         } else if (tabObj._hasUnverifiedSWR || hasSWRPreRenderNodes(container)) {
           showTranscriptSyncError(tabObj, container);
         }
