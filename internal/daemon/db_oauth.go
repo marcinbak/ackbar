@@ -635,6 +635,7 @@ func (d *DB) ListMCPCredentials() ([]*MCPCredential, error) {
 	rows, err := d.db.Query(
 		`SELECT id, token_prefix, label, scope, COALESCE(allowed_workspaces_json, '[]'), revoked, created_at, COALESCE(last_used_at, 0)
 		 FROM mcp_credentials
+		 WHERE revoked = 0
 		 ORDER BY created_at DESC`,
 	)
 	if err != nil {

@@ -433,7 +433,8 @@ test('renderMCPSettingsSection handles host switching, XSS escaping, create/copy
     assert.ok(revokeTokenBtn);
     await revokeTokenBtn.dispatch('click');
     assert.ok(apiLog.some(e => e[0] === 'revokeMCPToken' && e[1] === 'macmini' && e[2] === 'cred_new_99'));
-    assert.equal(tokensListEl.innerHTML.includes('Revoked'), true);
+    assert.equal(tokensListEl.innerHTML.includes('Gemini &lt;img src=x onerror=alert(1)&gt;'), false);
+    assert.equal(tokensListEl.innerHTML.includes('No MCP tokens created on this host yet.'), true);
 
     // Revoke individual OAuth grant
     const revokeGrantBtn = grantsListEl.querySelector('.btn-revoke-oauth-grant');

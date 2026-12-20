@@ -38,7 +38,7 @@ fail the job), `❌ not gated`, or `—` (not run in CI).
 |---|---|---|---|---|
 | install | `go mod tidy && (cd mobile && flutter pub get)` | | ✅ CI | Installs Go module dependencies and Flutter packages. |
 | format | `gofmt -w . && (cd mobile && dart format .)` | | — | Formats all Go files and Dart mobile code. |
-| verify-t0 | `./scripts/verify-t0.sh` | ✅ | — | Canonical T0 gate: version check (✅ CI), gofmt (✅ CI), go vet (—), AGENTS.md <= 160 (—), TestMain isolation (—), race tests (✅ CI), native build (✅ CI), darwin/arm64 build (—), web JS tests (—), and conditional mobile gates (`dart format` on `app_version.dart`; `flutter analyze` + `flutter test` when other `mobile/` files change). |
+| verify-t0 | `./scripts/verify-t0.sh` | ✅ | — | Canonical T0 gate: version check (✅ CI), gofmt (✅ CI), go vet (—), AGENTS.md <= 160 (—), TestMain isolation (—), changed `.dart` `dart format` (—), race tests (✅ CI), native build (✅ CI), darwin/arm64 build (—), web JS tests (—), and conditional mobile gates (`flutter pub get --enforce-lockfile`, `flutter analyze --no-pub`, `flutter test --no-pub` when non-`app_version.dart` `mobile/` files change). |
 | lint | `if [ -n "$(gofmt -l .)" ]; then echo "Unformatted Go code:"; gofmt -l .; exit 1; fi && [ "$(wc -l < AGENTS.md)" -le 160 ] && (cd mobile && dart format --output=none --set-exit-if-changed . && flutter analyze --no-fatal-infos)` | ✅ | — | Go formatting and mobile checks run in CI (✅ CI); AGENTS.md <= 160 is local-only (—). |
 | version check | `./scripts/bump-version.sh --check` | ✅ | ✅ CI | Enforces version bump above `origin/main` and syncs mobile `AppVersion`. |
 | typecheck | `go vet ./... && (cd mobile && flutter analyze --no-fatal-infos)` | ✅ | — | Flutter analyzer runs in CI (✅ CI); go vet is local-only (—). |
@@ -48,7 +48,7 @@ fail the job), `❌ not gated`, or `—` (not run in CI).
 | install to device | `cd mobile && flutter run` | | — | Installs and runs the Flutter companion app on an attached device or simulator. |
 | e2e | `none — integration covered by internal/daemon and internal/relay end-to-end Go test suites and mobile widget tests` | | — | `TestServer_Integration` and `TestRelay_EndToEnd` run full HTTP/WebSocket loops in unit tests. |
 
-**T0 set:** verify-t0 (`./scripts/verify-t0.sh`) — covers version check, lint, typecheck, Go/JS unit tests, compile/bundle gates, and conditional `mobile/` `flutter analyze` + `flutter test` (skipped when only `app_version.dart` changed).
+**T0 set:** verify-t0 (`./scripts/verify-t0.sh`) — covers version check, lint, typecheck, changed `.dart` formatting, Go/JS unit tests, compile/bundle gates, and conditional `mobile/` `flutter analyze --no-pub` + `flutter test --no-pub` (skipped when only `app_version.dart` changed).
 
 ### PR Version Bumping
 Every pull request MUST increment `internal/version/VERSION` above `origin/main`. Run `./scripts/bump-version.sh` before committing and creating a PR. The script also syncs mobile `AppVersion` in `mobile/lib/core/constants/app_version.dart`. The version bump and mobile parity are verified via `T0` (`./scripts/bump-version.sh --check`) and in GitHub Actions CI (`Verify Version Bump`).
@@ -61,10 +61,10 @@ Every pull request MUST increment `internal/version/VERSION` above `origin/main`
 |---|---|
 | worktree_location | `.worktrees/<branch-name>` (gitignored), branched from `origin/main` |
 | dependency_install_rule | Run `go mod tidy` in the worktree root. Run `flutter pub get` in `mobile/` if mobile files are touched. |
-| device_acquisition | Desktop daemon / Web GUI runs locally on macOS/Linux (`127.0.0.1:7777`). Mobile companion app runs on booted iOS Simulator (`xcrun simctl boot <udid>`) or Android Emulator. For isolated mobile N9 verification, use `./scripts/verify-mobile-daemon.sh start|status|stop --device <emulator-udid>` (transient daemon on `127.0.0.1:7778` with isolated temp SQLite DB and `adb reverse`, leaving `:7777` and user DB untouched). |
+| device_acquisition | Desktop daemon / Web GUI runs locally on macOS/Linux (`127.0.0.1:7777`). Mobile companion app runs on booted iOS Simulator (`xcrun simctl boot <udid>`) or Android Emulator. For isolated mobile N9 verification, use `./scripts/verify-mobile-daemon.sh start|status|stop --device <emulator-udid> [--port <port>] [--foreground] [--mock-agents] [--seed]` (transient daemon on a free ephemeral port != 7777 or explicit `--port`, with isolated temp SQLite DB, isolated `TMUX_TMPDIR`, and `adb reverse`, leaving `:7777` and user DB untouched). |
 | build_flags | Always compile pure Go with `CGO_ENABLED=0` to ensure compatibility with pure Go SQLite (`modernc.org/sqlite`). |
 | install_caveats | The daemon `ackbard` is managed locally via `launchctl` on macOS (`launchctl kickstart -k gui/$(id -u)/com.marcinbak.ackbard`) or `systemd` on Linux (`systemctl --user restart ackbard`); never run `ackbard &` directly while `launchctl` or `systemd` supervises `:7777`. Always install binaries atomically (`go build -o bin/<name>` then `mv -f bin/<name> ~/.local/bin/<name>`; never `rm ~/.local/bin/ackbar-hook` or `go build` directly onto live binaries). |
-| device_automation | Use the `agent-device`, `ios-simulator`, or `android-emulator` skills for companion app automation. Use `./scripts/verify-mobile-daemon.sh start|status|stop --device <emulator-udid>` for isolated mobile daemon verification (default `127.0.0.1:7778` + isolated temp SQLite DB, keeping `:7777` and user DB untouched). |
+| device_automation | Use the `agent-device`, `ios-simulator`, or `android-emulator` skills for companion app automation. Use `./scripts/verify-mobile-daemon.sh start|status|stop --device <emulator-udid> [--port <port>] [--foreground] [--mock-agents] [--seed]` for isolated mobile daemon verification (ephemeral port != 7777 or explicit `--port` + isolated temp SQLite DB + isolated `TMUX_TMPDIR`, keeping `:7777` and user DB untouched). |
 | design_tool | none — desktop web UI and mobile companion app follow the cyberpunk/glassmorphic terminal design system documented in `docs/web.md` and `docs/mobile.md`. |
 | design_link_location | none |
 

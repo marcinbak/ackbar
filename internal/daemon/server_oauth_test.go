@@ -519,7 +519,7 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 		}
 	}
 
-	// 4. Control token: tools/list returns all 22 tools
+	// 4. Control token: tools/list returns all 23 tools
 	resp, body = callMCP(controlToken, map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tools/list with control token: expected 200, got %d", resp.StatusCode)
@@ -528,8 +528,8 @@ func TestOAuthScopeEnforcementAndRouteConfinement(t *testing.T) {
 		Result mcp.ListToolsResult `json:"result"`
 	}
 	_ = json.Unmarshal(body, &fullList)
-	if len(fullList.Result.Tools) != 22 {
-		t.Fatalf("expected 22 tools for control token, got %d", len(fullList.Result.Tools))
+	if len(fullList.Result.Tools) != 23 {
+		t.Fatalf("expected 23 tools for control token, got %d", len(fullList.Result.Tools))
 	}
 
 	// 5. Route confinement: OAuth tokens (both read and control) rejected with 401 on non-MCP routes
@@ -1711,6 +1711,13 @@ func TestOAuthAdminHostProxy(t *testing.T) {
 	active, _ := peerDB.IsMCPCredentialActive(created.Credential.ID)
 	if active {
 		t.Fatalf("expected peer credential %q to be revoked", created.Credential.ID)
+	}
+	listedAfterRevoke, err := peerDB.ListMCPCredentials()
+	if err != nil {
+		t.Fatalf("ListMCPCredentials after revoke: %v", err)
+	}
+	if len(listedAfterRevoke) != 0 {
+		t.Fatalf("expected revoked credential to be omitted from ListMCPCredentials, got %+v", listedAfterRevoke)
 	}
 
 	// 8. Unknown host returns 404

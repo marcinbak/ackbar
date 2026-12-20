@@ -772,6 +772,13 @@ var httpEndpoints = []HTTPEndpoint{
 		Description: "List stored retrospective deliverables.",
 	},
 	{
+		Pattern:     "/v1/retros/analyzed",
+		Methods:     []string{"POST"},
+		Auth:        "bearer",
+		Transport:   "json",
+		Description: "Mark retrospective deliverables as analyzed with an analyzed_at timestamp.",
+	},
+	{
 		Pattern:     "/v1/deliverables",
 		Methods:     []string{"GET"},
 		Auth:        "bearer",

@@ -223,6 +223,11 @@ func (s *Server) handleTaskDeliverable(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if (isRetroKind(kind) || strings.HasSuffix(strings.ToLower(filePath), ".retro.md")) && hasUnfilledRetroStubs(contentMD) {
+		http.Error(w, "retrospective contains unfilled <fill:...> placeholder stubs; complete the retro before attaching", http.StatusBadRequest)
+		return
+	}
+
 	hostName := p.Host
 	if hostName == "" {
 		hostName = s.HostName()
@@ -291,6 +296,9 @@ func (s *Server) handleListRetros(w http.ResponseWriter, r *http.Request) {
 	filter.Host = strings.TrimSpace(r.URL.Query().Get("host"))
 	filter.Agent = strings.TrimSpace(r.URL.Query().Get("agent"))
 	filter.TaskID = strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if raw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("unanalyzed_only"))); raw == "true" || raw == "1" || raw == "yes" {
+		filter.UnanalyzedOnly = true
+	}
 	if limStr := strings.TrimSpace(r.URL.Query().Get("limit")); limStr != "" {
 		if lim, err := strconv.Atoi(limStr); err == nil {
 			filter.Limit = lim
@@ -315,6 +323,67 @@ func (s *Server) handleListRetros(w http.ResponseWriter, r *http.Request) {
 		"retros": summaries,
 		"count":  len(summaries),
 		"limit":  effectiveLimit,
+	})
+}
+
+type markRetrosAnalyzedPayload struct {
+	IDs        []string `json:"ids"`
+	AnalyzedAt string   `json:"analyzed_at,omitempty"`
+}
+
+func (s *Server) handleMarkRetrosAnalyzed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1*1024*1024)
+	var p markRetrosAnalyzedPayload
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		http.Error(w, "Invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	var ids []string
+	for _, raw := range p.IDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		http.Error(w, "ids is required and must be non-empty", http.StatusBadRequest)
+		return
+	}
+
+	analyzedAt := time.Now().UTC()
+	if rawTS := strings.TrimSpace(p.AnalyzedAt); rawTS != "" {
+		parsed, err := time.Parse(time.RFC3339, rawTS)
+		if err != nil {
+			http.Error(w, "invalid analyzed_at timestamp: must be RFC3339", http.StatusBadRequest)
+			return
+		}
+		analyzedAt = parsed.UTC()
+	}
+
+	updated, err := s.db.MarkRetrosAnalyzed(ids, analyzedAt)
+	if err != nil {
+		http.Error(w, "Failed to mark retros analyzed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(updated) > 0 {
+		s.pushSyncPayload(&SyncStatePayload{Deliverables: updated})
+	}
+
+	updatedIDs := make([]string, len(updated))
+	for i, d := range updated {
+		updatedIDs[i] = d.ID
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"updated":     len(updated),
+		"ids":         updatedIDs,
+		"analyzed_at": analyzedAt.UTC().Format(time.RFC3339),
 	})
 }
 

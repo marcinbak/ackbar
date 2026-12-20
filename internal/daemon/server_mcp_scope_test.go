@@ -741,4 +741,22 @@ func TestMCPReviewFixes_WorkspaceScopeHardening(t *testing.T) {
 	if res.IsError || !strings.Contains(resText(res), taskPersonal.ID) {
 		t.Fatalf("Fix #11: expected get_current_task with personalDir to return %s, got: %+v", taskPersonal.ID, res)
 	}
+
+	// mark_retros_analyzed workspace scope enforcement
+	res = callTool("mark_retros_analyzed", map[string]any{"ids": []any{}})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("expected forbidden_workspace for mark_retros_analyzed with empty ids, got: %+v", res)
+	}
+	res = callTool("mark_retros_analyzed", map[string]any{"ids": []any{"del-w-new-1"}})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("expected forbidden_workspace for mark_retros_analyzed on Work retro, got: %+v", res)
+	}
+	res = callTool("mark_retros_analyzed", map[string]any{"ids": []any{"del-p-old", "del-w-new-1"}})
+	if !res.IsError || !strings.Contains(resText(res), "forbidden_workspace") {
+		t.Fatalf("expected forbidden_workspace for mixed Personal+Work ids, got: %+v", res)
+	}
+	res = callTool("mark_retros_analyzed", map[string]any{"ids": []any{"del-p-old"}})
+	if res.IsError || !strings.Contains(resText(res), "del-p-old") {
+		t.Fatalf("expected mark_retros_analyzed on Personal retro to succeed, got: %+v", res)
+	}
 }
