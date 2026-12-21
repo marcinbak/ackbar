@@ -47,9 +47,11 @@ var (
 
 func getClaudeDefaultModels() []ModelSuggestion {
 	return []ModelSuggestion{
+		{ID: "claude-fable-5-2", Label: "Claude Fable 5.2"},
 		{ID: "claude-fable-5-1", Label: "Claude Fable 5.1"},
 		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5"},
 		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5"},
+		{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5"},
 		{ID: "claude-opus-4-6", Label: "Claude Opus 4.6"},
 		{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6"},
 		{ID: "claude-haiku-4-5", Label: "Claude Haiku 4.5"},

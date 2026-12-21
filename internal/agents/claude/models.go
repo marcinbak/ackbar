@@ -2,9 +2,11 @@ package claude
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +16,12 @@ import (
 	"ackbar/internal/agentutil"
 )
 
+const (
+	modelCatalogTTL          = 24 * time.Hour
+	modelCatalogTimeout      = 2500 * time.Millisecond
+	initializeRequestPayload = "{\"type\":\"control_request\",\"request_id\":\"ackbar_models\",\"request\":{\"subtype\":\"initialize\"}}\n"
+)
+
 type cachedModelEntry struct {
 	size        int64
 	modTimeNano int64
@@ -21,16 +29,26 @@ type cachedModelEntry struct {
 	model       string
 }
 
+type cachedModelCatalog struct {
+	bin       string
+	models    []agent.ModelSuggestion
+	expiresAt time.Time
+}
+
 var (
-	modelCacheMu sync.RWMutex
-	modelCache   = make(map[string]cachedModelEntry)
+	modelCacheMu        sync.RWMutex
+	modelCache          = make(map[string]cachedModelEntry)
+	modelCatalogCacheMu sync.Mutex
+	modelCatalogCache   cachedModelCatalog
 )
 
 func (*Plugin) DefaultModels() []agent.ModelSuggestion {
 	return []agent.ModelSuggestion{
+		{ID: "claude-fable-5-2", Label: "Claude Fable 5.2"},
 		{ID: "claude-fable-5-1", Label: "Claude Fable 5.1"},
 		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5"},
 		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5"},
+		{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5"},
 		{ID: "claude-opus-4-6", Label: "Claude Opus 4.6"},
 		{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6"},
 		{ID: "claude-haiku-4-5", Label: "Claude Haiku 4.5"},
@@ -39,7 +57,116 @@ func (*Plugin) DefaultModels() []agent.ModelSuggestion {
 	}
 }
 
+func ParseInitializeModels(raw []byte) []agent.ModelSuggestion {
+	var p Plugin
+	// Split on newline rather than bufio.Scanner so large initialize payloads do not hit the 64 KiB token limit.
+	for _, rawLine := range bytes.Split(raw, []byte("\n")) {
+		line := bytes.TrimSpace(rawLine)
+		if len(line) == 0 {
+			continue
+		}
+		var env struct {
+			Type     string `json:"type"`
+			Response struct {
+				Subtype  string `json:"subtype"`
+				Response struct {
+					Models []struct {
+						Value         string `json:"value"`
+						ResolvedModel string `json:"resolvedModel"`
+						DisplayName   string `json:"displayName"`
+						Description   string `json:"description"`
+					} `json:"models"`
+				} `json:"response"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(line, &env) != nil {
+			continue
+		}
+		if env.Type != "control_response" || env.Response.Subtype != "success" || len(env.Response.Response.Models) == 0 {
+			continue
+		}
+		var models []agent.ModelSuggestion
+		seen := make(map[string]bool, len(env.Response.Response.Models))
+		for _, entry := range env.Response.Response.Models {
+			if strings.EqualFold(strings.TrimSpace(entry.Value), "default") {
+				continue
+			}
+			id := p.NormalizeModelID(entry.ResolvedModel)
+			if id == "" {
+				id = p.NormalizeModelID(entry.Value)
+			}
+			if id == "" || !p.ValidateModelID(id) || seen[id] {
+				continue
+			}
+			seen[id] = true
+			models = append(models, agent.ModelSuggestion{
+				ID:    id,
+				Label: formatInitializeModelLabel(entry.Description, entry.DisplayName, id),
+			})
+		}
+		if len(models) > 0 {
+			return models
+		}
+	}
+	return nil
+}
+
+func formatInitializeModelLabel(description, displayName, id string) string {
+	desc := strings.TrimSpace(description)
+	if idx := strings.Index(desc, "·"); idx != -1 {
+		desc = desc[:idx]
+	}
+	if desc = strings.TrimSpace(desc); desc != "" {
+		return ensureClaudePrefix(desc)
+	}
+	if disp := strings.TrimSpace(displayName); disp != "" {
+		return ensureClaudePrefix(disp)
+	}
+	return id
+}
+
+func ensureClaudePrefix(label string) string {
+	const prefix = "claude "
+	if len(label) >= len(prefix) && strings.EqualFold(label[:len(prefix)], prefix) {
+		return label
+	}
+	return "Claude " + label
+}
+
+func cloneModelSuggestions(models []agent.ModelSuggestion) []agent.ModelSuggestion {
+	return append([]agent.ModelSuggestion(nil), models...)
+}
+
 func (p *Plugin) CollectModels(_ string) []agent.ModelSuggestion {
+	bin, err := p.ResolveBinary()
+	if err == nil && bin != "" {
+		modelCatalogCacheMu.Lock()
+		if modelCatalogCache.bin == bin && len(modelCatalogCache.models) > 0 && time.Now().Before(modelCatalogCache.expiresAt) {
+			cached := cloneModelSuggestions(modelCatalogCache.models)
+			modelCatalogCacheMu.Unlock()
+			return cached
+		}
+		modelCatalogCacheMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--bare")
+		cmd.Stdin = strings.NewReader(initializeRequestPayload)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if cmdErr := cmd.Run(); cmdErr == nil && out.Len() > 0 {
+			if parsed := ParseInitializeModels(out.Bytes()); len(parsed) > 0 {
+				modelCatalogCacheMu.Lock()
+				modelCatalogCache = cachedModelCatalog{
+					bin:       bin,
+					models:    cloneModelSuggestions(parsed),
+					expiresAt: time.Now().Add(modelCatalogTTL),
+				}
+				modelCatalogCacheMu.Unlock()
+				return parsed
+			}
+		}
+	}
 	return p.DefaultModels()
 }
 

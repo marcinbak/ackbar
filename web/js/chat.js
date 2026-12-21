@@ -1046,9 +1046,11 @@ const ANTIGRAVITY_DEFAULT_MODELS = [
 ];
 
 const CLAUDE_DEFAULT_MODELS = [
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
   { id: 'claude-fable-5-1', label: 'Claude Fable 5.1' },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
   { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
   { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
   { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
@@ -1136,6 +1138,18 @@ function formatModelLabel(model, agent, dynamicModels) {
   if (clean.includes('gemini-3.8-flash')) return 'Gemini 3.8 Flash';
   if (clean.includes('gemini-2.5-pro')) return 'Gemini 2.5 Pro';
   if (clean.includes('gemini-2.5-flash')) return 'Gemini 2.5 Flash';
+
+  const claudeMatch = clean.match(/^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$/i);
+  if (claudeMatch) {
+    const fam = claudeMatch[1].toLowerCase();
+    const family = fam[0].toUpperCase() + fam.slice(1);
+    const version = claudeMatch[3] ? `${claudeMatch[2]}.${claudeMatch[3]}` : claudeMatch[2];
+    const effortRaw = claudeMatch[4] ? claudeMatch[4].toLowerCase() : '';
+    const effort = effortRaw
+      ? ` (${effortRaw === 'xhigh' ? 'XHigh' : effortRaw[0].toUpperCase() + effortRaw.slice(1)})`
+      : '';
+    return `Claude ${family} ${version}${effort}`;
+  }
 
   return clean;
 }

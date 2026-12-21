@@ -253,9 +253,7 @@ void main() {
       },
     );
 
-    test(
-        'Session.fromJson handles string states, string pid/contextPct, and missing defaults',
-        () {
+    test('Session.fromJson handles string states, string pid/contextPct, and missing defaults', () {
       final json = {
         'id': 'antigravity:remote:2002',
         'agent': 'antigravity',
@@ -311,26 +309,30 @@ void main() {
       expect(json['custom_title'], equals('Supervisor PTY'));
     });
 
-    test('Session.fromJson parses old_id and preserves it in copyWith/toJson',
-        () {
-      final json = {
-        'id': 'antigravity:legion:real-uuid-999',
-        'old_id': 'antigravity:legion:temp-uuid-111',
-        'agent': 'antigravity',
-        'host': 'legion',
-        'native_id': 'real-uuid-999',
-        'cwd': '/home/dev/ackbar',
-        'state': 3,
-      };
+    test(
+      'Session.fromJson parses old_id and preserves it in copyWith/toJson',
+      () {
+        final json = {
+          'id': 'antigravity:legion:real-uuid-999',
+          'old_id': 'antigravity:legion:temp-uuid-111',
+          'agent': 'antigravity',
+          'host': 'legion',
+          'native_id': 'real-uuid-999',
+          'cwd': '/home/dev/ackbar',
+          'state': 3,
+        };
 
-      final session = Session.fromJson(json);
-      expect(session.oldId, equals('antigravity:legion:temp-uuid-111'));
-      expect(session.toJson()['old_id'],
-          equals('antigravity:legion:temp-uuid-111'));
+        final session = Session.fromJson(json);
+        expect(session.oldId, equals('antigravity:legion:temp-uuid-111'));
+        expect(
+          session.toJson()['old_id'],
+          equals('antigravity:legion:temp-uuid-111'),
+        );
 
-      final updated = session.copyWith(name: 'Renamed');
-      expect(updated.oldId, equals('antigravity:legion:temp-uuid-111'));
-    });
+        final updated = session.copyWith(name: 'Renamed');
+        expect(updated.oldId, equals('antigravity:legion:temp-uuid-111'));
+      },
+    );
   });
 
   group('Session Model - Title Resolution Hierarchy', () {
@@ -1401,9 +1403,7 @@ Refactoring complete.
   });
 
   group('TranscriptData User Message Deduplication Tests', () {
-    test(
-        'TranscriptData.fromJson deduplicates consecutive identical user messages',
-        () {
+    test('TranscriptData.fromJson deduplicates consecutive identical user messages', () {
       final now = DateTime.now();
       final json = {
         'session_id': 'sess-test',
@@ -1418,8 +1418,9 @@ Refactoring complete.
           {
             'role': 'user',
             'content': 'I have a set of PRs to review:\nhttps://github.com/...',
-            'timestamp':
-                now.add(const Duration(milliseconds: 1200)).toIso8601String(),
+            'timestamp': now
+                .add(const Duration(milliseconds: 1200))
+                .toIso8601String(),
           },
           {
             'role': 'assistant',
@@ -1461,9 +1462,7 @@ Refactoring complete.
       expect(transcript.messages[1].content, equals('Prompt B'));
     });
 
-    test(
-        'TranscriptData.fromRawMarkdown deduplicates consecutive identical user messages',
-        () {
+    test('TranscriptData.fromRawMarkdown deduplicates consecutive identical user messages', () {
       const rawMarkdown = '''
 ### 👤 User (10:00 AM)
 I have a set of PRs to review:
@@ -1505,8 +1504,10 @@ Understood.
       expect(hostPath.nodePath, equals('Modemobile/NGL/ngl-ios'));
       expect(hostPath.host, equals('air.local'));
       expect(hostPath.projectDir, equals('/Users/dev4u/Work/ngl-ios'));
-      expect(hostPath.gitRemote,
-          equals('https://github.com/modemobile/ngl-ios.git'));
+      expect(
+        hostPath.gitRemote,
+        equals('https://github.com/modemobile/ngl-ios.git'),
+      );
 
       final out = hostPath.toJson();
       expect(out['node_path'], equals('Modemobile/NGL/ngl-ios'));
@@ -1527,7 +1528,7 @@ Understood.
             'host': 'air.local',
             'project_dir': '/Users/dev4u/Work/ngl-ios',
             'git_remote': 'git@github.com:modemobile/ngl-ios.git',
-          }
+          },
         ],
       };
       final node = TreeNode.fromJson(json);
@@ -1559,7 +1560,7 @@ Understood.
             'tracker': 'linear',
             'ref_key': 'NGL-409',
             'url': 'https://linear.app/issue/NGL-409',
-          }
+          },
         ],
         'deliverables': [
           {
@@ -1580,7 +1581,7 @@ Understood.
             'url': '',
             'content_md': '# Plan\n- Step 1\n- Step 2',
             'created_at': '2026-11-04T07:20:00Z',
-          }
+          },
         ],
         'workers': [
           {
@@ -1590,7 +1591,7 @@ Understood.
             'agent': 'claude-code',
             'state': 'working',
             'assigned_at': '2026-11-04T07:05:00Z',
-          }
+          },
         ],
       };
 
@@ -1620,9 +1621,7 @@ Understood.
   });
 
   group('Session Phase 5 Properties', () {
-    test(
-        'Session parses and serializes isSupervisor, currentTaskId, isDone, isLater, gitRemote',
-        () {
+    test('Session parses and serializes isSupervisor, currentTaskId, isDone, isLater, gitRemote', () {
       final json = {
         'id': 'sup-1',
         'agent': 'claude-code',
@@ -1694,61 +1693,123 @@ Understood.
       expect(updated.resolvedModel, equals('claude-opus-5-5'));
     });
 
-    test(
-        'Session.formatModelLabel formats catalogs, aliases, and strips bracket suffix',
-        () {
-      expect(Session.formatModelLabel('gemini-4-carbon-medium', 'antigravity'),
-          equals('Gemini 4 Carbon (Medium)'));
-      expect(Session.formatModelLabel('gemini-4-hydrogen-xhigh', 'antigravity'),
-          equals('Gemini 4 Hydrogen (XHigh)'));
-      expect(Session.formatModelLabel('gemini-4-neon-xhigh', 'antigravity'),
-          equals('Gemini 4 Neon (XHigh)'));
-      expect(Session.formatModelLabel('gemini-4-neon-high', 'antigravity'),
-          equals('Gemini 4 Neon (High)'));
-      expect(Session.formatModelLabel('gemini-4-neon-medium', 'antigravity'),
-          equals('Gemini 4 Neon (Medium)'));
-      expect(Session.formatModelLabel('gemini-4-neon-low', 'antigravity'),
-          equals('Gemini 4 Neon (Low)'));
+    test('Session.formatModelLabel formats catalogs, aliases, and strips bracket suffix', () {
       expect(
-          Session.defaultModelsForAgent('antigravity')
-              .map((m) => m.id)
-              .toList(),
-          containsAll([
-            'gemini-4-neon-xhigh',
-            'gemini-4-neon-high',
-            'gemini-4-neon-medium',
-            'gemini-4-neon-low',
-          ]));
-      expect(Session.formatModelLabel('gemini-pro-orchestrator', 'antigravity'),
-          equals('Orchestrator (Carbon)'));
+        Session.formatModelLabel('gemini-4-carbon-medium', 'antigravity'),
+        equals('Gemini 4 Carbon (Medium)'),
+      );
       expect(
-          Session.formatModelLabel(
-              'gemini-pro-orchestrator-argon', 'antigravity'),
-          equals('Orchestrator (Argon)'));
-      expect(Session.formatModelLabel('claude-opus-5-5-high', 'antigravity'),
-          equals('Claude Opus 5.5 (High)'));
-      expect(Session.formatModelLabel('claude-fable-5-1[1m]', 'claude-code'),
-          equals('Claude Fable 5.1'));
-      expect(Session.formatModelLabel('opus', 'claude-code'),
-          equals('Claude Opus'));
-      expect(Session.formatModelLabel('sonnet', 'claude-code'),
-          equals('Claude Sonnet'));
-      expect(Session.formatModelLabel('haiku', 'claude-code'),
-          equals('Claude Haiku'));
-      expect(Session.formatModelLabel('opusplan', 'claude-code'),
-          equals('Claude Opus (Plan)'));
-      expect(Session.formatModelLabel('sonnet-3-7', 'claude-code'),
-          equals('sonnet-3-7'));
+        Session.formatModelLabel('gemini-4-hydrogen-xhigh', 'antigravity'),
+        equals('Gemini 4 Hydrogen (XHigh)'),
+      );
       expect(
-          Session.formatModelLabel('', 'claude-code'), equals('Default Model'));
+        Session.formatModelLabel('gemini-4-neon-xhigh', 'antigravity'),
+        equals('Gemini 4 Neon (XHigh)'),
+      );
+      expect(
+        Session.formatModelLabel('gemini-4-neon-high', 'antigravity'),
+        equals('Gemini 4 Neon (High)'),
+      );
+      expect(
+        Session.formatModelLabel('gemini-4-neon-medium', 'antigravity'),
+        equals('Gemini 4 Neon (Medium)'),
+      );
+      expect(
+        Session.formatModelLabel('gemini-4-neon-low', 'antigravity'),
+        equals('Gemini 4 Neon (Low)'),
+      );
+      expect(
+        Session.defaultModelsForAgent('antigravity').map((m) => m.id).toList(),
+        containsAll([
+          'gemini-4-neon-xhigh',
+          'gemini-4-neon-high',
+          'gemini-4-neon-medium',
+          'gemini-4-neon-low',
+        ]),
+      );
+      expect(
+        Session.formatModelLabel('gemini-pro-orchestrator', 'antigravity'),
+        equals('Orchestrator (Carbon)'),
+      );
+      expect(
+        Session.formatModelLabel(
+          'gemini-pro-orchestrator-argon',
+          'antigravity',
+        ),
+        equals('Orchestrator (Argon)'),
+      );
+      expect(
+        Session.formatModelLabel('claude-opus-5-5-high', 'antigravity'),
+        equals('Claude Opus 5.5 (High)'),
+      );
+      expect(
+        Session.formatModelLabel('claude-fable-5-1[1m]', 'claude-code'),
+        equals('Claude Fable 5.1'),
+      );
+      expect(
+        Session.formatModelLabel('claude-fable-5-2', 'claude-code'),
+        equals('Claude Fable 5.2'),
+      );
+      expect(
+        Session.formatModelLabel('claude-haiku-5-5', 'claude-code'),
+        equals('Claude Haiku 5.5'),
+      );
+      expect(
+        Session.formatModelLabel('claude-fable-5-3', 'claude-code'),
+        equals('Claude Fable 5.3'),
+      );
+      expect(
+        Session.formatModelLabel('claude-opus-6-0', 'claude-code'),
+        equals('Claude Opus 6.0'),
+      );
+      expect(
+        Session.formatModelLabel('claude-fable-5-3-xhigh', 'claude-code'),
+        equals('Claude Fable 5.3 (XHigh)'),
+      );
+      expect(
+        Session.defaultModelsForAgent('claude-code').map((m) => m.id).toList(),
+        containsAll([
+          'claude-fable-5-2',
+          'claude-fable-5-1',
+          'claude-haiku-5-5',
+        ]),
+      );
+      expect(
+        Session.formatModelLabel('opus', 'claude-code'),
+        equals('Claude Opus'),
+      );
+      expect(
+        Session.formatModelLabel('sonnet', 'claude-code'),
+        equals('Claude Sonnet'),
+      );
+      expect(
+        Session.formatModelLabel('haiku', 'claude-code'),
+        equals('Claude Haiku'),
+      );
+      expect(
+        Session.formatModelLabel('opusplan', 'claude-code'),
+        equals('Claude Opus (Plan)'),
+      );
+      expect(
+        Session.formatModelLabel('sonnet-3-7', 'claude-code'),
+        equals('sonnet-3-7'),
+      );
+      expect(
+        Session.formatModelLabel('', 'claude-code'),
+        equals('Default Model'),
+      );
 
       final dynamicSuggestions = [
-        {'id': 'custom-id', 'label': 'Custom Model Label'}
+        {'id': 'custom-id', 'label': 'Custom Model Label'},
       ];
       expect(
-          Session.formatModelLabel(
-              'custom-id', 'claude-code', dynamicSuggestions),
-          equals('Custom Model Label'));
+        Session.formatModelLabel(
+          'custom-id',
+          'claude-code',
+          dynamicSuggestions,
+        ),
+        equals('Custom Model Label'),
+      );
     });
   });
 }

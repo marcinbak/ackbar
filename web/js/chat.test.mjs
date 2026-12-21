@@ -2275,6 +2275,11 @@ test('formatModelLabel resolves Carbon, Hydrogen XHigh, [1m], and Claude aliases
   assert.equal(formatModelLabel('gemini-pro-orchestrator-argon', 'antigravity'), 'Orchestrator (Argon)');
   assert.equal(formatModelLabel('claude-opus-5-5-high', 'antigravity'), 'Claude Opus 5.5 (High)');
   assert.equal(formatModelLabel('claude-fable-5-1[1m]', 'claude-code'), 'Claude Fable 5.1');
+  assert.equal(formatModelLabel('claude-fable-5-2', 'claude-code'), 'Claude Fable 5.2');
+  assert.equal(formatModelLabel('claude-haiku-5-5', 'claude-code'), 'Claude Haiku 5.5');
+  assert.equal(formatModelLabel('claude-fable-5-3', 'claude-code'), 'Claude Fable 5.3');
+  assert.equal(formatModelLabel('claude-opus-6-0', 'claude-code'), 'Claude Opus 6.0');
+  assert.equal(formatModelLabel('claude-fable-5-3-xhigh', 'claude-code'), 'Claude Fable 5.3 (XHigh)');
   assert.equal(formatModelLabel('opus', 'claude-code'), 'Claude Opus');
   assert.equal(formatModelLabel('sonnet', 'claude-code'), 'Claude Sonnet');
   assert.equal(formatModelLabel('haiku', 'claude-code'), 'Claude Haiku');
