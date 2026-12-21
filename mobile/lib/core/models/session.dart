@@ -152,19 +152,18 @@ class BlockedQuestion {
       question: json['question']?.toString() ?? '',
       header: json['header']?.toString(),
       options: opts,
-      multiSelect:
-          json['multi_select'] == true ||
+      multiSelect: json['multi_select'] == true ||
           json['multiSelect'] == true ||
           json['is_multi_select'] == true,
     );
   }
 
   Map<String, dynamic> toJson() => {
-    'question': question,
-    if (header != null && header!.isNotEmpty) 'header': header,
-    if (options.isNotEmpty) 'options': options,
-    if (multiSelect) 'multi_select': true,
-  };
+        'question': question,
+        if (header != null && header!.isNotEmpty) 'header': header,
+        if (options.isNotEmpty) 'options': options,
+        if (multiSelect) 'multi_select': true,
+      };
 }
 
 /// Information on why a session is blocked
@@ -226,9 +225,8 @@ class Blocked {
 
     List<String> parsedOptions = [];
     if (json['options'] != null && json['options'] is List) {
-      parsedOptions = (json['options'] as List)
-          .map((e) => e.toString())
-          .toList();
+      parsedOptions =
+          (json['options'] as List).map((e) => e.toString()).toList();
     }
 
     final parsedQuestions = <BlockedQuestion>[];
@@ -435,8 +433,8 @@ class Session {
   String get displayActivity => activity.isNotEmpty
       ? activity
       : (isWaitingBackground
-            ? 'Waiting on $runningSubagents background task(s)'
-            : '');
+          ? 'Waiting on $runningSubagents background task(s)'
+          : '');
   bool get isEnded => state == SessionState.ended;
   bool get isHeadless => engineType == 'headless';
 
@@ -584,8 +582,8 @@ class Session {
       state: parseState(json['state']),
       blocked:
           json['blocked'] != null && json['blocked'] is Map<String, dynamic>
-          ? Blocked.fromJson(json['blocked'] as Map<String, dynamic>)
-          : null,
+              ? Blocked.fromJson(json['blocked'] as Map<String, dynamic>)
+              : null,
       activity: json['activity']?.toString() ?? '',
       startedAt: parseDate(json['started_at']),
       lastEventAt: parseDate(json['last_event_at']),
@@ -801,9 +799,8 @@ class Session {
     final rawClean = rawModel.trim();
     if (rawClean.isEmpty) return 'Default Model';
 
-    final clean = rawClean.contains('[')
-        ? rawClean.split('[').first.trim()
-        : rawClean;
+    final clean =
+        rawClean.contains('[') ? rawClean.split('[').first.trim() : rawClean;
     final lower = clean.toLowerCase();
 
     if (lower == 'opus') return 'Claude Opus';
@@ -883,6 +880,25 @@ class Session {
       return staticCatalog[clean]!;
     }
 
+    final claudeMatch = RegExp(
+      r'^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$',
+      caseSensitive: false,
+    ).firstMatch(clean);
+    if (claudeMatch != null) {
+      final fam = claudeMatch.group(1)!.toLowerCase();
+      final family = '${fam[0].toUpperCase()}${fam.substring(1)}';
+      final major = claudeMatch.group(2)!;
+      final minor = claudeMatch.group(3);
+      final version = minor != null ? '$major.$minor' : major;
+      final effortRaw = claudeMatch.group(4)?.toLowerCase();
+      final effort = effortRaw == null
+          ? ''
+          : effortRaw == 'xhigh'
+              ? ' (XHigh)'
+              : ' (${effortRaw[0].toUpperCase()}${effortRaw.substring(1)})';
+      return 'Claude $family $version$effort';
+    }
+
     // Pass 2: substring match in suggestions picking longest matching id
     if (suggestions is Iterable) {
       String bestSuggestionId = '';
@@ -924,25 +940,6 @@ class Session {
     }
     if (bestCatalogVal.isNotEmpty) {
       return bestCatalogVal;
-    }
-
-    final claudeMatch = RegExp(
-      r'^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$',
-      caseSensitive: false,
-    ).firstMatch(clean);
-    if (claudeMatch != null) {
-      final fam = claudeMatch.group(1)!.toLowerCase();
-      final family = '${fam[0].toUpperCase()}${fam.substring(1)}';
-      final major = claudeMatch.group(2)!;
-      final minor = claudeMatch.group(3);
-      final version = minor != null ? '$major.$minor' : major;
-      final effortRaw = claudeMatch.group(4)?.toLowerCase();
-      final effort = effortRaw == null
-          ? ''
-          : effortRaw == 'xhigh'
-          ? ' (XHigh)'
-          : ' (${effortRaw[0].toUpperCase()}${effortRaw.substring(1)})';
-      return 'Claude $family $version$effort';
     }
 
     if (clean.startsWith('claude-') || clean.startsWith('gemini-')) {

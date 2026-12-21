@@ -253,7 +253,9 @@ void main() {
       },
     );
 
-    test('Session.fromJson handles string states, string pid/contextPct, and missing defaults', () {
+    test(
+        'Session.fromJson handles string states, string pid/contextPct, and missing defaults',
+        () {
       final json = {
         'id': 'antigravity:remote:2002',
         'agent': 'antigravity',
@@ -1403,7 +1405,9 @@ Refactoring complete.
   });
 
   group('TranscriptData User Message Deduplication Tests', () {
-    test('TranscriptData.fromJson deduplicates consecutive identical user messages', () {
+    test(
+        'TranscriptData.fromJson deduplicates consecutive identical user messages',
+        () {
       final now = DateTime.now();
       final json = {
         'session_id': 'sess-test',
@@ -1418,9 +1422,8 @@ Refactoring complete.
           {
             'role': 'user',
             'content': 'I have a set of PRs to review:\nhttps://github.com/...',
-            'timestamp': now
-                .add(const Duration(milliseconds: 1200))
-                .toIso8601String(),
+            'timestamp':
+                now.add(const Duration(milliseconds: 1200)).toIso8601String(),
           },
           {
             'role': 'assistant',
@@ -1462,7 +1465,9 @@ Refactoring complete.
       expect(transcript.messages[1].content, equals('Prompt B'));
     });
 
-    test('TranscriptData.fromRawMarkdown deduplicates consecutive identical user messages', () {
+    test(
+        'TranscriptData.fromRawMarkdown deduplicates consecutive identical user messages',
+        () {
       const rawMarkdown = '''
 ### 👤 User (10:00 AM)
 I have a set of PRs to review:
@@ -1621,7 +1626,9 @@ Understood.
   });
 
   group('Session Phase 5 Properties', () {
-    test('Session parses and serializes isSupervisor, currentTaskId, isDone, isLater, gitRemote', () {
+    test(
+        'Session parses and serializes isSupervisor, currentTaskId, isDone, isLater, gitRemote',
+        () {
       final json = {
         'id': 'sup-1',
         'agent': 'claude-code',
@@ -1693,7 +1700,9 @@ Understood.
       expect(updated.resolvedModel, equals('claude-opus-5-5'));
     });
 
-    test('Session.formatModelLabel formats catalogs, aliases, and strips bracket suffix', () {
+    test(
+        'Session.formatModelLabel formats catalogs, aliases, and strips bracket suffix',
+        () {
       expect(
         Session.formatModelLabel('gemini-4-carbon-medium', 'antigravity'),
         equals('Gemini 4 Carbon (Medium)'),
@@ -1751,8 +1760,16 @@ Understood.
         equals('Claude Fable 5.2'),
       );
       expect(
+        Session.formatModelLabel('claude-fable-5-2-xhigh', 'claude-code'),
+        equals('Claude Fable 5.2 (XHigh)'),
+      );
+      expect(
         Session.formatModelLabel('claude-haiku-5-5', 'claude-code'),
         equals('Claude Haiku 5.5'),
+      );
+      expect(
+        Session.formatModelLabel('claude-haiku-5-5-high', 'claude-code'),
+        equals('Claude Haiku 5.5 (High)'),
       );
       expect(
         Session.formatModelLabel('claude-fable-5-3', 'claude-code'),

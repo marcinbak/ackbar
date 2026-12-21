@@ -8,18 +8,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"ackbar/internal/agent"
 	"ackbar/internal/agentutil"
 )
 
 const (
-	modelCatalogTTL          = 24 * time.Hour
-	modelCatalogTimeout      = 2500 * time.Millisecond
-	initializeRequestPayload = "{\"type\":\"control_request\",\"request_id\":\"ackbar_models\",\"request\":{\"subtype\":\"initialize\"}}\n"
+	modelCatalogTTL            = 24 * time.Hour
+	modelCatalogFailureBackoff = 30 * time.Second
+	modelCatalogTimeout        = 2500 * time.Millisecond
+	modelCatalogMaxOutputBytes = 2 * 1024 * 1024
+	modelCatalogMaxEntries     = 128
+	modelCatalogMaxLabelBytes  = 128
+	initializeRequestPayload   = "{\"type\":\"control_request\",\"request_id\":\"ackbar_models\",\"request\":{\"subtype\":\"initialize\"}}\n"
 )
 
 type cachedModelEntry struct {
@@ -30,16 +37,39 @@ type cachedModelEntry struct {
 }
 
 type cachedModelCatalog struct {
-	bin       string
-	models    []agent.ModelSuggestion
-	expiresAt time.Time
+	bin         string
+	size        int64
+	modTimeNano int64
+	models      []agent.ModelSuggestion
+	expiresAt   time.Time
+	retryAfter  time.Time
+}
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *limitedBuffer) Write(p []byte) (int, error) {
+	rem := w.limit - w.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			w.buf.Write(p[:rem])
+		} else {
+			w.buf.Write(p)
+		}
+	}
+	return len(p), nil
 }
 
 var (
-	modelCacheMu        sync.RWMutex
-	modelCache          = make(map[string]cachedModelEntry)
-	modelCatalogCacheMu sync.Mutex
-	modelCatalogCache   cachedModelCatalog
+	claudeModelIDRegex = regexp.MustCompile(`(?i)^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$`)
+
+	modelCacheMu          sync.RWMutex
+	modelCache            = make(map[string]cachedModelEntry)
+	modelCatalogCacheMu   sync.Mutex
+	modelCatalogRefreshMu sync.Mutex
+	modelCatalogCache     cachedModelCatalog
 )
 
 func (*Plugin) DefaultModels() []agent.ModelSuggestion {
@@ -103,6 +133,9 @@ func ParseInitializeModels(raw []byte) []agent.ModelSuggestion {
 				ID:    id,
 				Label: formatInitializeModelLabel(entry.Description, entry.DisplayName, id),
 			})
+			if len(models) >= modelCatalogMaxEntries {
+				break
+			}
 		}
 		if len(models) > 0 {
 			return models
@@ -112,17 +145,66 @@ func ParseInitializeModels(raw []byte) []agent.ModelSuggestion {
 }
 
 func formatInitializeModelLabel(description, displayName, id string) string {
-	desc := strings.TrimSpace(description)
+	desc := sanitizeModelLabel(description)
 	if idx := strings.Index(desc, "·"); idx != -1 {
-		desc = desc[:idx]
+		if prefix := strings.TrimSpace(desc[:idx]); prefix != "" {
+			return clampLabelBytes(ensureClaudePrefix(prefix), modelCatalogMaxLabelBytes)
+		}
 	}
-	if desc = strings.TrimSpace(desc); desc != "" {
-		return ensureClaudePrefix(desc)
+	if disp := sanitizeModelLabel(displayName); disp != "" {
+		return clampLabelBytes(ensureClaudePrefix(disp), modelCatalogMaxLabelBytes)
 	}
-	if disp := strings.TrimSpace(displayName); disp != "" {
-		return ensureClaudePrefix(disp)
+	if formatted := formatClaudeModelID(id); formatted != "" {
+		return clampLabelBytes(formatted, modelCatalogMaxLabelBytes)
 	}
-	return id
+	return clampLabelBytes(sanitizeModelLabel(id), modelCatalogMaxLabelBytes)
+}
+
+func formatClaudeModelID(id string) string {
+	m := claudeModelIDRegex.FindStringSubmatch(strings.TrimSpace(id))
+	if m == nil {
+		return ""
+	}
+	fam := strings.ToLower(m[1])
+	family := strings.ToUpper(fam[:1]) + fam[1:]
+	version := m[2]
+	if m[3] != "" {
+		version += "." + m[3]
+	}
+	effort := ""
+	if m[4] != "" {
+		e := strings.ToLower(m[4])
+		if e == "xhigh" {
+			effort = " (XHigh)"
+		} else {
+			effort = " (" + strings.ToUpper(e[:1]) + e[1:] + ")"
+		}
+	}
+	return "Claude " + family + " " + version + effort
+}
+
+func sanitizeModelLabel(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func clampLabelBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return strings.TrimSpace(s[:end])
 }
 
 func ensureClaudePrefix(label string) string {
@@ -137,36 +219,109 @@ func cloneModelSuggestions(models []agent.ModelSuggestion) []agent.ModelSuggesti
 	return append([]agent.ModelSuggestion(nil), models...)
 }
 
+func statBinary(bin string) (int64, int64, bool) {
+	info, err := os.Stat(bin)
+	if err != nil || info.IsDir() {
+		return 0, 0, false
+	}
+	return info.Size(), info.ModTime().UnixNano(), true
+}
+
+func lookupModelCatalogCache(bin string, size, modTimeNano int64, now time.Time) ([]agent.ModelSuggestion, bool) {
+	modelCatalogCacheMu.Lock()
+	defer modelCatalogCacheMu.Unlock()
+	if modelCatalogCache.bin != bin || modelCatalogCache.size != size || modelCatalogCache.modTimeNano != modTimeNano {
+		return nil, false
+	}
+	if len(modelCatalogCache.models) > 0 && now.Before(modelCatalogCache.expiresAt) {
+		return cloneModelSuggestions(modelCatalogCache.models), true
+	}
+	if len(modelCatalogCache.models) == 0 && now.Before(modelCatalogCache.retryAfter) {
+		return nil, true
+	}
+	return nil, false
+}
+
+func filteredProbeEnv(environ []string) []string {
+	filtered := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		key, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(key, "ACKBAR_") ||
+			key == "TYPESAFE_API_KEY" ||
+			key == "CLAUDECODE" ||
+			strings.HasPrefix(key, "CLAUDE_CODE_") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	return filtered
+}
+
 func (p *Plugin) CollectModels(_ string) []agent.ModelSuggestion {
 	bin, err := p.ResolveBinary()
-	if err == nil && bin != "" {
-		modelCatalogCacheMu.Lock()
-		if modelCatalogCache.bin == bin && len(modelCatalogCache.models) > 0 && time.Now().Before(modelCatalogCache.expiresAt) {
-			cached := cloneModelSuggestions(modelCatalogCache.models)
-			modelCatalogCacheMu.Unlock()
+	if err != nil || bin == "" {
+		return p.DefaultModels()
+	}
+	size, modTimeNano, ok := statBinary(bin)
+	if !ok {
+		return p.DefaultModels()
+	}
+
+	if cached, hit := lookupModelCatalogCache(bin, size, modTimeNano, time.Now()); hit {
+		if len(cached) > 0 {
 			return cached
 		}
-		modelCatalogCacheMu.Unlock()
+		return p.DefaultModels()
+	}
 
-		ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--bare")
-		cmd.Stdin = strings.NewReader(initializeRequestPayload)
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if cmdErr := cmd.Run(); cmdErr == nil && out.Len() > 0 {
-			if parsed := ParseInitializeModels(out.Bytes()); len(parsed) > 0 {
-				modelCatalogCacheMu.Lock()
-				modelCatalogCache = cachedModelCatalog{
-					bin:       bin,
-					models:    cloneModelSuggestions(parsed),
-					expiresAt: time.Now().Add(modelCatalogTTL),
-				}
-				modelCatalogCacheMu.Unlock()
-				return parsed
+	modelCatalogRefreshMu.Lock()
+	defer modelCatalogRefreshMu.Unlock()
+
+	if cached, hit := lookupModelCatalogCache(bin, size, modTimeNano, time.Now()); hit {
+		if len(cached) > 0 {
+			return cached
+		}
+		return p.DefaultModels()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--bare")
+	cmd.Env = filteredProbeEnv(os.Environ())
+	cmd.Stdin = strings.NewReader(initializeRequestPayload)
+	out := &limitedBuffer{limit: modelCatalogMaxOutputBytes}
+	cmd.Stdout = out
+	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	if cmdErr := cmd.Run(); cmdErr == nil && out.buf.Len() > 0 {
+		if parsed := ParseInitializeModels(out.buf.Bytes()); len(parsed) > 0 {
+			modelCatalogCacheMu.Lock()
+			modelCatalogCache = cachedModelCatalog{
+				bin:         bin,
+				size:        size,
+				modTimeNano: modTimeNano,
+				models:      cloneModelSuggestions(parsed),
+				expiresAt:   time.Now().Add(modelCatalogTTL),
 			}
+			modelCatalogCacheMu.Unlock()
+			return parsed
 		}
 	}
+
+	modelCatalogCacheMu.Lock()
+	modelCatalogCache = cachedModelCatalog{
+		bin:         bin,
+		size:        size,
+		modTimeNano: modTimeNano,
+		retryAfter:  time.Now().Add(modelCatalogFailureBackoff),
+	}
+	modelCatalogCacheMu.Unlock()
 	return p.DefaultModels()
 }
 
