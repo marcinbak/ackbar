@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"ackbar/internal/agent"
@@ -63,7 +64,7 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 var (
-	claudeModelIDRegex = regexp.MustCompile(`(?i)^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$`)
+	claudeModelIDRegex = regexp.MustCompile(`(?i)^claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-(high|medium|low|xhigh|max))?$`)
 
 	modelCacheMu          sync.RWMutex
 	modelCache            = make(map[string]cachedModelEntry)
@@ -186,12 +187,11 @@ func formatClaudeModelID(id string) string {
 func sanitizeModelLabel(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c == 0x7f {
+	for _, r := range s {
+		if unicode.IsControl(r) {
 			continue
 		}
-		b.WriteByte(c)
+		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -246,6 +246,11 @@ func filteredProbeEnv(environ []string) []string {
 	filtered := make([]string, 0, len(environ))
 	for _, kv := range environ {
 		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY":
+			filtered = append(filtered, kv)
+			continue
+		}
 		if strings.HasPrefix(key, "ACKBAR_") ||
 			key == "TYPESAFE_API_KEY" ||
 			key == "CLAUDECODE" ||

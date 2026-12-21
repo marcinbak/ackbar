@@ -2282,6 +2282,7 @@ test('formatModelLabel resolves Carbon, Hydrogen XHigh, [1m], and Claude aliases
   assert.equal(formatModelLabel('claude-fable-5-3', 'claude-code'), 'Claude Fable 5.3');
   assert.equal(formatModelLabel('claude-opus-6-0', 'claude-code'), 'Claude Opus 6.0');
   assert.equal(formatModelLabel('claude-fable-5-3-xhigh', 'claude-code'), 'Claude Fable 5.3 (XHigh)');
+  assert.equal(formatModelLabel('claude-opus-4-20250514', 'claude-code'), 'claude-opus-4-20250514');
   assert.equal(formatModelLabel('opus', 'claude-code'), 'Claude Opus');
   assert.equal(formatModelLabel('sonnet', 'claude-code'), 'Claude Sonnet');
   assert.equal(formatModelLabel('haiku', 'claude-code'), 'Claude Haiku');

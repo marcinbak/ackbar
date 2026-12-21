@@ -1098,7 +1098,7 @@ function formatModelLabel(model, agent, dynamicModels) {
     return exactMatch.label;
   }
 
-  const claudeMatch = clean.match(/^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$/i);
+  const claudeMatch = clean.match(/^claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-(high|medium|low|xhigh|max))?$/i);
   if (claudeMatch) {
     const fam = claudeMatch[1].toLowerCase();
     const family = fam[0].toUpperCase() + fam.slice(1);

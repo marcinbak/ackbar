@@ -881,7 +881,7 @@ class Session {
     }
 
     final claudeMatch = RegExp(
-      r'^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(high|medium|low|xhigh|max))?$',
+      r'^claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-(high|medium|low|xhigh|max))?$',
       caseSensitive: false,
     ).firstMatch(clean);
     if (claudeMatch != null) {

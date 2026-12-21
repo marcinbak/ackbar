@@ -1784,6 +1784,10 @@ Understood.
         equals('Claude Fable 5.3 (XHigh)'),
       );
       expect(
+        Session.formatModelLabel('claude-opus-4-20250514', 'claude-code'),
+        isNot(equals('Claude Opus 4.20250514')),
+      );
+      expect(
         Session.defaultModelsForAgent('claude-code').map((m) => m.id).toList(),
         containsAll([
           'claude-fable-5-2',

@@ -50,10 +50,11 @@ func TestParseInitializeModels(t *testing.T) {
 		`{"type":"control_response","response":{"subtype":"success","response":{"models":[]}}}`,
 		`{"type":"control_response","response":{"subtype":"success","response":{"models":[` +
 			`{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday tasks"},` +
-			`{"value":"fable","resolvedModel":"claude-fable-5-2[1m]","displayName":"Fable 5.2","description":"Fable 5.2\u001b\n\u007f · For your toughest challenges"},` +
+			`{"value":"fable","resolvedModel":"claude-fable-5-2[1m]","displayName":"Fable 5.2","description":"Fable 5.2\u001b\u009b\n\u007f · For your toughest challenges"},` +
 			`{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","description":"Best for everyday tasks"},` +
 			`{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5","description":"· No leading segment"},` +
 			`{"value":"claude-haiku-5-5","resolvedModel":"","displayName":"","description":""},` +
+			`{"value":"claude-opus-4-20250514","resolvedModel":"","displayName":"","description":""},` +
 			`{"value":"custom-model-v1","resolvedModel":"","displayName":"","description":""},` +
 			`{"value":"long","resolvedModel":"claude-opus-7-0","displayName":"Opus 7.0","description":"` + longDesc + `"},` +
 			`{"value":"fable-dup","resolvedModel":"claude-fable-5-2","displayName":"Fable Duplicate","description":"Fable Dup · Duplicate ID"},` +
@@ -69,6 +70,7 @@ func TestParseInitializeModels(t *testing.T) {
 		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5"},
 		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5"},
 		{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5"},
+		{ID: "claude-opus-4-20250514", Label: "claude-opus-4-20250514"},
 		{ID: "custom-model-v1", Label: "custom-model-v1"},
 		{ID: "claude-opus-7-0", Label: wantLongLabel},
 	}
@@ -79,7 +81,7 @@ func TestParseInitializeModels(t *testing.T) {
 		if len(m.Label) > modelCatalogMaxLabelBytes {
 			t.Fatalf("label exceeds %d bytes: %q (%d)", modelCatalogMaxLabelBytes, m.Label, len(m.Label))
 		}
-		if strings.ContainsAny(m.Label, "\x1b\n\r\t\x7f") {
+		if strings.ContainsAny(m.Label, "\x1b\n\r\t\x7f\u009b") {
 			t.Fatalf("label contains control char: %q", m.Label)
 		}
 	}
@@ -112,6 +114,9 @@ func TestCollectModels_DynamicDiscoveryAnd24hCache(t *testing.T) {
 	t.Setenv("TYPESAFE_API_KEY", "should-strip")
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "should-strip")
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "1")
+	t.Setenv("CLAUDE_CODE_USE_FOUNDRY", "1")
 	t.Setenv("ACKBAR_TEST_KEEP_CHECK", "should-strip")
 	t.Setenv("KEEP_PROBE_VAR", "kept-value")
 
@@ -164,8 +169,10 @@ func TestCollectModels_DynamicDiscoveryAnd24hCache(t *testing.T) {
 			t.Fatalf("probe env leaked %s", stripped)
 		}
 	}
-	if !strings.Contains(envText, "KEEP_PROBE_VAR=kept-value") {
-		t.Fatalf("probe env dropped KEEP_PROBE_VAR")
+	for _, kept := range []string{"KEEP_PROBE_VAR=kept-value", "CLAUDE_CODE_USE_BEDROCK=1", "CLAUDE_CODE_USE_VERTEX=1", "CLAUDE_CODE_USE_FOUNDRY=1"} {
+		if !strings.Contains(envText, kept) {
+			t.Fatalf("probe env dropped %s", kept)
+		}
 	}
 
 	modelCatalogCacheMu.Lock()
