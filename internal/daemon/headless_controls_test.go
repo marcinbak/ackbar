@@ -515,6 +515,14 @@ func TestHeadlessRunner_ClearInteractiveBlockAndWait(t *testing.T) {
 }
 
 func TestServer_SuggestionsModelsByAgent(t *testing.T) {
+	// Stub claude on PATH so assertions do not depend on a live CLI or network.
+	fakeBinDir := t.TempDir()
+	fakeClaude := filepath.Join(fakeBinDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatalf("write fake claude: %v", err)
+	}
+	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	srv, db := setupTestServer(t)
 
 	// Session 1: Claude Code

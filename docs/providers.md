@@ -29,6 +29,7 @@ Ackbar supports the major agent ecosystems:
 * **Non-Interactive Inspection & Compaction:** Uses `claude plugin list --json`, `claude agents --json`, and `claude doctor` to prevent interactive TUI hangs. Executes native `/compact` turns in-session.
 * **Transcript Rewind:** Clones `.jsonl` transcript up to chosen turn boundary, updates `"sessionId"`, and sets `0600` file permissions.
 * **Default Model Resolution ([`models.go`](../internal/agents/claude/models.go)):** Resolves active model across override, runtime stream or transcript, workspace `.claude/settings{.local,}.json` (`WorkspaceModelResolver`), and CLI settings/env.
+* **Dynamic Model Discovery ([`models.go`](../internal/agents/claude/models.go)):** Probes resolved `claude` CLI via `--bare --no-session-persistence` `stream-json` `initialize` (2.5s timeout, filtered env, 2 MiB stdout cap), caching models for 24h keyed by binary path/size/mtime with 30s failure backoff and static fallback.
 * **Default Effort Resolution ([`effort.go`](../internal/agents/claude/effort.go)):** Implements `EffortResolver` (`ResolveArtifactEffort`, `ResolveWorkspaceEffort`):
   * **Transcript Tail:** Scans last 64KB of `<nativeID>.jsonl` for `assistant` (`effort`, `perTurnEffort`) or `api-request` (`output_config.effort`).
   * **Workspace & Settings:** Checks `.claude/settings{.local,}.json`, `acct.Env`/`ConfigDir`, `CLAUDE_CONFIG_DIR`, `~/.claude/settings.json`, and `CLAUDE_CODE_EFFORT_LEVEL` (`modelSettings`, `effortLevel`, `env`).

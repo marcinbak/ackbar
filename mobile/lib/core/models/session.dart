@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import 'headless_models.dart';
 import '../theme/app_colors.dart';
 import '../widgets/status_badge.dart';
@@ -520,8 +521,9 @@ class Session {
   /// Human-readable duration since last event or start
   String get timeElapsedFormatted {
     final now = DateTime.now();
-    final duration = now
-        .difference(startedAt.isBefore(lastEventAt) ? lastEventAt : startedAt);
+    final duration = now.difference(
+      startedAt.isBefore(lastEventAt) ? lastEventAt : startedAt,
+    );
     if (duration.inMinutes < 1) {
       return '${duration.inSeconds}s ago';
     } else if (duration.inHours < 1) {
@@ -830,6 +832,7 @@ class Session {
     }
 
     const staticCatalog = <String, String>{
+      'claude-fable-5-2': 'Claude Fable 5.2',
       'claude-fable-5-1': 'Claude Fable 5.1',
       'claude-opus-5-5-high': 'Claude Opus 5.5 (High)',
       'claude-opus-5-5-medium': 'Claude Opus 5.5 (Medium)',
@@ -839,6 +842,7 @@ class Session {
       'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
       'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
       'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+      'claude-haiku-5-5': 'Claude Haiku 5.5',
       'claude-opus-4-6': 'Claude Opus 4.6',
       'claude-sonnet-4-6': 'Claude Sonnet 4.6',
       'claude-haiku-4-5': 'Claude Haiku 4.5',
@@ -874,6 +878,25 @@ class Session {
     // Pass 1: exact match in static catalog
     if (staticCatalog.containsKey(clean)) {
       return staticCatalog[clean]!;
+    }
+
+    final claudeMatch = RegExp(
+      r'^claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?:-(high|medium|low|xhigh|max))?$',
+      caseSensitive: false,
+    ).firstMatch(clean);
+    if (claudeMatch != null) {
+      final fam = claudeMatch.group(1)!.toLowerCase();
+      final family = '${fam[0].toUpperCase()}${fam.substring(1)}';
+      final major = claudeMatch.group(2)!;
+      final minor = claudeMatch.group(3);
+      final version = minor != null ? '$major.$minor' : major;
+      final effortRaw = claudeMatch.group(4)?.toLowerCase();
+      final effort = effortRaw == null
+          ? ''
+          : effortRaw == 'xhigh'
+              ? ' (XHigh)'
+              : ' (${effortRaw[0].toUpperCase()}${effortRaw.substring(1)})';
+      return 'Claude $family $version$effort';
     }
 
     // Pass 2: substring match in suggestions picking longest matching id
@@ -934,8 +957,9 @@ class Session {
       final mainPart = parts.first;
       final words = mainPart
           .split('-')
-          .map((w) =>
-              w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
+          .map(
+            (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '',
+          )
           .join(' ');
       if (parts.length > 1) {
         return '$words ${parts.sublist(1).join(' ')}';
@@ -951,58 +975,106 @@ class Session {
     if (ag == 'antigravity') {
       return const [
         ModelSuggestion(
-            id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)'),
+          id: 'gemini-4-carbon-high',
+          label: 'Gemini 4 Carbon (High)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)'),
+          id: 'gemini-4-carbon-medium',
+          label: 'Gemini 4 Carbon (Medium)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)'),
+          id: 'gemini-4-carbon-low',
+          label: 'Gemini 4 Carbon (Low)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)'),
+          id: 'gemini-4-hydrogen-xhigh',
+          label: 'Gemini 4 Hydrogen (XHigh)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)'),
+          id: 'gemini-4-hydrogen-high',
+          label: 'Gemini 4 Hydrogen (High)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-hydrogen-medium',
-            label: 'Gemini 4 Hydrogen (Medium)'),
+          id: 'gemini-4-hydrogen-medium',
+          label: 'Gemini 4 Hydrogen (Medium)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)'),
+          id: 'gemini-4-hydrogen-low',
+          label: 'Gemini 4 Hydrogen (Low)',
+        ),
         ModelSuggestion(
-            id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)'),
+          id: 'gemini-pro-orchestrator',
+          label: 'Orchestrator (Carbon)',
+        ),
         ModelSuggestion(
-            id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)'),
+          id: 'gemini-pro-orchestrator-argon',
+          label: 'Orchestrator (Argon)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)'),
+          id: 'gemini-4-argon-high',
+          label: 'Gemini 4 Argon (High)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)'),
+          id: 'gemini-4-argon-medium',
+          label: 'Gemini 4 Argon (Medium)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)'),
+          id: 'gemini-4-argon-low',
+          label: 'Gemini 4 Argon (Low)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)'),
+          id: 'gemini-4-neon-xhigh',
+          label: 'Gemini 4 Neon (XHigh)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)'),
+          id: 'gemini-4-neon-high',
+          label: 'Gemini 4 Neon (High)',
+        ),
         ModelSuggestion(
-            id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)'),
+          id: 'gemini-4-neon-medium',
+          label: 'Gemini 4 Neon (Medium)',
+        ),
         ModelSuggestion(id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)'),
         ModelSuggestion(
-            id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)'),
+          id: 'gemini-3.8-flash-high',
+          label: 'Gemini 3.8 Flash (High)',
+        ),
         ModelSuggestion(
-            id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)'),
+          id: 'gemini-3.8-flash-medium',
+          label: 'Gemini 3.8 Flash (Medium)',
+        ),
         ModelSuggestion(
-            id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)'),
+          id: 'gemini-3.8-flash-low',
+          label: 'Gemini 3.8 Flash (Low)',
+        ),
         ModelSuggestion(
-            id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)'),
+          id: 'claude-opus-5-5-high',
+          label: 'Claude Opus 5.5 (High)',
+        ),
         ModelSuggestion(
-            id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)'),
+          id: 'claude-opus-5-5-medium',
+          label: 'Claude Opus 5.5 (Medium)',
+        ),
         ModelSuggestion(
-            id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)'),
+          id: 'claude-opus-5-5-low',
+          label: 'Claude Opus 5.5 (Low)',
+        ),
         ModelSuggestion(
-            id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)'),
+          id: 'claude-sonnet-5-5-high',
+          label: 'Claude Sonnet 5.5 (High)',
+        ),
         ModelSuggestion(
-            id: 'claude-sonnet-5-5-medium',
-            label: 'Claude Sonnet 5.5 (Medium)'),
+          id: 'claude-sonnet-5-5-medium',
+          label: 'Claude Sonnet 5.5 (Medium)',
+        ),
         ModelSuggestion(
-            id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)'),
+          id: 'claude-sonnet-5-5-low',
+          label: 'Claude Sonnet 5.5 (Low)',
+        ),
         ModelSuggestion(
-            id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)'),
+          id: 'gpt-oss-120b-medium',
+          label: 'GPT-OSS 120B (Medium)',
+        ),
       ];
     }
     if (ag == 'grok' || ag == 'grok-cli') {
@@ -1013,16 +1085,22 @@ class Session {
       ];
     }
     return const [
+      ModelSuggestion(id: 'claude-fable-5-2', label: 'Claude Fable 5.2'),
       ModelSuggestion(id: 'claude-fable-5-1', label: 'Claude Fable 5.1'),
       ModelSuggestion(id: 'claude-opus-5-5', label: 'Claude Opus 5.5'),
       ModelSuggestion(id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5'),
+      ModelSuggestion(id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5'),
       ModelSuggestion(id: 'claude-opus-4-6', label: 'Claude Opus 4.6'),
       ModelSuggestion(id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6'),
       ModelSuggestion(id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5'),
       ModelSuggestion(
-          id: 'claude-3-7-sonnet-20250219', label: 'Claude 3.7 Sonnet'),
+        id: 'claude-3-7-sonnet-20250219',
+        label: 'Claude 3.7 Sonnet',
+      ),
       ModelSuggestion(
-          id: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet'),
+        id: 'claude-3-5-sonnet-20241022',
+        label: 'Claude 3.5 Sonnet',
+      ),
     ];
   }
 }
