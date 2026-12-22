@@ -193,3 +193,33 @@ func TestJevClient_Classify(t *testing.T) {
 		t.Errorf("Expected confidence >= 0.95, got %f", res.Confidence)
 	}
 }
+
+func TestJevClient_ClassifyFallsBackToNodePreferredAgent(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := jevResponse{
+			Answers: map[string]jevChoiceAnswer{
+				"host":             {Choice: "local", Confidence: 0.9},
+				"group":            {Choice: "Ackbar/Backend", Confidence: 0.9},
+				"agent":            {Choice: "", Confidence: 0},
+				"existing_session": {Choice: "none", Confidence: 0.9},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer ts.Close()
+
+	client := &JevClient{APIKey: "test-key", BaseURL: ts.URL, HTTPClient: ts.Client()}
+	res, err := client.classify(context.Background(), ResolveRequest{
+		Prompt: "Fix handler",
+		Hosts:  []CandidateHost{{Name: "local"}},
+		Nodes:  []CandidateNode{{Path: "Ackbar/Backend", ProjectDir: "/work/backend", PreferredAgent: "codex"}},
+		APIKey: "test-key",
+	})
+	if err != nil {
+		t.Fatalf("classify failed: %v", err)
+	}
+	if res.Agent != "codex" {
+		t.Errorf("Agent=%q, want codex from PreferredAgent", res.Agent)
+	}
+}

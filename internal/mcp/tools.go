@@ -1426,11 +1426,36 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 		}
 
 		workerAgent := getString(args, "agent")
+		fallbackAgent := ""
 		if workerAgent == "" {
 			if strings.HasPrefix(callerSessID, "antigravity:") {
-				workerAgent = "antigravity"
+				fallbackAgent = "antigravity"
 			} else {
-				workerAgent = "claude-code"
+				fallbackAgent = "claude-code"
+			}
+		}
+
+		spawnWorkspaceID := getString(createdTask, "workspace_id")
+		if spawnWorkspaceID == "" {
+			spawnWorkspaceID = getString(args, "workspace_id")
+		}
+		spawnProjectID := getString(createdTask, "project_id")
+		if spawnProjectID == "" {
+			spawnProjectID = getString(args, "project_id")
+		}
+		spawnSubprojectID := getString(createdTask, "subproject_id")
+		if spawnSubprojectID == "" {
+			spawnSubprojectID = getString(args, "subproject_id")
+		}
+		spawnNodePath := readyRepo
+		if spawnNodePath == "" {
+			if projectNodePath != "" {
+				spawnNodePath = projectNodePath
+			} else if groupName != "" && projectName != "" {
+				spawnNodePath = groupName + "/" + projectName
+				if subprojectName != "" {
+					spawnNodePath += "/" + subprojectName
+				}
 			}
 		}
 
@@ -1447,7 +1472,7 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 		spawnPayload := map[string]any{
 			"agent":                 workerAgent,
 			"cwd":                   spawnCwd,
-			"node_path":             readyRepo,
+			"node_path":             spawnNodePath,
 			"host":                  readyHost,
 			"required_capabilities": reqCaps,
 			"task_id":               taskID,
@@ -1456,6 +1481,18 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 			"name":                  title,
 			"prompt":                workerPrompt,
 			"engine_type":           resolveSpawnEngineType(args),
+		}
+		if fallbackAgent != "" {
+			spawnPayload["fallback_agent"] = fallbackAgent
+		}
+		if spawnWorkspaceID != "" {
+			spawnPayload["workspace_id"] = spawnWorkspaceID
+		}
+		if spawnProjectID != "" {
+			spawnPayload["project_id"] = spawnProjectID
+		}
+		if spawnSubprojectID != "" {
+			spawnPayload["subproject_id"] = spawnSubprojectID
 		}
 		var spawnRes map[string]any
 		_ = client.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", spawnPayload, &spawnRes)
@@ -2313,8 +2350,9 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 	}
 	directory := getString(args, "directory")
 	agent := getString(args, "agent")
+	fallbackAgent := ""
 	if agent == "" {
-		agent = "claude-code"
+		fallbackAgent = "claude-code"
 	}
 	prompt := getString(args, "prompt")
 	title := getString(args, "title")
@@ -2337,6 +2375,9 @@ func executeSpawnSession(ctx context.Context, client *DaemonClient, args map[str
 		"task_id":               taskID,
 		"task_kind":             taskKind,
 		"engine_type":           engineType,
+	}
+	if fallbackAgent != "" {
+		payload["fallback_agent"] = fallbackAgent
 	}
 
 	var res map[string]any

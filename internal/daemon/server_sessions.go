@@ -1772,6 +1772,7 @@ func (s *Server) deleteSessionFilesOnDisk(sess *Session) {
 
 type spawnRequest struct {
 	Agent                string   `json:"agent"`
+	FallbackAgent        string   `json:"fallback_agent"`
 	Cwd                  string   `json:"cwd"`
 	Host                 string   `json:"host"`
 	TargetHost           string   `json:"target_host"`
@@ -1821,6 +1822,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Agent = s.canonicalAgentName(req.Agent)
+	req.FallbackAgent = s.canonicalAgentName(req.FallbackAgent)
 
 	if req.NodePath == "" && req.RepoNodePath != "" {
 		req.NodePath = req.RepoNodePath
@@ -1831,7 +1833,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
 		req.RepoNodePath = req.NodePath
 	}
-	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID)
+	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, req.Agent, req.AccountID)
 	if req.Agent == "" && resolvedAgent != "" {
 		req.Agent = resolvedAgent
 	}
@@ -1840,6 +1842,22 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.WorkspaceID == "" && resolvedWS != nil {
 		req.WorkspaceID = resolvedWS.ID
+	}
+	if req.Agent == "" {
+		if req.FallbackAgent != "" {
+			req.Agent = req.FallbackAgent
+		} else if req.IsSupervisor {
+			req.Agent = "claude-code"
+		}
+		if !req.IsSupervisor && req.Agent != "" && req.AccountID == "" && resolvedWS != nil {
+			if _, fallbackAccountID, _ := s.resolveWorkspaceSpawnDefaults(resolvedWS.ID, "", "", "", req.Agent, ""); fallbackAccountID != "" {
+				req.AccountID = fallbackAccountID
+			}
+		}
+	}
+	if req.Agent == "" {
+		http.Error(w, "Missing agent", http.StatusBadRequest)
+		return
 	}
 
 	if req.Host == "" && req.TargetHost != "" {
@@ -1895,20 +1913,12 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.IsSupervisor {
-		if req.Agent == "" {
-			req.Agent = "claude-code"
-		}
 		if req.Cwd == "" || req.Cwd == "~" {
 			req.Cwd = "~/.ackbar/supervisor"
 		}
 		if req.Name == "" {
 			req.Name = "⚓ New Supervisor"
 		}
-	}
-
-	if req.Agent == "" {
-		http.Error(w, "Missing agent", http.StatusBadRequest)
-		return
 	}
 	if req.PermissionMode == "" {
 		req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
@@ -2124,7 +2134,7 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !req.IsSupervisor && req.WorkspaceID != "" && req.AccountID == "" {
-		if _, resolvedAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.NodePath, req.Agent, req.AccountID); resolvedAccountID != "" {
+		if _, resolvedAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, req.Agent, req.AccountID); resolvedAccountID != "" {
 			req.AccountID = resolvedAccountID
 		}
 	}
@@ -2545,17 +2555,31 @@ func (s *Server) handleMetaResolve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Gather Candidate Nodes with Preferred Agent from session history
+	wsDefaultAgentByName := make(map[string]string)
+	if workspaces, err := s.db.ListWorkspaces(false); err == nil {
+		for _, ws := range workspaces {
+			if ws.Name != "" && ws.DefaultAgent != "" {
+				wsDefaultAgentByName[strings.ToLower(strings.TrimSpace(ws.Name))] = s.canonicalAgentName(ws.DefaultAgent)
+			}
+		}
+	}
+
+	// 3. Gather Candidate Nodes with Preferred Agent from workspace default_agent, then session history
 	var candidateNodes []router.CandidateNode
 	if nodes, err := s.db.ListNodes(); err == nil {
 		for _, n := range nodes {
 			preferred := ""
-			maxCount := 0
-			if freq, ok := nodeAgentFreq[n.Path]; ok {
-				for ag, count := range freq {
-					if count > maxCount {
-						maxCount = count
-						preferred = ag
+			if wsName, _, _ := splitLegacyPath(n.Path); wsName != "" {
+				preferred = wsDefaultAgentByName[strings.ToLower(wsName)]
+			}
+			if preferred == "" {
+				maxCount := 0
+				if freq, ok := nodeAgentFreq[n.Path]; ok {
+					for ag, count := range freq {
+						if count > maxCount {
+							maxCount = count
+							preferred = ag
+						}
 					}
 				}
 			}

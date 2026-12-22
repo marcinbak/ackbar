@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -336,23 +337,188 @@ func TestResolveWorkspaceSpawnDefaults(t *testing.T) {
 	srv := NewServer(db)
 
 	// 1. Omitted agent & account resolved from workspace
-	agent, accID, _ := srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "", "")
+	agent, accID, _ := srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "", "", "", "")
 	if agent != "claude-code" || accID != "claude-code:work" {
 		t.Fatalf("got agent=%q acc=%q, want claude-code / claude-code:work", agent, accID)
 	}
 
 	// 2. Explicit account override wins
-	agent, accID, _ = srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "claude-code", "claude-code:override")
+	agent, accID, _ = srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "", "", "claude-code", "claude-code:override")
 	if agent != "claude-code" || accID != "claude-code:override" {
 		t.Fatalf("explicit override failed: agent=%q acc=%q", agent, accID)
 	}
 
-	// 3. Missing account profile falls back to empty (letting resolveAccountEnv use host default)
+	// 3. Resolved via project_id, subproject_id, or node_path when workspace_id is empty
+	proj := &Project{WorkspaceID: ws.ID, Name: "ngl-app"}
+	if err := db.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	sub := &Subproject{ProjectID: proj.ID, Name: "ios"}
+	if err := db.CreateSubproject(sub); err != nil {
+		t.Fatalf("CreateSubproject: %v", err)
+	}
+	for _, tc := range []struct {
+		name         string
+		projectID    string
+		subprojectID string
+		nodePath     string
+	}{
+		{name: "project_id", projectID: proj.ID},
+		{name: "subproject_id", subprojectID: sub.ID},
+		{name: "node_path", nodePath: "Modemobile/ngl-app"},
+		{name: "project_id beats unmatched node_path", projectID: proj.ID, nodePath: "Unknown/foo"},
+	} {
+		gotAgent, gotAcc, gotWS := srv.resolveWorkspaceSpawnDefaults("", tc.projectID, tc.subprojectID, tc.nodePath, "", "")
+		if gotAgent != "claude-code" || gotAcc != "claude-code:work" || gotWS == nil || gotWS.ID != ws.ID {
+			t.Fatalf("%s: got agent=%q acc=%q ws=%+v", tc.name, gotAgent, gotAcc, gotWS)
+		}
+	}
+
+	// 4. Missing account profile falls back to empty (letting resolveAccountEnv use host default)
 	ws.AgentAccounts["claude-code"] = "claude-code:nonexistent"
 	_ = db.UpdateWorkspace(ws)
-	_, accID, _ = srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "claude-code", "")
+	_, accID, _ = srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "", "", "claude-code", "")
 	if accID != "" {
 		t.Fatalf("expected empty account fallback for missing profile, got %q", accID)
+	}
+}
+
+func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "spawn_default_agent.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	_ = db.SaveAccount(&AgentAccount{ID: "codex:work", Agent: "codex", Name: "work"})
+	_ = db.SaveAccount(&AgentAccount{ID: "antigravity:alt", Agent: "antigravity", Name: "alt"})
+
+	wsWithDefault := &Workspace{
+		Name:          "Alpha",
+		DefaultAgent:  "codex",
+		AgentAccounts: map[string]string{"codex": "codex:work"},
+	}
+	if err := db.CreateWorkspace(wsWithDefault); err != nil {
+		t.Fatalf("CreateWorkspace alpha: %v", err)
+	}
+	projAlpha := &Project{WorkspaceID: wsWithDefault.ID, Name: "api"}
+	if err := db.CreateProject(projAlpha); err != nil {
+		t.Fatalf("CreateProject alpha: %v", err)
+	}
+	subAlpha := &Subproject{ProjectID: projAlpha.ID, Name: "svc"}
+	if err := db.CreateSubproject(subAlpha); err != nil {
+		t.Fatalf("CreateSubproject alpha: %v", err)
+	}
+
+	wsNoDefault := &Workspace{
+		Name:          "Beta",
+		AgentAccounts: map[string]string{"antigravity": "antigravity:alt"},
+	}
+	if err := db.CreateWorkspace(wsNoDefault); err != nil {
+		t.Fatalf("CreateWorkspace beta: %v", err)
+	}
+
+	var forwarded map[string]any
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded = nil
+		_ = json.NewDecoder(r.Body).Decode(&forwarded)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "fwd-1", "host": "remote-box"})
+	}))
+	defer remote.Close()
+
+	if err := db.SaveHost(&HostRecord{Name: "remote-box", URL: remote.URL}); err != nil {
+		t.Fatalf("SaveHost: %v", err)
+	}
+	srv := NewServer(db)
+
+	cases := []struct {
+		name        string
+		body        map[string]any
+		wantCode    int
+		wantAgent   string
+		wantAccount string
+		wantWSID    string
+	}{
+		{
+			name:        "project_id resolves workspace default_agent over fallback_agent",
+			body:        map[string]any{"host": "remote-box", "project_id": projAlpha.ID, "fallback_agent": "claude-code"},
+			wantCode:    http.StatusOK,
+			wantAgent:   "codex",
+			wantAccount: "codex:work",
+			wantWSID:    wsWithDefault.ID,
+		},
+		{
+			name:        "subproject_id resolves workspace default_agent",
+			body:        map[string]any{"host": "remote-box", "subproject_id": subAlpha.ID},
+			wantCode:    http.StatusOK,
+			wantAgent:   "codex",
+			wantAccount: "codex:work",
+			wantWSID:    wsWithDefault.ID,
+		},
+		{
+			name:        "node_path resolves workspace default_agent before supervisor fallback",
+			body:        map[string]any{"host": "remote-box", "node_path": "Alpha/api", "is_supervisor": true},
+			wantCode:    http.StatusOK,
+			wantAgent:   "codex",
+			wantAccount: "codex:work",
+			wantWSID:    wsWithDefault.ID,
+		},
+		{
+			name:      "explicit agent overrides workspace default_agent",
+			body:      map[string]any{"host": "remote-box", "workspace_id": wsWithDefault.ID, "agent": "grok"},
+			wantCode:  http.StatusOK,
+			wantAgent: "grok",
+			wantWSID:  wsWithDefault.ID,
+		},
+		{
+			name:        "unset workspace default uses fallback_agent and resolves its account",
+			body:        map[string]any{"host": "remote-box", "workspace_id": wsNoDefault.ID, "fallback_agent": "antigravity"},
+			wantCode:    http.StatusOK,
+			wantAgent:   "antigravity",
+			wantAccount: "antigravity:alt",
+			wantWSID:    wsNoDefault.ID,
+		},
+		{
+			name:      "unset workspace default falls back to claude-code for supervisor",
+			body:      map[string]any{"host": "remote-box", "workspace_id": wsNoDefault.ID, "is_supervisor": true},
+			wantCode:  http.StatusOK,
+			wantAgent: "claude-code",
+			wantWSID:  wsNoDefault.ID,
+		},
+		{
+			name:     "direct API caller without agent or fallback gets 400 Missing agent",
+			body:     map[string]any{"host": "remote-box", "workspace_id": wsNoDefault.ID},
+			wantCode: http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			forwarded = nil
+			raw, _ := json.Marshal(tc.body)
+			req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", strings.NewReader(string(raw)))
+			w := httptest.NewRecorder()
+			srv.handleSpawn(w, req)
+			if w.Code != tc.wantCode {
+				t.Fatalf("status=%d (%s), want %d", w.Code, w.Body.String(), tc.wantCode)
+			}
+			if tc.wantCode != http.StatusOK {
+				if !strings.Contains(w.Body.String(), "Missing agent") {
+					t.Fatalf("expected Missing agent error, got %q", w.Body.String())
+				}
+				return
+			}
+			if forwarded["agent"] != tc.wantAgent {
+				t.Errorf("agent=%v, want %q", forwarded["agent"], tc.wantAgent)
+			}
+			if tc.wantAccount != "" && forwarded["account_id"] != tc.wantAccount {
+				t.Errorf("account_id=%v, want %q", forwarded["account_id"], tc.wantAccount)
+			}
+			if tc.wantWSID != "" && forwarded["workspace_id"] != tc.wantWSID {
+				t.Errorf("workspace_id=%v, want %q", forwarded["workspace_id"], tc.wantWSID)
+			}
+		})
 	}
 }
 

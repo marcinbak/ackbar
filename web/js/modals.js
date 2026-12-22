@@ -1254,6 +1254,11 @@ async function showNewSessionModal(prefillGroup = '') {
     currentSelectedHost = isLocalHost(activeTab.session.host) ? getSelfHostName() : activeTab.session.host;
   }
 
+  const resolvePreferredAgent = (ws, groupPrefs) => {
+    const wsDefaults = resolveWorkspaceSpawnDefaultsUI(ws, '');
+    return wsDefaults.agent || (groupPrefs && groupPrefs.preferredAgent) || 'claude-code';
+  };
+
   if (hostSelect) {
     hostSelect.innerHTML = `<option value="${getSelfHostName()}">${getSelfDisplayName()} (This Machine)</option>`;
     (state.hosts || []).forEach(h => {
@@ -1275,8 +1280,8 @@ async function showNewSessionModal(prefillGroup = '') {
       currentSelectedHost = newHost;
       updateFolderSuggestions(newHost, prevHost, selectedGroup);
       const groupPrefs = getGroupPreferences(selectedGroup, newHost);
-      const hostWsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, groupPrefs.preferredAgent || '');
-      updateAgentOptions(newHost, groupPrefs.preferredAgent || hostWsDefaults.agent).then(() => {
+      const preferredAgent = resolvePreferredAgent(selectedWs, groupPrefs);
+      updateAgentOptions(newHost, preferredAgent).then(() => {
         const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
         const accDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, chosenAgent);
         updateAccountOptions(newHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
@@ -1363,8 +1368,8 @@ async function showNewSessionModal(prefillGroup = '') {
       if (hostSelect) hostSelect.value = currentSelectedHost;
     }
     updateFolderSuggestions(currentSelectedHost, null, hierarchy.nodePath);
-    const wsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, groupPrefs.preferredAgent || '');
-    updateAgentOptions(currentSelectedHost, groupPrefs.preferredAgent || wsDefaults.agent).then(() => {
+    const preferredAgent = resolvePreferredAgent(selectedWs, groupPrefs);
+    updateAgentOptions(currentSelectedHost, preferredAgent).then(() => {
       const chosenAgent = agentSelect ? agentSelect.value : 'claude-code';
       const accDefaults = resolveWorkspaceSpawnDefaultsUI(selectedWs, chosenAgent);
       updateAccountOptions(currentSelectedHost, chosenAgent, groupPrefs.preferredAccount || accDefaults.accountId);
@@ -1431,8 +1436,8 @@ async function showNewSessionModal(prefillGroup = '') {
   }, 50);
 
   const selectedInitWs = getSelectedWorkspace();
-  const initWsDefaults = resolveWorkspaceSpawnDefaultsUI(selectedInitWs, initialGroupPrefs.preferredAgent || '');
-  await updateAgentOptions(currentSelectedHost, initialGroupPrefs.preferredAgent || initWsDefaults.agent);
+  const initPreferredAgent = resolvePreferredAgent(selectedInitWs, initialGroupPrefs);
+  await updateAgentOptions(currentSelectedHost, initPreferredAgent);
   const initChosenAgent = agentSelect ? agentSelect.value : 'claude-code';
   const initAccDefaults = resolveWorkspaceSpawnDefaultsUI(selectedInitWs, initChosenAgent);
   await updateAccountOptions(currentSelectedHost, initChosenAgent, initialGroupPrefs.preferredAccount || initAccDefaults.accountId);

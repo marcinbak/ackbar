@@ -347,6 +347,28 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		if lastSpawnPayload["host"] != "macmini" || lastSpawnPayload["engine_type"] != "headless" {
 			t.Errorf("unexpected spawn payload: %+v", lastSpawnPayload)
 		}
+		if lastSpawnPayload["agent"] != "" || lastSpawnPayload["fallback_agent"] != "claude-code" {
+			t.Errorf("expected empty agent with fallback_agent 'claude-code', got %+v", lastSpawnPayload)
+		}
+	})
+
+	t.Run("spawn_session preserves explicit agent without fallback_agent", func(t *testing.T) {
+		lastSpawnPayload = nil
+		res, err := ExecuteTool(ctx, client, "spawn_session", map[string]any{
+			"target_host": "macmini",
+			"node_path":   "Personal/Ackbar",
+			"agent":       "codex",
+			"prompt":      "Explicit agent",
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload["agent"] != "codex" {
+			t.Errorf("expected explicit agent 'codex', got %+v", lastSpawnPayload)
+		}
+		if _, hasFallback := lastSpawnPayload["fallback_agent"]; hasFallback {
+			t.Errorf("expected no fallback_agent when explicit agent set, got %+v", lastSpawnPayload)
+		}
 	})
 
 	t.Run("spawn_session defaults to headless when headless omitted", func(t *testing.T) {
@@ -532,6 +554,9 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		if lastSpawnPayload["agent"] != "antigravity" {
 			t.Errorf("expected worker agent 'antigravity', got %v", lastSpawnPayload["agent"])
 		}
+		if _, hasFallback := lastSpawnPayload["fallback_agent"]; hasFallback {
+			t.Errorf("expected no fallback_agent for explicit agent, got %+v", lastSpawnPayload)
+		}
 		if lastSpawnPayload["prompt"] != "Analyze heap dump in /tmp/heap.hprof" {
 			t.Errorf("expected worker prompt 'Analyze heap dump in /tmp/heap.hprof', got %v", lastSpawnPayload["prompt"])
 		}
@@ -583,13 +608,55 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		if lastSpawnPayload == nil {
 			t.Fatalf("expected worker session to be spawned")
 		}
-		// Since caller session starts with antigravity:, agent should default to antigravity
-		if lastSpawnPayload["agent"] != "antigravity" {
-			t.Errorf("expected worker agent 'antigravity' inferred from caller ID, got %v", lastSpawnPayload["agent"])
+		// When agent is omitted, pass empty agent with fallback_agent inferred from caller ID plus node_path.
+		if lastSpawnPayload["agent"] != "" || lastSpawnPayload["fallback_agent"] != "antigravity" {
+			t.Errorf("expected agent='' and fallback_agent='antigravity', got %+v", lastSpawnPayload)
+		}
+		if lastSpawnPayload["node_path"] != "Personal/Ackbar" {
+			t.Errorf("expected node_path='Personal/Ackbar', got %+v", lastSpawnPayload)
 		}
 		p, ok := lastSpawnPayload["prompt"].(string)
 		if !ok || !strings.Contains(p, "Switch to Go 1.24 toolchain") {
 			t.Errorf("expected worker prompt generated from notes, got %v", lastSpawnPayload["prompt"])
+		}
+	})
+
+	t.Run("create_task auto_start forwards claude-code fallback and hierarchy IDs", func(t *testing.T) {
+		lastSpawnPayload = nil
+		wsTaskSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks":
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				body["workspace_id"] = "ws_task"
+				body["project_id"] = "prj_task"
+				body["subproject_id"] = "sub_task"
+				_ = json.NewEncoder(w).Encode(body)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions/spawn":
+				_ = json.NewDecoder(r.Body).Decode(&lastSpawnPayload)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "spawn-1"})
+			default:
+				_ = json.NewEncoder(w).Encode([]any{})
+			}
+		}))
+		defer wsTaskSrv.Close()
+
+		c := NewDaemonClient(wsTaskSrv.URL, "claude-code:local:sup-1")
+		res, err := ExecuteTool(ctx, c, "create_task", map[string]any{
+			"title":        "Workspace default check",
+			"group_name":   "Alpha",
+			"project_name": "api",
+			"auto_start":   true,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload["agent"] != "" || lastSpawnPayload["fallback_agent"] != "claude-code" {
+			t.Errorf("expected agent='' and fallback_agent='claude-code', got %+v", lastSpawnPayload)
+		}
+		if lastSpawnPayload["workspace_id"] != "ws_task" || lastSpawnPayload["project_id"] != "prj_task" || lastSpawnPayload["subproject_id"] != "sub_task" || lastSpawnPayload["node_path"] != "Alpha/api" {
+			t.Errorf("expected workspace context forwarded, got %+v", lastSpawnPayload)
 		}
 	})
 

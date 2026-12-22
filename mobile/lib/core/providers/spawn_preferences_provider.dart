@@ -66,10 +66,7 @@ class SpawnPreferencesState {
   final Map<String, SpawnHistoryBucket> buckets;
   final bool isLoaded;
 
-  const SpawnPreferencesState({
-    this.buckets = const {},
-    this.isLoaded = false,
-  });
+  const SpawnPreferencesState({this.buckets = const {}, this.isLoaded = false});
 
   SpawnHistoryBucket? bucketFor(String? workspaceId) {
     final clean = (workspaceId ?? '').trim();
@@ -137,18 +134,6 @@ class SpawnPreferencesState {
     String? workspaceDefaultAgent,
     List<String> availableAgents = const [],
   }) {
-    final wsBucket = bucketFor(workspaceId);
-    if (wsBucket != null) {
-      // Require >= 2 workspace spawns before overriding an explicit workspace default.
-      final dominant = _mostFrequentAvailable(
-        wsBucket.agents,
-        availableAgents,
-        minCount: 2,
-        caseInsensitive: true,
-      );
-      if (dominant != null) return dominant;
-    }
-
     if (workspaceDefaultAgent != null &&
         workspaceDefaultAgent.trim().isNotEmpty) {
       final wsDefault = _matchCandidate(
@@ -159,6 +144,7 @@ class SpawnPreferencesState {
       if (wsDefault != null) return wsDefault;
     }
 
+    final wsBucket = bucketFor(workspaceId);
     if (wsBucket != null) {
       final recent = _mostFrequentAvailable(
         wsBucket.agents,
@@ -290,12 +276,8 @@ class SpawnPreferencesNotifier extends StateNotifier<SpawnPreferencesState> {
   static const int maxHistoryPerField = 5;
 
   final List<
-      ({
-        String? workspaceId,
-        String host,
-        String agent,
-        String engineType,
-      })> _pendingRecords = [];
+          ({String? workspaceId, String host, String agent, String engineType})>
+      _pendingRecords = [];
   late final Future<void> _loadFuture = _load();
 
   SpawnPreferencesNotifier() : super(const SpawnPreferencesState()) {
