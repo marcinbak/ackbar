@@ -374,7 +374,27 @@ func TestResolveWorkspaceSpawnDefaults(t *testing.T) {
 		}
 	}
 
-	// 4. Missing account profile falls back to empty (letting resolveAccountEnv use host default)
+	// 4. Explicit nonexistent workspace_id does not fall through; project_id beats subproject_id when workspace_id is empty.
+	wsOther := &Workspace{Name: "Other", DefaultAgent: "grok"}
+	if err := db.CreateWorkspace(wsOther); err != nil {
+		t.Fatalf("CreateWorkspace other: %v", err)
+	}
+	projOther := &Project{WorkspaceID: wsOther.ID, Name: "svc"}
+	if err := db.CreateProject(projOther); err != nil {
+		t.Fatalf("CreateProject other: %v", err)
+	}
+	subOther := &Subproject{ProjectID: projOther.ID, Name: "web"}
+	if err := db.CreateSubproject(subOther); err != nil {
+		t.Fatalf("CreateSubproject other: %v", err)
+	}
+	if gotAgent, gotAcc, gotWS := srv.resolveWorkspaceSpawnDefaults("ws_missing", proj.ID, sub.ID, "Modemobile/ngl-app", "", ""); gotAgent != "" || gotAcc != "" || gotWS != nil {
+		t.Fatalf("missing workspace_id fell through: agent=%q acc=%q ws=%+v", gotAgent, gotAcc, gotWS)
+	}
+	if gotAgent, _, gotWS := srv.resolveWorkspaceSpawnDefaults("", proj.ID, subOther.ID, "", "", ""); gotAgent != "claude-code" || gotWS == nil || gotWS.ID != ws.ID {
+		t.Fatalf("expected project_id to beat subproject_id, got agent=%q ws=%+v", gotAgent, gotWS)
+	}
+
+	// 5. Missing account profile falls back to empty (letting resolveAccountEnv use host default)
 	ws.AgentAccounts["claude-code"] = "claude-code:nonexistent"
 	_ = db.UpdateWorkspace(ws)
 	_, accID, _ = srv.resolveWorkspaceSpawnDefaults(ws.ID, "", "", "", "claude-code", "")
@@ -392,6 +412,7 @@ func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
 
 	_ = db.SaveAccount(&AgentAccount{ID: "codex:work", Agent: "codex", Name: "work"})
 	_ = db.SaveAccount(&AgentAccount{ID: "antigravity:alt", Agent: "antigravity", Name: "alt"})
+	_ = db.SaveAccount(&AgentAccount{ID: "claude-code:sup", Agent: "claude-code", Name: "sup"})
 
 	wsWithDefault := &Workspace{
 		Name:          "Alpha",
@@ -412,7 +433,7 @@ func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
 
 	wsNoDefault := &Workspace{
 		Name:          "Beta",
-		AgentAccounts: map[string]string{"antigravity": "antigravity:alt"},
+		AgentAccounts: map[string]string{"antigravity": "antigravity:alt", "claude-code": "claude-code:sup"},
 	}
 	if err := db.CreateWorkspace(wsNoDefault); err != nil {
 		t.Fatalf("CreateWorkspace beta: %v", err)
@@ -480,11 +501,12 @@ func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
 			wantWSID:    wsNoDefault.ID,
 		},
 		{
-			name:      "unset workspace default falls back to claude-code for supervisor",
-			body:      map[string]any{"host": "remote-box", "workspace_id": wsNoDefault.ID, "is_supervisor": true},
-			wantCode:  http.StatusOK,
-			wantAgent: "claude-code",
-			wantWSID:  wsNoDefault.ID,
+			name:        "unset workspace default falls back to claude-code for supervisor and resolves account",
+			body:        map[string]any{"host": "remote-box", "workspace_id": wsNoDefault.ID, "is_supervisor": true},
+			wantCode:    http.StatusOK,
+			wantAgent:   "claude-code",
+			wantAccount: "claude-code:sup",
+			wantWSID:    wsNoDefault.ID,
 		},
 		{
 			name:     "direct API caller without agent or fallback gets 400 Missing agent",
@@ -519,6 +541,67 @@ func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
 				t.Errorf("workspace_id=%v, want %q", forwarded["workspace_id"], tc.wantWSID)
 			}
 		})
+	}
+}
+
+func TestHandleSpawn_FallbackAgentReEvaluatesWorkspaceDefaultFromCwd(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "spawn_cwd_default_agent.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	_ = db.SaveAccount(&AgentAccount{ID: "grok:work", Agent: "grok", Name: "work"})
+	ws := &Workspace{
+		Name:          "GrokWS",
+		DefaultAgent:  "grok",
+		AgentAccounts: map[string]string{"grok": "grok:work"},
+	}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	projDir := t.TempDir()
+	proj := &Project{WorkspaceID: ws.ID, Name: "svc", ProjectDir: projDir}
+	if err := db.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	srv := NewServer(db)
+	raw, _ := json.Marshal(map[string]any{
+		"cwd":            projDir,
+		"fallback_agent": "claude-code",
+		"engine_type":    EngineHeadless,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", strings.NewReader(string(raw)))
+	w := httptest.NewRecorder()
+	srv.handleSpawn(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Session struct {
+			Agent          string `json:"agent"`
+			AccountID      string `json:"account_id"`
+			WorkspaceID    string `json:"workspace_id"`
+			PermissionMode string `json:"permission_mode"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Session.Agent != "grok" {
+		t.Errorf("agent=%q, want grok from cwd workspace default", resp.Session.Agent)
+	}
+	if resp.Session.AccountID != "grok:work" {
+		t.Errorf("account_id=%q, want grok:work", resp.Session.AccountID)
+	}
+	if resp.Session.WorkspaceID != ws.ID {
+		t.Errorf("workspace_id=%q, want %q", resp.Session.WorkspaceID, ws.ID)
+	}
+	wantPM := defaultSessionPermissionModeWithRegistry(srv.PluginRegistry(), "grok")
+	if resp.Session.PermissionMode != wantPM {
+		t.Errorf("permission_mode=%q, want %q", resp.Session.PermissionMode, wantPM)
 	}
 }
 

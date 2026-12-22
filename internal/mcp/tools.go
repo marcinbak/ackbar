@@ -1447,16 +1447,18 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 		if spawnSubprojectID == "" {
 			spawnSubprojectID = getString(args, "subproject_id")
 		}
+		taskNodePath := strings.Trim(projectNodePath, "/")
+		if taskNodePath == "" && groupName != "" && projectName != "" {
+			taskNodePath = groupName + "/" + projectName
+			if subprojectName != "" {
+				taskNodePath += "/" + subprojectName
+			}
+		}
+		cleanReadyRepo := strings.Trim(readyRepo, "/")
+		forwardTaskHierarchyIDs := cleanReadyRepo == "" || strings.EqualFold(cleanReadyRepo, taskNodePath)
 		spawnNodePath := readyRepo
 		if spawnNodePath == "" {
-			if projectNodePath != "" {
-				spawnNodePath = projectNodePath
-			} else if groupName != "" && projectName != "" {
-				spawnNodePath = groupName + "/" + projectName
-				if subprojectName != "" {
-					spawnNodePath += "/" + subprojectName
-				}
-			}
+			spawnNodePath = taskNodePath
 		}
 
 		workerPrompt := getString(args, "prompt")
@@ -1485,14 +1487,16 @@ func executeCreateTask(ctx context.Context, client *DaemonClient, args map[strin
 		if fallbackAgent != "" {
 			spawnPayload["fallback_agent"] = fallbackAgent
 		}
-		if spawnWorkspaceID != "" {
-			spawnPayload["workspace_id"] = spawnWorkspaceID
-		}
-		if spawnProjectID != "" {
-			spawnPayload["project_id"] = spawnProjectID
-		}
-		if spawnSubprojectID != "" {
-			spawnPayload["subproject_id"] = spawnSubprojectID
+		if forwardTaskHierarchyIDs {
+			if spawnWorkspaceID != "" {
+				spawnPayload["workspace_id"] = spawnWorkspaceID
+			}
+			if spawnProjectID != "" {
+				spawnPayload["project_id"] = spawnProjectID
+			}
+			if spawnSubprojectID != "" {
+				spawnPayload["subproject_id"] = spawnSubprojectID
+			}
 		}
 		var spawnRes map[string]any
 		_ = client.doRequest(ctx, http.MethodPost, "/v1/sessions/spawn", spawnPayload, &spawnRes)

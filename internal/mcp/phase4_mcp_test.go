@@ -660,6 +660,47 @@ func TestPhase4_SupervisorSessionTools(t *testing.T) {
 		}
 	})
 
+	t.Run("create_task auto_start omits task hierarchy IDs when workstream targets another repo", func(t *testing.T) {
+		lastSpawnPayload = nil
+		wsTaskSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks":
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				body["workspace_id"] = "ws_alpha"
+				body["project_id"] = "prj_alpha"
+				body["subproject_id"] = "sub_alpha"
+				_ = json.NewEncoder(w).Encode(body)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions/spawn":
+				_ = json.NewDecoder(r.Body).Decode(&lastSpawnPayload)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "spawn-2"})
+			default:
+				_ = json.NewEncoder(w).Encode([]any{})
+			}
+		}))
+		defer wsTaskSrv.Close()
+
+		c := NewDaemonClient(wsTaskSrv.URL, "claude-code:local:sup-2")
+		res, err := ExecuteTool(ctx, c, "create_task", map[string]any{
+			"title":             "Cross-workspace workstream",
+			"project_node_path": "Alpha/api",
+			"repos":             []any{"ClientB/api"},
+			"auto_start":        true,
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: %v, res: %+v", err, res)
+		}
+		if lastSpawnPayload["node_path"] != "ClientB/api" {
+			t.Errorf("expected node_path='ClientB/api', got %+v", lastSpawnPayload)
+		}
+		for _, k := range []string{"workspace_id", "project_id", "subproject_id"} {
+			if _, exists := lastSpawnPayload[k]; exists {
+				t.Errorf("expected %s omitted for mismatched workstream repo, got %+v", k, lastSpawnPayload)
+			}
+		}
+	})
+
 	t.Run("create_task with only repos infers group and project and auto-binds supervisor", func(t *testing.T) {
 		lastBoundPayload = nil
 		lastTasksPayload = nil

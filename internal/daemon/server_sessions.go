@@ -1833,6 +1833,9 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
 		req.RepoNodePath = req.NodePath
 	}
+	accountIDExplicit := strings.TrimSpace(req.AccountID) != ""
+	permissionModeExplicit := strings.TrimSpace(req.PermissionMode) != "" && !strings.EqualFold(strings.TrimSpace(req.PermissionMode), "default")
+	agentFromFallback := false
 	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, req.Agent, req.AccountID)
 	if req.Agent == "" && resolvedAgent != "" {
 		req.Agent = resolvedAgent
@@ -1846,10 +1849,11 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.Agent == "" {
 		if req.FallbackAgent != "" {
 			req.Agent = req.FallbackAgent
+			agentFromFallback = true
 		} else if req.IsSupervisor {
 			req.Agent = "claude-code"
 		}
-		if !req.IsSupervisor && req.Agent != "" && req.AccountID == "" && resolvedWS != nil {
+		if req.Agent != "" && req.AccountID == "" && resolvedWS != nil {
 			if _, fallbackAccountID, _ := s.resolveWorkspaceSpawnDefaults(resolvedWS.ID, "", "", "", req.Agent, ""); fallbackAccountID != "" {
 				req.AccountID = fallbackAccountID
 			}
@@ -2130,6 +2134,18 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RepoNodePath == "" && req.NodePath != "" {
 			req.RepoNodePath = req.NodePath
+		}
+	}
+
+	if agentFromFallback && req.WorkspaceID != "" {
+		if wsAgent, wsAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, "", ""); wsAgent != "" && wsAgent != req.Agent {
+			req.Agent = wsAgent
+			if !accountIDExplicit {
+				req.AccountID = wsAccountID
+			}
+			if !permissionModeExplicit {
+				req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
+			}
 		}
 	}
 

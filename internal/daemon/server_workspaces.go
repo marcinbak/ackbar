@@ -95,23 +95,27 @@ func (s *Server) resolveWorkspaceSpawnDefaults(workspaceID, projectID, subprojec
 
 	if workspaceID != "" {
 		ws, _ = s.db.GetWorkspace(workspaceID)
-	}
-	if ws == nil && subprojectID != "" {
-		if sp, _ := s.db.GetSubproject(subprojectID); sp != nil {
-			if proj, _ := s.db.GetProject(sp.ProjectID); proj != nil {
+		if ws == nil {
+			return resolvedAgent, resolvedAccountID, nil
+		}
+	} else {
+		if projectID != "" {
+			if proj, _ := s.db.GetProject(projectID); proj != nil {
 				ws, _ = s.db.GetWorkspace(proj.WorkspaceID)
 			}
 		}
-	}
-	if ws == nil && projectID != "" {
-		if proj, _ := s.db.GetProject(projectID); proj != nil {
-			ws, _ = s.db.GetWorkspace(proj.WorkspaceID)
+		if ws == nil && subprojectID != "" {
+			if sp, _ := s.db.GetSubproject(subprojectID); sp != nil {
+				if proj, _ := s.db.GetProject(sp.ProjectID); proj != nil {
+					ws, _ = s.db.GetWorkspace(proj.WorkspaceID)
+				}
+			}
 		}
-	}
-	if ws == nil && nodePath != "" {
-		wsName, _, _ := splitLegacyPath(nodePath)
-		if wsName != "" {
-			ws, _ = s.db.GetWorkspaceByName(wsName)
+		if ws == nil && nodePath != "" {
+			wsName, _, _ := splitLegacyPath(nodePath)
+			if wsName != "" {
+				ws, _ = s.db.GetWorkspaceByName(wsName)
+			}
 		}
 	}
 	if ws == nil {
