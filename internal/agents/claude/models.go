@@ -388,12 +388,12 @@ func isClaudeModelAlias(m string) bool {
 	return false
 }
 
-func (p *Plugin) ResolveModelAlias(homeDir, cwd string, acct *agent.AgentAccount, model string) string {
+func (p *Plugin) ResolveModelAlias(homeDir, _ string, acct *agent.AgentAccount, model string) string {
 	norm := p.NormalizeModelID(model)
 	if norm == "" || !isClaudeModelAlias(norm) {
 		return norm
 	}
-	res := p.probe(homeDir, cwd, acct, "")
+	res := p.probe(homeDir, acct, "")
 	if resolved := res.Aliases[strings.ToLower(norm)]; resolved != "" {
 		return resolved
 	}
@@ -403,7 +403,7 @@ func (p *Plugin) ResolveModelAlias(homeDir, cwd string, acct *agent.AgentAccount
 func (p *Plugin) ResolveWorkspaceModel(homeDir, cwd string, acct *agent.AgentAccount) string {
 	m := p.readRawSettingsModel(homeDir, cwd, acct)
 	if m == "" || isClaudeModelAlias(m) {
-		res := p.probe(homeDir, cwd, acct, "")
+		res := p.probe(homeDir, acct, "")
 		if m != "" {
 			if resolved := res.Aliases[strings.ToLower(m)]; resolved != "" {
 				return resolved

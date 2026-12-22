@@ -73,11 +73,11 @@ func (p *Plugin) ResolveWorkspaceEffort(homeDir, cwd string, acct *agent.AgentAc
 	if e := readRawSettingsEffort(homeDir, cwd, acct, resolvedModel); e != "" {
 		return e
 	}
-	res := p.probe(homeDir, cwd, acct, "")
-	if resolvedModel == "" || strings.EqualFold(res.AppliedModel, resolvedModel) {
+	res := p.probe(homeDir, acct, "")
+	if resolvedModel == "" || res.AppliedModel == "" || strings.EqualFold(res.AppliedModel, resolvedModel) {
 		return res.AppliedEffort
 	}
-	return p.probe(homeDir, cwd, acct, resolvedModel).AppliedEffort
+	return p.probe(homeDir, acct, resolvedModel).AppliedEffort
 }
 
 func readRawSettingsEffort(homeDir, cwd string, acct *agent.AgentAccount, resolvedModel string) string {

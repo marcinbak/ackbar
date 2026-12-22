@@ -3,7 +3,10 @@ package claude
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,21 +24,47 @@ import (
 )
 
 const (
-	probeTTL            = 5 * time.Minute
-	probeFailureBackoff = 30 * time.Second
-	probeTimeout        = 4 * time.Second
-	probeMaxScanBytes   = 4 * 1024 * 1024
-	probeControlInput   = "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"initialize\"}}\n{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"get_settings\"}}\n"
+	probeTTL             = 5 * time.Minute
+	probeFailureBackoff  = 30 * time.Second
+	probeTimeout         = 4 * time.Second
+	probeMaxScanBytes    = 4 * 1024 * 1024
+	maxProbeCacheEntries = 64
+	probeControlInput    = "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"initialize\"}}\n{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"get_settings\"}}\n"
+)
+
+var (
+	errEmptyProbeResult = errors.New("claude probe returned empty result")
+
+	allowedProbeClaudeCodeEnv = map[string]bool{
+		"CLAUDE_CODE_EFFORT_LEVEL":                 true,
+		"CLAUDE_CODE_USE_BEDROCK":                  true,
+		"CLAUDE_CODE_USE_VERTEX":                   true,
+		"CLAUDE_CODE_USE_FOUNDRY":                  true,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": true,
+	}
+
+	allowedProbeAcctEnv = map[string]bool{
+		"CLAUDE_CONFIG_DIR":                        true,
+		"ANTHROPIC_MODEL":                          true,
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":             true,
+		"ANTHROPIC_DEFAULT_SONNET_MODEL":           true,
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":            true,
+		"ANTHROPIC_SMALL_FAST_MODEL":               true,
+		"CLAUDE_CODE_EFFORT_LEVEL":                 true,
+		"CLAUDE_CODE_USE_BEDROCK":                  true,
+		"CLAUDE_CODE_USE_VERTEX":                   true,
+		"CLAUDE_CODE_USE_FOUNDRY":                  true,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": true,
+	}
 )
 
 type probeRequest struct {
-	bin           string
-	homeDir       string
-	cwd           string
-	effectiveCwd  string
-	configDir     string
-	acctEnv       map[string]string
-	modelOverride string
+	bin                  string
+	homeDir              string
+	configDir            string
+	hasConfigDirOverride bool
+	acctEnv              map[string]string
+	modelOverride        string
 }
 
 type probeResult struct {
@@ -46,18 +75,19 @@ type probeResult struct {
 }
 
 type probeCacheKey struct {
-	bin                 string
-	configDir           string
-	envModel            string
-	envEffort           string
-	effectiveCwd        string
-	modelOverride       string
-	settingsFingerprint string
+	bin           string
+	home          string
+	configDir     string
+	envModel      string
+	envEffort     string
+	acctEnvDigest string
+	modelOverride string
 }
 
 type probeCacheEntry struct {
-	result    probeResult
-	expiresAt time.Time
+	result              probeResult
+	settingsFingerprint string
+	expiresAt           time.Time
 }
 
 type probeInFlight struct {
@@ -67,6 +97,7 @@ type probeInFlight struct {
 
 var (
 	runClaudeProbe = execClaudeCLIProbe
+	probeSem       = make(chan struct{}, 2)
 
 	probeMu       sync.Mutex
 	probeCache    = make(map[probeCacheKey]probeCacheEntry)
@@ -74,10 +105,10 @@ var (
 )
 
 func (p *Plugin) WarmProbe(homeDir string, acct *agent.AgentAccount) {
-	p.probe(homeDir, "", acct, "")
+	p.probe(homeDir, acct, "")
 }
 
-func (p *Plugin) probe(homeDir, cwd string, acct *agent.AgentAccount, modelOverride string) probeResult {
+func (p *Plugin) probe(homeDir string, acct *agent.AgentAccount, modelOverride string) probeResult {
 	if modelOverride != "" && !p.ValidateModelID(modelOverride) {
 		return probeResult{}
 	}
@@ -86,40 +117,30 @@ func (p *Plugin) probe(homeDir, cwd string, acct *agent.AgentAccount, modelOverr
 		return probeResult{}
 	}
 	home := effectiveHome(homeDir)
-	var configDir string
-	var acctEnv map[string]string
-	if acct != nil {
-		if acct.ConfigDir != "" {
-			configDir = agentutil.ExpandTildeWithHome(acct.ConfigDir, home)
-		}
-		acctEnv = acct.Env
+	filteredAcctEnv := filterProbeAcctEnv(acct)
+	configDir, hasConfigDirOverride := resolveProbeConfigDir(acct, filteredAcctEnv, home)
+	envModel := os.Getenv("ANTHROPIC_MODEL")
+	if v, ok := filteredAcctEnv["ANTHROPIC_MODEL"]; ok {
+		envModel = v
 	}
-	effectiveCwd := resolveEffectiveProbeCwd(cwd)
-	keyConfigDir := configDir
-	if keyConfigDir == "" {
-		keyConfigDir = os.Getenv("CLAUDE_CONFIG_DIR")
+	envEffort := os.Getenv("CLAUDE_CODE_EFFORT_LEVEL")
+	if v, ok := filteredAcctEnv["CLAUDE_CODE_EFFORT_LEVEL"]; ok {
+		envEffort = v
 	}
-	envModel := acctEnv["ANTHROPIC_MODEL"]
-	if envModel == "" {
-		envModel = os.Getenv("ANTHROPIC_MODEL")
-	}
-	envEffort := acctEnv["CLAUDE_CODE_EFFORT_LEVEL"]
-	if envEffort == "" {
-		envEffort = os.Getenv("CLAUDE_CODE_EFFORT_LEVEL")
-	}
+	fingerprint := computeProbeSettingsFingerprint(configDir, home)
 	key := probeCacheKey{
-		bin:                 bin,
-		configDir:           keyConfigDir,
-		envModel:            envModel,
-		envEffort:           envEffort,
-		effectiveCwd:        effectiveCwd,
-		modelOverride:       modelOverride,
-		settingsFingerprint: computeProbeSettingsFingerprint(effectiveCwd, configDir, home),
+		bin:           bin,
+		home:          home,
+		configDir:     configDir,
+		envModel:      envModel,
+		envEffort:     envEffort,
+		acctEnvDigest: computeAcctEnvDigest(filteredAcctEnv),
+		modelOverride: modelOverride,
 	}
 
 	now := time.Now()
 	probeMu.Lock()
-	if entry, ok := probeCache[key]; ok && now.Before(entry.expiresAt) {
+	if entry, ok := probeCache[key]; ok && now.Before(entry.expiresAt) && entry.settingsFingerprint == fingerprint {
 		res := cloneProbeResult(entry.result)
 		probeMu.Unlock()
 		return res
@@ -140,15 +161,17 @@ func (p *Plugin) probe(homeDir, cwd string, acct *agent.AgentAccount, modelOverr
 	defer func() {
 		probeMu.Lock()
 		if hasProbeResult(res) {
-			probeCache[key] = probeCacheEntry{
-				result:    cloneProbeResult(res),
-				expiresAt: time.Now().Add(probeTTL),
-			}
-		} else if runErr != nil {
-			probeCache[key] = probeCacheEntry{
-				result:    probeResult{},
-				expiresAt: time.Now().Add(probeFailureBackoff),
-			}
+			storeProbeCacheEntry(key, probeCacheEntry{
+				result:              cloneProbeResult(res),
+				settingsFingerprint: fingerprint,
+				expiresAt:           time.Now().Add(probeTTL),
+			})
+		} else if runErr != nil || !testing.Testing() {
+			storeProbeCacheEntry(key, probeCacheEntry{
+				result:              probeResult{},
+				settingsFingerprint: fingerprint,
+				expiresAt:           time.Now().Add(probeFailureBackoff),
+			})
 		}
 		flight.result = cloneProbeResult(res)
 		delete(probeInflight, key)
@@ -157,53 +180,113 @@ func (p *Plugin) probe(homeDir, cwd string, acct *agent.AgentAccount, modelOverr
 	}()
 
 	req := probeRequest{
-		bin:           bin,
-		homeDir:       homeDir,
-		cwd:           cwd,
-		effectiveCwd:  effectiveCwd,
-		configDir:     configDir,
-		acctEnv:       cloneEnvMap(acctEnv),
-		modelOverride: modelOverride,
+		bin:                  bin,
+		homeDir:              homeDir,
+		configDir:            configDir,
+		hasConfigDirOverride: hasConfigDirOverride,
+		acctEnv:              filteredAcctEnv,
+		modelOverride:        modelOverride,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
+	select {
+	case probeSem <- struct{}{}:
+		defer func() { <-probeSem }()
+	case <-ctx.Done():
+		runErr = ctx.Err()
+		return probeResult{}
+	}
 	res, runErr = runClaudeProbe(ctx, req)
 	return cloneProbeResult(res)
 }
 
-func resolveEffectiveProbeCwd(cwd string) string {
-	if cwd == "" {
+func storeProbeCacheEntry(key probeCacheKey, entry probeCacheEntry) {
+	now := time.Now()
+	for k, e := range probeCache {
+		if !now.Before(e.expiresAt) {
+			delete(probeCache, k)
+		}
+	}
+	if _, exists := probeCache[key]; !exists && len(probeCache) >= maxProbeCacheEntries {
+		var (
+			evictKey probeCacheKey
+			earliest time.Time
+			hasEvict bool
+		)
+		for k, e := range probeCache {
+			if !hasEvict || e.expiresAt.Before(earliest) {
+				evictKey = k
+				earliest = e.expiresAt
+				hasEvict = true
+			}
+		}
+		if hasEvict {
+			delete(probeCache, evictKey)
+		}
+	}
+	probeCache[key] = entry
+}
+
+func filterProbeAcctEnv(acct *agent.AgentAccount) map[string]string {
+	if acct == nil || len(acct.Env) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range acct.Env {
+		if !allowedProbeAcctEnv[k] {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func resolveProbeConfigDir(acct *agent.AgentAccount, filteredAcctEnv map[string]string, home string) (string, bool) {
+	if v, ok := filteredAcctEnv["CLAUDE_CONFIG_DIR"]; ok {
+		if strings.TrimSpace(v) != "" {
+			return agentutil.ExpandTildeWithHome(v, home), true
+		}
+		return "", true
+	}
+	if acct != nil && acct.ConfigDir != "" {
+		return agentutil.ExpandTildeWithHome(acct.ConfigDir, home), true
+	}
+	return os.Getenv("CLAUDE_CONFIG_DIR"), false
+}
+
+func computeAcctEnvDigest(env map[string]string) string {
+	if len(env) == 0 {
 		return ""
 	}
-	if hasRegularFile(filepath.Join(cwd, ".claude", "settings.json")) ||
-		hasRegularFile(filepath.Join(cwd, ".claude", "settings.local.json")) {
-		return cwd
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		if allowedProbeAcctEnv[k] {
+			keys = append(keys, k)
+		}
 	}
-	return ""
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		v := env[k]
+		_, _ = fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
-func hasRegularFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
-func computeProbeSettingsFingerprint(effectiveCwd, configDir, home string) string {
+func computeProbeSettingsFingerprint(configDir, home string) string {
 	type slot struct {
 		name string
 		path string
 	}
 	var slots []slot
-	if effectiveCwd != "" {
-		slots = append(slots,
-			slot{name: "cwd-local", path: filepath.Join(effectiveCwd, ".claude", "settings.local.json")},
-			slot{name: "cwd", path: filepath.Join(effectiveCwd, ".claude", "settings.json")},
-		)
-	}
 	if configDir != "" {
-		slots = append(slots, slot{name: "acct", path: filepath.Join(configDir, "settings.json")})
-	}
-	if envCfg := os.Getenv("CLAUDE_CONFIG_DIR"); envCfg != "" {
-		slots = append(slots, slot{name: "env-cfg", path: filepath.Join(envCfg, "settings.json")})
+		slots = append(slots, slot{name: "cfg", path: filepath.Join(configDir, "settings.json")})
 	}
 	if home != "" {
 		slots = append(slots, slot{name: "home", path: filepath.Join(home, ".claude", "settings.json")})
@@ -220,10 +303,7 @@ func computeProbeSettingsFingerprint(effectiveCwd, configDir, home string) strin
 	return strings.Join(parts, "|")
 }
 
-func execClaudeCLIProbe(ctx context.Context, req probeRequest) (probeResult, error) {
-	if testing.Testing() {
-		return probeResult{}, nil
-	}
+func buildProbeArgs(modelOverride string) []string {
 	args := []string{
 		"-p",
 		"--input-format", "stream-json",
@@ -233,28 +313,41 @@ func execClaudeCLIProbe(ctx context.Context, req probeRequest) (probeResult, err
 		"--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`,
 		"--settings", `{"disableAllHooks":true}`,
+		"--setting-sources", "user",
 	}
-	if req.modelOverride != "" {
-		args = append(args, "--model", req.modelOverride)
+	if modelOverride != "" {
+		args = append(args, "--model", modelOverride)
+	}
+	return args
+}
+
+func execClaudeCLIProbe(ctx context.Context, req probeRequest) (probeResult, error) {
+	if testing.Testing() {
+		return probeResult{}, nil
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, req.bin, args...)
-	if req.effectiveCwd != "" && agentutil.DirExists(req.effectiveCwd) {
-		cmd.Dir = req.effectiveCwd
-	}
+	cmd := exec.CommandContext(probeCtx, req.bin, buildProbeArgs(req.modelOverride)...)
+	// Never execute in an untrusted session cwd or inherit ackbard's working directory.
+	cmd.Dir = os.TempDir()
 	cmd.Env = buildProbeEnv(req)
 	cmd.Stdin = strings.NewReader(probeControlInput)
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
+
+	var killOnce sync.Once
+	killGroup := func() error {
+		var killErr error
+		killOnce.Do(func() {
+			if cmd.Process != nil && cmd.Process.Pid > 0 {
+				killErr = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+		})
+		return killErr
 	}
+	cmd.Cancel = killGroup
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -264,12 +357,19 @@ func execClaudeCLIProbe(ctx context.Context, req probeRequest) (probeResult, err
 		return probeResult{}, err
 	}
 
-	res := parseProbeOutput(stdout, cancel)
+	res := parseProbeOutput(stdout, func() {
+		// Kill synchronously before cmd.Wait can reap the PID so cmd.Cancel cannot hit a reused PID.
+		_ = killGroup()
+		cancel()
+	})
 	waitErr := cmd.Wait()
 	if hasProbeResult(res) {
 		return res, nil
 	}
-	return probeResult{}, waitErr
+	if waitErr != nil {
+		return probeResult{}, waitErr
+	}
+	return probeResult{}, errEmptyProbeResult
 }
 
 func parseProbeOutput(r io.Reader, onComplete context.CancelFunc) probeResult {
@@ -306,10 +406,7 @@ func parseProbeOutput(r io.Reader, onComplete context.CancelFunc) probeResult {
 				} `json:"response"`
 			} `json:"response"`
 		}
-		if json.Unmarshal([]byte(line), &env) != nil {
-			continue
-		}
-		if env.Type != "control_response" || env.Response.Subtype != "success" {
+		if json.Unmarshal([]byte(line), &env) != nil || env.Type != "control_response" {
 			continue
 		}
 		reqID := env.RequestID
@@ -319,19 +416,25 @@ func parseProbeOutput(r io.Reader, onComplete context.CancelFunc) probeResult {
 		switch reqID {
 		case "r1":
 			gotR1 = true
+			if env.Response.Subtype != "success" {
+				break
+			}
 			for _, entry := range env.Response.Response.Models {
 				val := strings.TrimSpace(entry.Value)
 				normID := p.NormalizeModelID(entry.ResolvedModel)
-				if val != "" && normID != "" {
+				if !p.ValidateModelID(normID) {
+					continue
+				}
+				if val != "" {
 					if res.Aliases == nil {
 						res.Aliases = make(map[string]string)
 					}
-					res.Aliases[strings.ToLower(val)] = normID
+					aliasKey := strings.ToLower(val)
+					if _, exists := res.Aliases[aliasKey]; exists || len(res.Aliases) < modelCatalogMaxEntries {
+						res.Aliases[aliasKey] = normID
+					}
 				}
-				if strings.EqualFold(val, "default") || normID == "" || !p.ValidateModelID(normID) || seenID[normID] {
-					continue
-				}
-				if len(res.Models) >= modelCatalogMaxEntries {
+				if strings.EqualFold(val, "default") || seenID[normID] || len(res.Models) >= modelCatalogMaxEntries {
 					continue
 				}
 				seenID[normID] = true
@@ -346,7 +449,12 @@ func parseProbeOutput(r io.Reader, onComplete context.CancelFunc) probeResult {
 			}
 		case "r2":
 			gotR2 = true
-			res.AppliedModel = p.NormalizeModelID(env.Response.Response.Applied.Model)
+			if env.Response.Subtype != "success" {
+				break
+			}
+			if normModel := p.NormalizeModelID(env.Response.Response.Applied.Model); p.ValidateModelID(normModel) {
+				res.AppliedModel = normModel
+			}
 			res.AppliedEffort = agent.NormalizeEffort(env.Response.Response.Applied.Effort)
 		}
 		if gotR1 && gotR2 && onComplete != nil {
@@ -362,15 +470,11 @@ func buildProbeEnv(req probeRequest) []string {
 	out := make([]string, 0, len(environ)+len(req.acctEnv)+2)
 	for _, kv := range environ {
 		key, _, _ := strings.Cut(kv, "=")
-		// Strip Ackbar secrets and parent-session markers while preserving CLAUDE_CODE_EFFORT_LEVEL and cloud flags.
+		// Strip Ackbar secrets, parent-session markers, and non-allowlisted CLAUDE_CODE_* vars.
 		if strings.HasPrefix(key, "ACKBAR_") ||
 			key == "TYPESAFE_API_KEY" ||
 			key == "CLAUDECODE" ||
-			key == "CLAUDE_CODE_ENTRYPOINT" ||
-			key == "CLAUDE_CODE_CHILD_SESSION" ||
-			key == "CLAUDE_CODE_SESSION_ATTENDED" ||
-			key == "CLAUDE_CODE_SESSION_ID" ||
-			key == "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS" {
+			(strings.HasPrefix(key, "CLAUDE_CODE_") && !allowedProbeClaudeCodeEnv[key]) {
 			continue
 		}
 		out = append(out, kv)
@@ -380,11 +484,15 @@ func buildProbeEnv(req probeRequest) []string {
 	}
 	if req.configDir != "" {
 		out = upsertEnvVar(out, "CLAUDE_CONFIG_DIR", req.configDir)
+	} else if req.hasConfigDirOverride {
+		out = removeEnvVar(out, "CLAUDE_CONFIG_DIR")
+	} else if v, ok := req.acctEnv["CLAUDE_CONFIG_DIR"]; ok && strings.TrimSpace(v) == "" {
+		out = removeEnvVar(out, "CLAUDE_CONFIG_DIR")
 	}
 	if len(req.acctEnv) > 0 {
 		keys := make([]string, 0, len(req.acctEnv))
 		for k := range req.acctEnv {
-			if k == "" || strings.ContainsAny(k, "=\x00") {
+			if !allowedProbeAcctEnv[k] || k == "CLAUDE_CONFIG_DIR" {
 				continue
 			}
 			keys = append(keys, k)
@@ -409,6 +517,17 @@ func upsertEnvVar(env []string, key, val string) []string {
 	return append(env, entry)
 }
 
+func removeEnvVar(env []string, key string) []string {
+	prefix := key + "="
+	dst := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			dst = append(dst, kv)
+		}
+	}
+	return dst
+}
+
 func hasProbeResult(res probeResult) bool {
 	return len(res.Aliases) > 0 || len(res.Models) > 0 || res.AppliedModel != "" || res.AppliedEffort != ""
 }
@@ -428,15 +547,4 @@ func cloneProbeResult(res probeResult) probeResult {
 		out.Models = cloneModelSuggestions(res.Models)
 	}
 	return out
-}
-
-func cloneEnvMap(src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]string, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
 }
