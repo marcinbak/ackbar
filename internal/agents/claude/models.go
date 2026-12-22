@@ -380,7 +380,48 @@ func (p *Plugin) ResolveConfiguredModel(homeDir string, acct *agent.AgentAccount
 	return p.ResolveWorkspaceModel(homeDir, "", acct)
 }
 
+func isClaudeModelAlias(m string) bool {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "default", "opus", "sonnet", "haiku", "fable":
+		return true
+	}
+	return false
+}
+
+func (p *Plugin) ResolveModelAlias(homeDir, cwd string, acct *agent.AgentAccount, model string) string {
+	norm := p.NormalizeModelID(model)
+	if norm == "" || !isClaudeModelAlias(norm) {
+		return norm
+	}
+	res := p.probe(homeDir, cwd, acct, "")
+	if resolved := res.Aliases[strings.ToLower(norm)]; resolved != "" {
+		return resolved
+	}
+	return norm
+}
+
 func (p *Plugin) ResolveWorkspaceModel(homeDir, cwd string, acct *agent.AgentAccount) string {
+	m := p.readRawSettingsModel(homeDir, cwd, acct)
+	if m == "" || isClaudeModelAlias(m) {
+		res := p.probe(homeDir, cwd, acct, "")
+		if m != "" {
+			if resolved := res.Aliases[strings.ToLower(m)]; resolved != "" {
+				return resolved
+			}
+			return m
+		}
+		if res.AppliedModel != "" {
+			return res.AppliedModel
+		}
+		if def := res.Aliases["default"]; def != "" {
+			return def
+		}
+		return ""
+	}
+	return m
+}
+
+func (p *Plugin) readRawSettingsModel(homeDir, cwd string, acct *agent.AgentAccount) string {
 	home := effectiveHome(homeDir)
 	if cwd != "" {
 		if m := p.readSettingsModel(filepath.Join(cwd, ".claude", "settings.local.json")); m != "" {

@@ -997,19 +997,23 @@ void main() {
     controller.init();
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-2',
-      'type': 'turn_start',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-2',
-      'type': 'text_delta',
-      'text': 'I',
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-2',
+        'type': 'turn_start',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-2',
+        'type': 'text_delta',
+        'text': 'I',
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     await controller.refreshTranscriptSilently();
@@ -1039,32 +1043,38 @@ void main() {
     );
     await controller.refreshTranscriptSilently();
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-qa',
-      'type': 'turn_start',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-qa',
-      'type': 'text_delta',
-      'text': 'Before question detailed',
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-qa',
-      'type': 'interactive_block',
-      'blocked': {
-        'kind': 'question',
-        'reason': 'Waiting',
-        'question': 'Which DB?',
-        'options': ['SQLite', 'Postgres'],
-        'since': now.toIso8601String(),
-      },
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-qa',
+        'type': 'turn_start',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-qa',
+        'type': 'text_delta',
+        'text': 'Before question detailed',
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 3,
+        'turn_id': 'turn-qa',
+        'type': 'interactive_block',
+        'blocked': {
+          'kind': 'question',
+          'reason': 'Waiting',
+          'question': 'Which DB?',
+          'options': ['SQLite', 'Postgres'],
+          'since': now.toIso8601String(),
+        },
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     fakeApi.structuredResponse = TranscriptData(
@@ -1152,29 +1162,35 @@ void main() {
     controller.init();
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-done-2',
-      'type': 'turn_start',
-      'timestamp': now.toIso8601String(),
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-done-2',
-      'type': 'text_delta',
-      'text': 'Done',
-      'timestamp': now.toIso8601String(),
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-done-2',
+        'type': 'turn_start',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-done-2',
+        'type': 'text_delta',
+        'text': 'Done',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
     // Settle the turn (inFlight becomes false) before disk flushes assistant reply
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-done-2',
-      'type': 'turn_complete',
-      'timestamp': now.toIso8601String(),
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 3,
+        'turn_id': 'turn-done-2',
+        'type': 'turn_complete',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 30));
 
     await controller.refreshTranscriptSilently();
@@ -1228,28 +1244,34 @@ void main() {
     controller.init();
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 1,
-      'turn_id': 'turn-identical-2',
-      'type': 'turn_start',
-      'timestamp': now.toIso8601String(),
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 2,
-      'turn_id': 'turn-identical-2',
-      'type': 'text_delta',
-      'text': 'Done.',
-      'timestamp': now.toIso8601String(),
-    }));
-    fakeStream.streamCtrl.add(ChatStreamEvent.fromJson({
-      'session_id': 'claude-code:local:sess-1',
-      'seq': 3,
-      'turn_id': 'turn-identical-2',
-      'type': 'turn_complete',
-      'timestamp': now.toIso8601String(),
-    }));
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 1,
+        'turn_id': 'turn-identical-2',
+        'type': 'turn_start',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 2,
+        'turn_id': 'turn-identical-2',
+        'type': 'text_delta',
+        'text': 'Done.',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
+    fakeStream.streamCtrl.add(
+      ChatStreamEvent.fromJson({
+        'session_id': 'claude-code:local:sess-1',
+        'seq': 3,
+        'turn_id': 'turn-identical-2',
+        'type': 'turn_complete',
+        'timestamp': now.toIso8601String(),
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 30));
 
     await controller.refreshTranscriptSilently();
@@ -1259,5 +1281,38 @@ void main() {
     expect(msgs[3].isAssistant, isTrue);
     expect(msgs[3].content, 'Done.');
     expect(msgs[3].turnId, 'turn-identical-2');
+  });
+
+  test('updateSession syncs resolvedModel and resolvedEffort changes', () {
+    final base = _testSession().copyWith(
+      resolvedModel: 'opus',
+      resolvedEffort: '',
+    );
+    final controller = HeadlessChatStreamController(
+      session: base,
+      host: _testHost(),
+      apiClient: _FakeApiClient(),
+      chatStreamClient: _FakeChatStreamClient(),
+    );
+    addTearDown(() => controller.dispose());
+
+    int notifications = 0;
+    controller.addListener(() => notifications++);
+
+    controller.updateSession(base);
+    expect(notifications, 0);
+
+    final withModel = base.copyWith(resolvedModel: 'claude-opus-5-6');
+    controller.updateSession(withModel);
+    expect(notifications, 1);
+    expect(controller.session.resolvedModel, 'claude-opus-5-6');
+
+    final withEffort = withModel.copyWith(resolvedEffort: 'medium');
+    controller.updateSession(withEffort);
+    expect(notifications, 2);
+    expect(controller.session.resolvedEffort, 'medium');
+
+    controller.updateSession(withEffort);
+    expect(notifications, 2);
   });
 }

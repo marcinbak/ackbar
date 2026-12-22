@@ -129,7 +129,13 @@ func (s *Server) resolveSessionModel(sess *Session) string {
 	reg := s.PluginRegistry()
 
 	if sess.Model != "" && !strings.EqualFold(sess.Model, "default") {
-		return normalizeModelIdentifierWithRegistry(reg, sess.Agent, sess.Model)
+		norm := normalizeModelIdentifierWithRegistry(reg, sess.Agent, sess.Model)
+		if norm != "" && reg != nil {
+			if ar, ok := reg.AsModelAliasResolver(sess.Agent); ok {
+				return ar.ResolveModelAlias(s.effectiveHomeDir(), sess.Cwd, s.resolveAccountRecord(sess.Agent, sess.AccountID), norm)
+			}
+		}
+		return norm
 	}
 
 	if s.headless != nil {

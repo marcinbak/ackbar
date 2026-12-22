@@ -944,27 +944,46 @@ class Session {
 
     if (clean.startsWith('claude-') || clean.startsWith('gemini-')) {
       var humanized = clean;
+      var effortSuffix = '';
       if (humanized.endsWith('-xhigh')) {
-        humanized = '${humanized.substring(0, humanized.length - 6)} (XHigh)';
+        humanized = humanized.substring(0, humanized.length - 6);
+        effortSuffix = ' (XHigh)';
       } else if (humanized.endsWith('-high')) {
-        humanized = '${humanized.substring(0, humanized.length - 5)} (High)';
+        humanized = humanized.substring(0, humanized.length - 5);
+        effortSuffix = ' (High)';
       } else if (humanized.endsWith('-medium')) {
-        humanized = '${humanized.substring(0, humanized.length - 7)} (Medium)';
+        humanized = humanized.substring(0, humanized.length - 7);
+        effortSuffix = ' (Medium)';
       } else if (humanized.endsWith('-low')) {
-        humanized = '${humanized.substring(0, humanized.length - 4)} (Low)';
+        humanized = humanized.substring(0, humanized.length - 4);
+        effortSuffix = ' (Low)';
+      } else if (humanized.endsWith('-max')) {
+        humanized = humanized.substring(0, humanized.length - 4);
+        effortSuffix = ' (Max)';
       }
-      final parts = humanized.split(' ');
-      final mainPart = parts.first;
-      final words = mainPart
+      if (clean.startsWith('claude-')) {
+        humanized = humanized.replaceFirst(RegExp(r'-\d{8}$'), '');
+        final tokens = humanized.split('-').where((w) => w.isNotEmpty).toList();
+        final numeric = RegExp(r'^\d+$');
+        final formatted = <String>[];
+        for (final t in tokens) {
+          if (numeric.hasMatch(t) &&
+              formatted.isNotEmpty &&
+              numeric.hasMatch(formatted.last.split('.').last)) {
+            formatted[formatted.length - 1] = '${formatted.last}.$t';
+          } else {
+            formatted.add('${t[0].toUpperCase()}${t.substring(1)}');
+          }
+        }
+        return '${formatted.join(' ')}$effortSuffix';
+      }
+      final words = humanized
           .split('-')
           .map(
             (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '',
           )
           .join(' ');
-      if (parts.length > 1) {
-        return '$words ${parts.sublist(1).join(' ')}';
-      }
-      return words;
+      return '$words$effortSuffix';
     }
 
     return clean;

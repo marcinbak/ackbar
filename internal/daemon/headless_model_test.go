@@ -358,3 +358,46 @@ func TestResolveSessionModel_NonRegularFileAndFIFO(t *testing.T) {
 		t.Fatal("resolveSessionModel hung on FIFO settings file")
 	}
 }
+
+type mockAliasPlugin struct {
+	agent.BaseModelCatalog
+	calls int
+}
+
+func (*mockAliasPlugin) Key() string           { return "alias-agent" }
+func (*mockAliasPlugin) DisplayName() string   { return "Alias Agent" }
+func (*mockAliasPlugin) Aliases() []string     { return nil }
+func (*mockAliasPlugin) BinaryNames() []string { return nil }
+func (*mockAliasPlugin) Capabilities() agent.Capabilities {
+	return agent.Capabilities{SupportsHeadless: true, HeadlessMode: agent.HeadlessModePersistent, SupportsModelSelection: true}
+}
+func (m *mockAliasPlugin) ResolveModelAlias(_, _ string, _ *agent.AgentAccount, model string) string {
+	m.calls++
+	if model == "opus" {
+		return "claude-opus-5-6"
+	}
+	return model
+}
+
+func TestResolveSessionModel_ExpandsExplicitAlias(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	mp := &mockAliasPlugin{}
+	if err := srv.RegisterPlugin(mp); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+
+	sess := &Session{
+		ID:         "alias-agent:local:s1",
+		Agent:      "alias-agent",
+		Host:       "local",
+		EngineType: EngineHeadless,
+		Model:      "opus",
+	}
+	srv.populateResolvedModel(sess)
+	if sess.ResolvedModel != "claude-opus-5-6" {
+		t.Fatalf("ResolvedModel = %q, want claude-opus-5-6", sess.ResolvedModel)
+	}
+	if mp.calls != 1 {
+		t.Fatalf("ResolveModelAlias calls = %d, want 1", mp.calls)
+	}
+}

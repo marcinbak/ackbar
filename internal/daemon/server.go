@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"ackbar/internal/agent"
@@ -1278,6 +1279,26 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+func (s *Server) warmAgentProbes() {
+	if s == nil || testing.Testing() {
+		return
+	}
+	reg := s.PluginRegistry()
+	if reg == nil {
+		return
+	}
+	home := s.effectiveHomeDir()
+	for _, p := range reg.List() {
+		if pw, ok := reg.AsProbeWarmer(p.Key()); ok {
+			var acct *agent.AgentAccount
+			if s.db != nil {
+				acct = s.resolveAccountRecord(p.Key(), "")
+			}
+			pw.WarmProbe(home, acct)
+		}
+	}
+}
+
 func (s *Server) StartBackgroundLoop(ctx context.Context) {
 	go func() {
 		// Run initial scan, host tunnel check, dev-workflow run sync, skills repo auto-sync, and peer sync asynchronously on startup
@@ -1287,6 +1308,7 @@ func (s *Server) StartBackgroundLoop(ctx context.Context) {
 		go s.maybeAutoSyncSkillsRepo(ctx)
 		go s.PullFromPeers(ctx)
 		go s.resumeInterruptedHeadlessSessions(ctx)
+		go s.warmAgentProbes()
 
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
