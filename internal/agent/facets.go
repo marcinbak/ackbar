@@ -176,6 +176,14 @@ type WorkspaceModelResolver interface {
 	ResolveWorkspaceModel(homeDir, cwd string, acct *AgentAccount) string
 }
 
+type ModelAliasResolver interface {
+	ResolveModelAlias(homeDir, cwd string, acct *AgentAccount, model string) string
+}
+
+type ProbeWarmer interface {
+	WarmProbe(homeDir string, acct *AgentAccount)
+}
+
 type EffortResolver interface {
 	ResolveArtifactEffort(homeDir, accConfigDir, cwd, nativeID string) (string, time.Time)
 	ResolveWorkspaceEffort(homeDir, cwd string, acct *AgentAccount, resolvedModel string) string

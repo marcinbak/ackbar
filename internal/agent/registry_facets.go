@@ -204,6 +204,24 @@ func (r *Registry) AsWorkspaceModelResolver(key string) (WorkspaceModelResolver,
 	return f, ok
 }
 
+func (r *Registry) AsModelAliasResolver(key string) (ModelAliasResolver, bool) {
+	p, ok := r.Get(key)
+	if !ok {
+		return nil, false
+	}
+	f, ok := p.(ModelAliasResolver)
+	return f, ok
+}
+
+func (r *Registry) AsProbeWarmer(key string) (ProbeWarmer, bool) {
+	p, ok := r.Get(key)
+	if !ok {
+		return nil, false
+	}
+	f, ok := p.(ProbeWarmer)
+	return f, ok
+}
+
 func (r *Registry) AsEffortResolver(key string) (EffortResolver, bool) {
 	p, ok := r.Get(key)
 	if !ok {

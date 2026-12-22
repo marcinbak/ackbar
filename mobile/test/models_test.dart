@@ -1776,6 +1776,22 @@ Understood.
         equals('Claude Fable 5.3'),
       );
       expect(
+        Session.formatModelLabel('claude-opus-5-6', 'claude-code'),
+        equals('Claude Opus 5.6'),
+      );
+      expect(
+        Session.formatModelLabel('claude-opus-4-7', 'claude-code'),
+        equals('Claude Opus 4.7'),
+      );
+      expect(
+        Session.formatModelLabel('claude-opus-4-7-20260101', 'claude-code'),
+        equals('Claude Opus 4.7'),
+      );
+      expect(
+        Session.formatModelLabel('claude-haiku-4-5-20251001', 'claude-code'),
+        equals('Claude Haiku 4.5'),
+      );
+      expect(
         Session.formatModelLabel('claude-opus-6-0', 'claude-code'),
         equals('Claude Opus 6.0'),
       );

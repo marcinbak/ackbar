@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,6 +70,17 @@ func (p *Plugin) ResolveArtifactEffort(homeDir, accConfigDir, cwd, nativeID stri
 }
 
 func (p *Plugin) ResolveWorkspaceEffort(homeDir, cwd string, acct *agent.AgentAccount, resolvedModel string) string {
+	if e := readRawSettingsEffort(homeDir, cwd, acct, resolvedModel); e != "" {
+		return e
+	}
+	res := p.probe(homeDir, acct, "")
+	if resolvedModel == "" || res.AppliedModel == "" || strings.EqualFold(res.AppliedModel, resolvedModel) {
+		return res.AppliedEffort
+	}
+	return p.probe(homeDir, acct, resolvedModel).AppliedEffort
+}
+
+func readRawSettingsEffort(homeDir, cwd string, acct *agent.AgentAccount, resolvedModel string) string {
 	home := effectiveHome(homeDir)
 	if cwd != "" {
 		if e := readSettingsEffort(filepath.Join(cwd, ".claude", "settings.local.json"), resolvedModel); e != "" {

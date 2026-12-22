@@ -128,7 +128,9 @@ class HeadlessChatStreamController extends ChangeNotifier {
         a.blocked?.resetAt == b.blocked?.resetAt &&
         listEquals(a.blocked?.options, b.blocked?.options) &&
         a.model == b.model &&
+        a.resolvedModel == b.resolvedModel &&
         a.effort == b.effort &&
+        a.resolvedEffort == b.resolvedEffort &&
         a.permissionMode == b.permissionMode;
   }
 
