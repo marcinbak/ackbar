@@ -1824,6 +1824,9 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	req.Agent = s.canonicalAgentName(req.Agent)
 	req.FallbackAgent = s.canonicalAgentName(req.FallbackAgent)
 
+	if req.Host == "" && req.TargetHost != "" {
+		req.Host = req.TargetHost
+	}
 	if req.NodePath == "" && req.RepoNodePath != "" {
 		req.NodePath = req.RepoNodePath
 	}
@@ -1833,10 +1836,12 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.RepoNodePath == "" && req.NodePath != "" && !req.IsSupervisor {
 		req.RepoNodePath = req.NodePath
 	}
-	accountIDExplicit := strings.TrimSpace(req.AccountID) != ""
-	permissionModeExplicit := strings.TrimSpace(req.PermissionMode) != "" && !strings.EqualFold(strings.TrimSpace(req.PermissionMode), "default")
-	agentFromFallback := false
-	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, req.Agent, req.AccountID)
+	defaultsNodePath := req.NodePath
+	// Resolve cwd against local DB only for local/unspecified target hosts so remote paths do not match local workspaces.
+	if defaultsNodePath == "" && !req.IsSupervisor && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" && req.Cwd != "" && (req.Host == "" || s.isRequestForLocalDaemon(r, req.Host)) {
+		defaultsNodePath = s.resolveSessionNodePath(req.Cwd)
+	}
+	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, defaultsNodePath, req.Agent, req.AccountID)
 	if req.Agent == "" && resolvedAgent != "" {
 		req.Agent = resolvedAgent
 	}
@@ -1849,7 +1854,6 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.Agent == "" {
 		if req.FallbackAgent != "" {
 			req.Agent = req.FallbackAgent
-			agentFromFallback = true
 		} else if req.IsSupervisor {
 			req.Agent = "claude-code"
 		}
@@ -1862,10 +1866,6 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.Agent == "" {
 		http.Error(w, "Missing agent", http.StatusBadRequest)
 		return
-	}
-
-	if req.Host == "" && req.TargetHost != "" {
-		req.Host = req.TargetHost
 	}
 
 	if req.TaskID == "" && req.CurrentTaskID != "" {
@@ -2134,18 +2134,6 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RepoNodePath == "" && req.NodePath != "" {
 			req.RepoNodePath = req.NodePath
-		}
-	}
-
-	if agentFromFallback && req.WorkspaceID != "" {
-		if wsAgent, wsAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, "", ""); wsAgent != "" && wsAgent != req.Agent {
-			req.Agent = wsAgent
-			if !accountIDExplicit {
-				req.AccountID = wsAccountID
-			}
-			if !permissionModeExplicit {
-				req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
-			}
 		}
 	}
 

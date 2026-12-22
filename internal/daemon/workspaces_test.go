@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ackbar/internal/tmux"
 )
 
 func TestWorkspaceMigration_DeterministicAcrossHostsAndBackfillsFKs(t *testing.T) {
@@ -545,64 +548,151 @@ func TestHandleSpawn_WorkspaceDefaultAgentAndFallback(t *testing.T) {
 }
 
 func TestHandleSpawn_FallbackAgentReEvaluatesWorkspaceDefaultFromCwd(t *testing.T) {
-	db, err := InitDB(filepath.Join(t.TempDir(), "spawn_cwd_default_agent.db"))
-	if err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	srv, db := setupTestServer(t)
 	defer db.Close()
 
 	_ = db.SaveAccount(&AgentAccount{ID: "grok:work", Agent: "grok", Name: "work"})
-	ws := &Workspace{
+	wsGrok := &Workspace{
 		Name:          "GrokWS",
 		DefaultAgent:  "grok",
 		AgentAccounts: map[string]string{"grok": "grok:work"},
 	}
-	if err := db.CreateWorkspace(ws); err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
-	}
-	projDir := t.TempDir()
-	proj := &Project{WorkspaceID: ws.ID, Name: "svc", ProjectDir: projDir}
-	if err := db.CreateProject(proj); err != nil {
-		t.Fatalf("CreateProject: %v", err)
+	wsCodex := &Workspace{Name: "CodexWS", DefaultAgent: "codex"}
+	wsAgy := &Workspace{Name: "AgyWS", DefaultAgent: "antigravity"}
+	for _, ws := range []*Workspace{wsGrok, wsCodex, wsAgy} {
+		if err := db.CreateWorkspace(ws); err != nil {
+			t.Fatalf("CreateWorkspace %s: %v", ws.Name, err)
+		}
 	}
 
-	srv := NewServer(db)
-	raw, _ := json.Marshal(map[string]any{
-		"cwd":            projDir,
-		"fallback_agent": "claude-code",
-		"engine_type":    EngineHeadless,
+	grokDir := t.TempDir()
+	codexDir := t.TempDir()
+	agyDir := t.TempDir()
+	for _, p := range []*Project{
+		{WorkspaceID: wsGrok.ID, Name: "svc", ProjectDir: grokDir},
+		{WorkspaceID: wsCodex.ID, Name: "cli", ProjectDir: codexDir},
+		{WorkspaceID: wsAgy.ID, Name: "app", ProjectDir: agyDir},
+	} {
+		if err := db.CreateProject(p); err != nil {
+			t.Fatalf("CreateProject %s: %v", p.Name, err)
+		}
+	}
+
+	var forwarded map[string]any
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded = nil
+		_ = json.NewDecoder(r.Body).Decode(&forwarded)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "fwd-1", "host": "remote-box"})
+	}))
+	defer remote.Close()
+	if err := db.SaveHost(&HostRecord{Name: "remote-box", URL: remote.URL}); err != nil {
+		t.Fatalf("SaveHost: %v", err)
+	}
+
+	defer func() {
+		if sessions, err := db.ListSessions(); err == nil {
+			for _, s := range sessions {
+				if s.TmuxName != "" {
+					_ = tmux.Kill(context.Background(), s.TmuxName)
+				}
+			}
+		}
+	}()
+
+	postSpawn := func(body map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", strings.NewReader(string(raw)))
+		w := httptest.NewRecorder()
+		srv.handleSpawn(w, req)
+		return w
+	}
+
+	t.Run("resolves grok model, account, headless engine, and permission_mode from cwd before validation", func(t *testing.T) {
+		w := postSpawn(map[string]any{
+			"cwd":            grokDir,
+			"fallback_agent": "claude-code",
+			"engine_type":    EngineHeadless,
+			"model":          "grok-2",
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
+		}
+		var resp struct {
+			EngineType string `json:"engine_type"`
+			Session    struct {
+				Agent          string `json:"agent"`
+				AccountID      string `json:"account_id"`
+				WorkspaceID    string `json:"workspace_id"`
+				PermissionMode string `json:"permission_mode"`
+			} `json:"session"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.EngineType != EngineHeadless {
+			t.Errorf("engine_type=%q, want %q", resp.EngineType, EngineHeadless)
+		}
+		if resp.Session.Agent != "grok" || resp.Session.AccountID != "grok:work" || resp.Session.WorkspaceID != wsGrok.ID {
+			t.Errorf("got %+v, want agent=grok account=grok:work ws=%s", resp.Session, wsGrok.ID)
+		}
+		wantPM := defaultSessionPermissionModeWithRegistry(srv.PluginRegistry(), "grok")
+		if resp.Session.PermissionMode != wantPM {
+			t.Errorf("permission_mode=%q, want %q", resp.Session.PermissionMode, wantPM)
+		}
 	})
-	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/spawn", strings.NewReader(string(raw)))
-	w := httptest.NewRecorder()
-	srv.handleSpawn(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
-	}
 
-	var resp struct {
-		Session struct {
-			Agent          string `json:"agent"`
-			AccountID      string `json:"account_id"`
-			WorkspaceID    string `json:"workspace_id"`
-			PermissionMode string `json:"permission_mode"`
-		} `json:"session"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Session.Agent != "grok" {
-		t.Errorf("agent=%q, want grok from cwd workspace default", resp.Session.Agent)
-	}
-	if resp.Session.AccountID != "grok:work" {
-		t.Errorf("account_id=%q, want grok:work", resp.Session.AccountID)
-	}
-	if resp.Session.WorkspaceID != ws.ID {
-		t.Errorf("workspace_id=%q, want %q", resp.Session.WorkspaceID, ws.ID)
-	}
-	wantPM := defaultSessionPermissionModeWithRegistry(srv.PluginRegistry(), "grok")
-	if resp.Session.PermissionMode != wantPM {
-		t.Errorf("permission_mode=%q, want %q", resp.Session.PermissionMode, wantPM)
-	}
+	t.Run("degrades engine_type headless to tmux for codex resolved from cwd", func(t *testing.T) {
+		w := postSpawn(map[string]any{
+			"cwd":            codexDir,
+			"fallback_agent": "claude-code",
+			"engine_type":    EngineHeadless,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
+		}
+		var resp struct {
+			EngineType string `json:"engine_type"`
+			Session    struct {
+				Agent string `json:"agent"`
+			} `json:"session"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.Session.Agent != "codex" || resp.EngineType != EngineTmux {
+			t.Errorf("got agent=%q engine_type=%q, want codex/tmux", resp.Session.Agent, resp.EngineType)
+		}
+	})
+
+	t.Run("rejects dontAsk permission_mode for antigravity resolved from cwd", func(t *testing.T) {
+		w := postSpawn(map[string]any{
+			"cwd":             agyDir,
+			"fallback_agent":  "claude-code",
+			"permission_mode": "dontAsk",
+		})
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d (%s), want 400", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "dontAsk") || !strings.Contains(w.Body.String(), "antigravity") {
+			t.Errorf("unexpected error: %q", w.Body.String())
+		}
+	})
+
+	t.Run("skips local cwd lookup when target_host is remote", func(t *testing.T) {
+		forwarded = nil
+		w := postSpawn(map[string]any{
+			"cwd":            grokDir,
+			"target_host":    "remote-box",
+			"fallback_agent": "claude-code",
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
+		}
+		if forwarded["agent"] != "claude-code" {
+			t.Errorf("expected remote spawn to use fallback claude-code, got %+v", forwarded)
+		}
+	})
 }
 
 func TestDeleteNode_ScopedToSingleWorkspace(t *testing.T) {
