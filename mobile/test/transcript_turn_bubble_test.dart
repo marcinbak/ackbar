@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,8 +55,13 @@ Future<void> _tapRichTextSubstring(WidgetTester tester, String target) async {
       TextSelection(baseOffset: start, extentOffset: start + target.length),
     );
     expect(boxes, isNotEmpty);
-    final localCenter = boxes.first.toRect().center;
-    await tester.tapAt(renderObj.localToGlobal(localCenter));
+    final rect = boxes.first.toRect();
+    // Avoid exact glyph boundaries where RenderParagraph's half-open hit test can miss after float round-tripping.
+    final localPoint = Offset(
+      rect.left + math.min(4.0, rect.width / 2),
+      rect.center.dy,
+    );
+    await tester.tapAt(renderObj.localToGlobal(localPoint));
     await tester.pumpAndSettle();
     return;
   }
@@ -313,6 +320,76 @@ void main() {
       expect(find.text('Copied file link to clipboard'), findsOneWidget);
     });
 
+    testWidgets(
+        'copies single-slash file: URI in table cell without invoking opener',
+        (tester) async {
+      final opened = <String>[];
+      final copied = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (text) async => copied.add(text),
+      );
+      const md = '| File |\n'
+          '| --- |\n'
+          '| [Spec](file:/Users/dev/spec.md) |';
+
+      await tester.pumpWidget(
+        _wrapBubble(
+          TranscriptTurnBubble(
+            message: makeMsg('assistant', md),
+            index: 0,
+            session: testSession,
+          ),
+          launcher: launcher,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapRichTextSubstring(tester, 'Spec');
+      expect(tester.takeException(), isNull);
+      expect(opened, isEmpty);
+      expect(copied, ['file:/Users/dev/spec.md']);
+      expect(find.text('Copied file link to clipboard'), findsOneWidget);
+    });
+
+    testWidgets(
+        'copies filename:line reference in table cell without invoking opener',
+        (tester) async {
+      final opened = <String>[];
+      final copied = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (text) async => copied.add(text),
+      );
+      const md = '| Location |\n'
+          '| --- |\n'
+          '| [main.dart:42](main.dart:42) |';
+
+      await tester.pumpWidget(
+        _wrapBubble(
+          TranscriptTurnBubble(
+            message: makeMsg('assistant', md),
+            index: 0,
+            session: testSession,
+          ),
+          launcher: launcher,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapRichTextSubstring(tester, 'main.dart:42');
+      expect(tester.takeException(), isNull);
+      expect(opened, isEmpty);
+      expect(copied, ['main.dart:42']);
+      expect(find.text('Copied link to clipboard'), findsOneWidget);
+    });
+
     testWidgets('blocks unsafe javascript link without launching or copying',
         (tester) async {
       final opened = <String>[];
@@ -339,6 +416,38 @@ void main() {
       await tester.pumpAndSettle();
 
       await _tapRichTextSubstring(tester, 'Click');
+      expect(tester.takeException(), isNull);
+      expect(opened, isEmpty);
+      expect(copied, isEmpty);
+      expect(find.text('Blocked unsafe link'), findsOneWidget);
+    });
+
+    testWidgets('blocks http URL with userInfo without launching or copying',
+        (tester) async {
+      final opened = <String>[];
+      final copied = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (text) async => copied.add(text),
+      );
+      const md = '[Auth](http://user:pass@example.com)';
+
+      await tester.pumpWidget(
+        _wrapBubble(
+          TranscriptTurnBubble(
+            message: makeMsg('assistant', md),
+            index: 0,
+            session: testSession,
+          ),
+          launcher: launcher,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapRichTextSubstring(tester, 'Auth');
       expect(tester.takeException(), isNull);
       expect(opened, isEmpty);
       expect(copied, isEmpty);

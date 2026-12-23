@@ -4,6 +4,11 @@ import '../models/headless_models.dart';
 import '../services/external_url_launcher.dart';
 import '../theme/app_colors.dart';
 
+final RegExp _fileLineRefPattern =
+    RegExp(r'^[^:/?#]+\.[A-Za-z0-9]+:\d+(?::\d+)?$');
+
+bool _isFileUri(String value) => value.toLowerCase().startsWith('file:');
+
 bool _hasControlChars(String value) {
   for (var i = 0; i < value.length; i++) {
     final code = value.codeUnitAt(i);
@@ -16,7 +21,7 @@ bool _isCopyableLocalReference(String trimmed) {
   if (trimmed.isEmpty || trimmed.length > 4096 || _hasControlChars(trimmed)) {
     return false;
   }
-  if (trimmed.toLowerCase().startsWith('file://')) {
+  if (_isFileUri(trimmed) || _fileLineRefPattern.hasMatch(trimmed)) {
     return true;
   }
   final colonIdx = trimmed.indexOf(':');
@@ -75,10 +80,11 @@ Future<void> handleMarkdownLinkTap(
 
   if (_isCopyableLocalReference(trimmed)) {
     await launcher.copyToClipboard(trimmed);
-    final isFileUri = trimmed.toLowerCase().startsWith('file://');
     _showLinkSnackBar(
       messenger,
-      isFileUri ? 'Copied file link to clipboard' : 'Copied link to clipboard',
+      _isFileUri(trimmed)
+          ? 'Copied file link to clipboard'
+          : 'Copied link to clipboard',
     );
     return;
   }
