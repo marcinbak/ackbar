@@ -5562,9 +5562,13 @@ function linkifyChatFiles(containerEl, session) {
       if (!inTable && !pill.nextElementSibling?.classList?.contains('chat-file-preview-card')) {
         if (CHAT_IMAGE_EXTS.has(ext)) {
           const preview = createChatImagePreviewCard(cleanPath, session, customLabel);
+          preview._associatedPill = pill;
+          preview._originalText = cleanPath;
           pill.parentNode?.insertBefore(preview, pill.nextSibling);
         } else if (CHAT_VIDEO_EXTS.has(ext) || CHAT_AUDIO_EXTS.has(ext)) {
           const preview = createChatMediaPreviewCard(cleanPath, session, customLabel);
+          preview._associatedPill = pill;
+          preview._originalText = cleanPath;
           pill.parentNode?.insertBefore(preview, pill.nextSibling);
         }
       }
@@ -6011,7 +6015,7 @@ function createChatMessageElement(tabObj, msg) {
         const filePath = match[1];
         const fname = filePath.split('/').pop();
         const ext = fname.split('.').pop().toLowerCase();
-        const isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext);
+        const isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg'].includes(ext);
         attachments.push({
           filename: fname,
           path: filePath,

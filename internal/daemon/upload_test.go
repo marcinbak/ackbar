@@ -390,3 +390,139 @@ func TestHandleUploadHEICAndHEIFFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleUploadSniffsExtensionlessWebPAndPreservesBytes(t *testing.T) {
+	srv := createTestServer(t)
+
+	// Minimal valid RIFF/WEBP payload (magic bytes + VP8X chunk)
+	webpBytes := []byte{
+		'R', 'I', 'F', 'F', 0x1a, 0x00, 0x00, 0x00,
+		'W', 'E', 'B', 'P', 'V', 'P', '8', ' ',
+		0x0e, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d,
+		0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00,
+		0x34, 0x25,
+	}
+
+	t.Run("raw empty content-type", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local", bytes.NewReader(webpBytes))
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if !strings.HasSuffix(res.Filename, ".webp") {
+			t.Errorf("Expected .webp extension, got filename %q", res.Filename)
+		}
+		got, err := os.ReadFile(res.Path)
+		if err != nil {
+			t.Fatalf("ReadFile error: %v", err)
+		}
+		if !bytes.Equal(got, webpBytes) {
+			t.Errorf("Saved bytes mismatch: got %d bytes, want %d bytes", len(got), len(webpBytes))
+		}
+	})
+
+	t.Run("raw application/octet-stream", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local&filename=blob", bytes.NewReader(webpBytes))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if !strings.HasSuffix(res.Filename, ".webp") {
+			t.Errorf("Expected .webp extension, got filename %q", res.Filename)
+		}
+		got, err := os.ReadFile(res.Path)
+		if err != nil {
+			t.Fatalf("ReadFile error: %v", err)
+		}
+		if !bytes.Equal(got, webpBytes) {
+			t.Errorf("Saved bytes mismatch: got %d bytes, want %d bytes", len(got), len(webpBytes))
+		}
+	})
+
+	t.Run("multipart octet-stream extensionless part", func(t *testing.T) {
+		var b bytes.Buffer
+		w := multipart.NewWriter(&b)
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", `form-data; name="file"; filename="blob"`)
+		h.Set("Content-Type", "application/octet-stream")
+		fw, err := w.CreatePart(h)
+		if err != nil {
+			t.Fatalf("CreatePart error: %v", err)
+		}
+		_, _ = fw.Write(webpBytes)
+		w.Close()
+
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local", &b)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if !strings.HasSuffix(res.Filename, ".webp") {
+			t.Errorf("Expected .webp extension, got filename %q", res.Filename)
+		}
+		got, err := os.ReadFile(res.Path)
+		if err != nil {
+			t.Fatalf("ReadFile error: %v", err)
+		}
+		if !bytes.Equal(got, webpBytes) {
+			t.Errorf("Saved bytes mismatch: got %d bytes, want %d bytes", len(got), len(webpBytes))
+		}
+	})
+
+	t.Run("avif by mime", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local", bytes.NewReader([]byte("ftypavif")))
+		req.Header.Set("Content-Type", "image/avif")
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if !strings.HasSuffix(res.Filename, ".avif") {
+			t.Errorf("Expected .avif extension, got filename %q", res.Filename)
+		}
+	})
+
+	t.Run("octet-stream html payload is not promoted to .html", func(t *testing.T) {
+		htmlPayload := []byte("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>")
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local&filename=blob", bytes.NewReader(htmlPayload))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if strings.HasSuffix(res.Filename, ".html") || strings.HasSuffix(res.Filename, ".htm") {
+			t.Errorf("Extensionless octet-stream HTML must not be promoted to HTML, got %q", res.Filename)
+		}
+	})
+}

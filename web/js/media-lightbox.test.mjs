@@ -158,6 +158,9 @@ class FakeElement {
       if (!this.attributes.has(attr)) return false;
       return val === undefined ? true : this.attributes.get(attr) === val;
     }
+    if (sel.startsWith('#')) {
+      return this.id === sel.slice(1);
+    }
     if (sel.startsWith('.')) {
       const classes = sel.split('.').filter(Boolean);
       return classes.every((c) => this.classList.contains(c));
@@ -413,4 +416,37 @@ test('media lightbox navigates across images and videos, supports keyboard contr
   assert.equal(getMediaLightboxState().isOpen, false);
   assert.equal((docListeners.get('keydown') || []).length, 0);
   assert.ok(body.contains(overlay));
+});
+
+test('collectMediaItemsFromScope matches doc viewer, transcript viewer, and deliverable modal scopes', () => {
+  const scopeConfigs = [
+    { name: '.doc-viewer-container', setup: (el) => { el.className = 'doc-viewer-container'; } },
+    { name: '.transcript-viewer-container', setup: (el) => { el.className = 'transcript-viewer-container'; } },
+    { name: '#mDeliverableMarkdownBody', setup: (el) => { el.id = 'mDeliverableMarkdownBody'; el.className = 'markdown-body'; } }
+  ];
+
+  for (const cfg of scopeConfigs) {
+    const scopeEl = new FakeElement('div');
+    cfg.setup(scopeEl);
+
+    const card1 = makeMediaCard({
+      kind: 'image',
+      url: '/v1/files/content?path=%2Ftmp%2Fa.webp',
+      filePath: '/tmp/a.webp',
+      filename: 'a.webp'
+    });
+    const card2 = makeMediaCard({
+      kind: 'image',
+      url: '/v1/files/content?path=%2Ftmp%2Fb.webp',
+      filePath: '/tmp/b.webp',
+      filename: 'b.webp'
+    });
+    scopeEl.appendChild(card1);
+    scopeEl.appendChild(card2);
+
+    const res = collectMediaItemsFromScope(card2);
+    assert.equal(res.items.length, 2, `Expected 2 items inside ${cfg.name}`);
+    assert.equal(res.startIndex, 1, `Expected startIndex 1 inside ${cfg.name}`);
+    assert.deepEqual(res.items.map((i) => i.filename), ['a.webp', 'b.webp']);
+  }
 });

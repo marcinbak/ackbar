@@ -177,7 +177,7 @@ function insertPathIntoPromptInput(inputEl, filePath) {
 }
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg',
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg',
   'pdf', 'txt', 'md', 'log', 'html', 'htm',
   'json', 'yaml', 'yml', 'csv', 'xml'
 ]);
@@ -200,6 +200,32 @@ function getFileExtension(filename) {
   const dotIdx = base.lastIndexOf('.');
   if (dotIdx <= 0 || dotIdx === base.length - 1) return '';
   return base.slice(dotIdx + 1).toLowerCase();
+}
+
+function imageExtFromMime(mimeType) {
+  const type = (typeof mimeType === 'string' ? mimeType : '').split(';')[0].trim().toLowerCase();
+  switch (type) {
+    case 'image/webp':
+      return '.webp';
+    case 'image/jpeg':
+    case 'image/jpg':
+      return '.jpg';
+    case 'image/gif':
+      return '.gif';
+    case 'image/avif':
+      return '.avif';
+    case 'image/bmp':
+    case 'image/x-ms-bmp':
+      return '.bmp';
+    case 'image/svg+xml':
+      return '.svg';
+    case 'image/heic':
+      return '.heic';
+    case 'image/heif':
+      return '.heif';
+    default:
+      return '.png';
+  }
 }
 
 function isAllowedUploadMime(mimeType) {
@@ -239,7 +265,7 @@ function extractPastedFiles(clipboardData) {
 
 function getAttachmentIcon(filename, type) {
   const ext = getFileExtension(filename);
-  if ((type && type.startsWith('image/')) || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) {
+  if ((type && type.startsWith('image/')) || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg'].includes(ext)) {
     return '🖼️';
   }
   if (ext === 'pdf') return '📑';
@@ -323,7 +349,7 @@ async function addPendingAttachment(tabObj, file) {
 
   tabObj.pendingAttachments = tabObj.pendingAttachments || [];
 
-  const filename = file.name || (file.type && file.type.startsWith('image/') ? 'pasted_image.png' : 'attachment');
+  const filename = file.name || (file.type && file.type.startsWith('image/') ? `pasted_image${imageExtFromMime(file.type)}` : 'attachment');
   const ext = getFileExtension(filename);
   const type = (file.type || '').toLowerCase();
 
@@ -333,7 +359,7 @@ async function addPendingAttachment(tabObj, file) {
   }
 
   const attId = 'att_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-  const isImg = type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext);
+  const isImg = type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg'].includes(ext);
   let previewUrl = null;
   if (isImg && typeof URL !== 'undefined' && URL.createObjectURL) {
     try {
@@ -410,7 +436,7 @@ async function uploadAndAttachFile(file, tabObj, target = 'auto') {
     return addPendingAttachment(tabObj, file);
   }
 
-  const filename = file.name || (file.type && file.type.startsWith('image/') ? 'clipboard_image.png' : 'attachment');
+  const filename = file.name || (file.type && file.type.startsWith('image/') ? `clipboard_image${imageExtFromMime(file.type)}` : 'attachment');
   const type = (file.type || '').toLowerCase();
 
   if (!isAllowedUploadFile(filename, type)) {
@@ -552,6 +578,7 @@ function createTerminalLinkHandler(termViewEl) {
 
 export {
   getFileExtension,
+  imageExtFromMime,
   isAllowedUploadMime,
   isAllowedUploadFile,
   extractPastedFiles,

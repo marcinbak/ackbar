@@ -1,4 +1,4 @@
-const LIGHTBOX_SCOPE_SELECTOR = '.chat-messages-container, .doc-viewer-content, .task-detail-deliverable-body, .transcript-messages';
+const LIGHTBOX_SCOPE_SELECTOR = '.chat-messages-container, .doc-viewer-container, .doc-viewer-content, .task-detail-deliverable-body, #mDeliverableMarkdownBody, .transcript-viewer-container, .transcript-messages';
 
 let lightboxEl = null;
 let lightboxItems = [];

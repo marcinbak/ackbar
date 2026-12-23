@@ -2,7 +2,8 @@ import { state } from './state.js';
 import { getActiveWorkspace, resolveWorkspaceHierarchyTarget, buildSessionSpawnPayload } from './workspaces.js';
 import { fetchTasks, createTask, updateTask, deleteTask, fetchStandup, mergeTaskPR, fetchAgentStatuses, provisionAgents, fetchAllAgentStatuses, provisionAllHosts, syncSkillsRepo, fetchTaskDeliverable, fetchSessions } from './api.js';
 import { escapeHtml, getSelfHostName, renderMarkdown } from './utils.js';
-import { attachCodeBlockCopyButtons, getChatFileContentUrl, linkifyChatFiles } from './chat.js';
+import { attachCodeBlockCopyButtons, CHAT_IMAGE_EXTS, getChatFileContentUrl, linkifyChatFiles, openChatFileInApp } from './chat.js';
+import { openMediaLightbox } from './media-lightbox.js';
 import { activateTab, openSessionInTab } from './tabs.js';
 import { showModal, hideModal } from './modals.js';
 import { renderTree } from './tree.js';
@@ -364,9 +365,60 @@ export function getDeliverableIcon(d) {
   return '📦';
 }
 
+export function getDeliverableCwd(filePath) {
+  if (!filePath || typeof filePath !== 'string') return '';
+  let trimmed = filePath.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://localhost/')) {
+    trimmed = '/' + trimmed.slice('file://localhost/'.length);
+  } else if (trimmed.startsWith('file://')) {
+    trimmed = trimmed.slice('file://'.length);
+  }
+  if (/^\/[A-Za-z]:/.test(trimmed)) {
+    trimmed = trimmed.slice(1);
+  }
+  const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (lastSlash === -1) return '';
+  if (lastSlash === 0) return trimmed[0];
+  if (lastSlash === 2 && trimmed[1] === ':') return trimmed.slice(0, 3);
+  return trimmed.slice(0, lastSlash);
+}
+
+export function isImageDeliverable(deliverable) {
+  if (!deliverable || deliverable.url || !deliverable.file_path) return false;
+  const cleanPath = String(deliverable.file_path).split(/[?#]/)[0];
+  const base = cleanPath.split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  const hasExt = dotIdx > 0 && dotIdx < base.length - 1;
+  const ext = hasExt ? base.slice(dotIdx + 1).toLowerCase() : '';
+  if (CHAT_IMAGE_EXTS.has(ext)) return true;
+  return deliverable.kind === 'screenshot' && !hasExt;
+}
+
+export function openImageDeliverableLightbox(deliverable) {
+  if (!deliverable || !deliverable.file_path) return false;
+  // Omit cwd: file_path already carries its own directory prefix, so passing cwd would double relative paths.
+  const session = { host: deliverable.host || '' };
+  const url = getChatFileContentUrl(deliverable.file_path, session);
+  const filename = deliverable.file_path.split(/[\\/]/).pop() || deliverable.title || 'image';
+  return openMediaLightbox(
+    [{
+      kind: 'image',
+      url,
+      filePath: deliverable.file_path,
+      filename,
+      caption: deliverable.title || '',
+      session
+    }],
+    0,
+    { openInApp: openChatFileInApp }
+  );
+}
+
 export function showDeliverableContentModal(deliverable) {
   if (!deliverable) return;
   const content = deliverable.content_md || '';
+  const cwd = getDeliverableCwd(deliverable.file_path);
   let externalLinkBtn = '';
   if (deliverable.url || deliverable.file_path) {
     const targetUrl = deliverable.url ? safeUrl(deliverable.url) : getChatFileContentUrl(deliverable.file_path, { host: deliverable.host || '' });
@@ -383,7 +435,7 @@ export function showDeliverableContentModal(deliverable) {
   const bodyEl = document.getElementById('mDeliverableMarkdownBody');
   if (bodyEl) {
     attachCodeBlockCopyButtons(bodyEl);
-    linkifyChatFiles(bodyEl, { host: deliverable.host || '' });
+    linkifyChatFiles(bodyEl, { host: deliverable.host || '', cwd });
   }
   document.getElementById('mBtnCloseDeliverableModal')?.addEventListener('click', hideModal);
 }
@@ -458,7 +510,14 @@ function renderTaskCards(tasks) {
           ${kindIcon} ${escapeHtml(d.title)}
         </button>`;
       }
-      const targetUrl = d.url ? safeUrl(d.url) : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '' }) : '#');
+      if (isImageDeliverable(d)) {
+        return `<button class="task-deliverable-chip btn-view-deliverable-img" data-task-id="${escapeHtml(task.id)}" data-del-id="${escapeHtml(d.id || '')}" data-del-idx="${idx}" title="Preview ${escapeHtml(d.title)}">
+          ${kindIcon} ${escapeHtml(d.title)}
+        </button>`;
+      }
+      const targetUrl = d.url
+        ? safeUrl(d.url)
+        : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '' }) : '#');
       return `<a draggable="false" href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" class="task-deliverable-chip" title="${escapeHtml(d.title)} (${escapeHtml(d.provider || d.kind)})">
         ${kindIcon} ${escapeHtml(d.title)}
       </a>`;
@@ -801,6 +860,18 @@ async function sendSessionRespondSafe(sessionId, action, value) {
           btn.disabled = false;
         }
       }
+    });
+  });
+
+  // 7b. Preview image deliverable in Media Lightbox
+  document.querySelectorAll('.btn-view-deliverable-img').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const taskId = btn.getAttribute('data-task-id');
+      const delIdx = parseInt(btn.getAttribute('data-del-idx'), 10);
+      const task = boardTasks.find(t => t.id === taskId);
+      if (!task || !task.deliverables || !task.deliverables[delIdx]) return;
+      openImageDeliverableLightbox(task.deliverables[delIdx]);
     });
   });
 
