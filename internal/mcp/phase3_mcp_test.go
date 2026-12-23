@@ -132,8 +132,8 @@ func TestPhase3_MCPTools(t *testing.T) {
 	if receivedSpawnPayload["task_kind"] != "code" || receivedSpawnPayload["repo_node_path"] != "Personal/Ackbar" || receivedSpawnPayload["node_path"] != "Personal/Ackbar" {
 		t.Errorf("Unexpected spawn payload: %+v", receivedSpawnPayload)
 	}
-	if receivedSpawnPayload["agent"] != "claude-code" {
-		t.Errorf("Expected default worker agent 'claude-code', got %v", receivedSpawnPayload["agent"])
+	if receivedSpawnPayload["agent"] != "" || receivedSpawnPayload["fallback_agent"] != "claude-code" {
+		t.Errorf("Expected empty agent with fallback_agent 'claude-code', got %+v", receivedSpawnPayload)
 	}
 	if p, ok := receivedSpawnPayload["prompt"].(string); !ok || !strings.Contains(p, "Deploy cross-cluster sync") {
 		t.Errorf("Expected prompt containing title, got %v", receivedSpawnPayload["prompt"])

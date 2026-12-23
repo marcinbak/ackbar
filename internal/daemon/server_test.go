@@ -4120,6 +4120,66 @@ func TestHandleMetaResolve(t *testing.T) {
 	}
 }
 
+func TestHandleMetaResolve_WorkspaceDefaultAgentOverridesHistory(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "test_meta_resolve_ws.db")
+	db, err := InitDB(dbFile)
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	defer db.Close()
+
+	if err := db.CreateWorkspace(&Workspace{Name: "ackbar", DefaultAgent: "codex"}); err != nil {
+		t.Fatalf("CreateWorkspace ackbar: %v", err)
+	}
+	if err := db.CreateWorkspace(&Workspace{Name: "other"}); err != nil {
+		t.Fatalf("CreateWorkspace other: %v", err)
+	}
+	_ = db.SaveNode(&TreeNode{Path: "Ackbar/Mobile", ProjectDir: "/path/to/mobile"})
+	_ = db.SaveNode(&TreeNode{Path: "Other/Service", ProjectDir: "/path/to/service"})
+	_ = db.SaveSession(&Session{
+		ID:       "antigravity:local:sess-mobile",
+		Agent:    "antigravity",
+		Host:     "local",
+		NodePath: "Ackbar/Mobile",
+		Managed:  true,
+		State:    StateIdle,
+	})
+	_ = db.SaveSession(&Session{
+		ID:       "antigravity:local:sess-service",
+		Agent:    "antigravity",
+		Host:     "local",
+		NodePath: "Other/Service",
+		Managed:  true,
+		State:    StateIdle,
+	})
+
+	server := NewServer(db)
+
+	resolvePrompt := func(prompt string) string {
+		raw, _ := json.Marshal(map[string]string{"prompt": prompt})
+		req := httptest.NewRequest(http.MethodPost, "/v1/meta/resolve", strings.NewReader(string(raw)))
+		w := httptest.NewRecorder()
+		server.handleMetaResolve(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d (%s)", w.Code, w.Body.String())
+		}
+		var res struct {
+			Agent string `json:"agent"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return res.Agent
+	}
+
+	if got := resolvePrompt("Fix drawer navigation in mobile"); got != "codex" {
+		t.Errorf("expected workspace default 'codex' to beat session history, got %q", got)
+	}
+	if got := resolvePrompt("Fix health check in service"); got != "antigravity" {
+		t.Errorf("expected session history 'antigravity' when workspace default is unset, got %q", got)
+	}
+}
+
 func TestNewlySpawnedSession_StartupGracePeriodPreserved(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	db, err := InitDB(dbPath)

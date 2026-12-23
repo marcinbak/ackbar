@@ -14,7 +14,7 @@ void main() {
 
   group('SpawnPreferencesState resolution', () {
     test(
-        'resolveDefaultAgent follows priority order and overrides workspace default at >= 2',
+        'resolveDefaultAgent prioritizes workspaceDefaultAgent over spawn history',
         () {
       const empty = SpawnPreferencesState();
       expect(
@@ -44,8 +44,9 @@ void main() {
       const oneSelect = SpawnPreferencesState(
         buckets: {
           'ws1': SpawnHistoryBucket(agents: ['antigravity']),
-          SpawnPreferencesState.globalBucketKey:
-              SpawnHistoryBucket(agents: ['codex', 'codex']),
+          SpawnPreferencesState.globalBucketKey: SpawnHistoryBucket(
+            agents: ['codex', 'codex'],
+          ),
         },
         isLoaded: true,
       );
@@ -74,7 +75,7 @@ void main() {
         equals('codex'),
       );
 
-      // >= 2 selections in workspace overrides workspaceDefaultAgent.
+      // >= 2 selections in workspace do NOT override explicit workspaceDefaultAgent.
       const twoSelects = SpawnPreferencesState(
         buckets: {
           'ws1': SpawnHistoryBucket(agents: ['antigravity', 'antigravity']),
@@ -87,10 +88,10 @@ void main() {
           workspaceDefaultAgent: 'claude-code',
           availableAgents: ['claude-code', 'antigravity'],
         ),
-        equals('antigravity'),
+        equals('claude-code'),
       );
 
-      // Ties at >= 2 break by most recent entry.
+      // Without workspaceDefaultAgent, ties break by most recent entry.
       const tied = SpawnPreferencesState(
         buckets: {
           'ws1': SpawnHistoryBucket(
@@ -102,10 +103,28 @@ void main() {
       expect(
         tied.resolveDefaultAgent(
           workspaceId: 'ws1',
-          workspaceDefaultAgent: 'claude-code',
           availableAgents: ['claude-code', 'antigravity', 'grok'],
         ),
         equals('grok'),
+      );
+      // Explicit workspaceDefaultAgent beats tied history too.
+      expect(
+        tied.resolveDefaultAgent(
+          workspaceId: 'ws1',
+          workspaceDefaultAgent: 'claude-code',
+          availableAgents: ['claude-code', 'antigravity', 'grok'],
+        ),
+        equals('claude-code'),
+      );
+
+      // Unavailable workspaceDefaultAgent falls back to workspace history.
+      expect(
+        twoSelects.resolveDefaultAgent(
+          workspaceId: 'ws1',
+          workspaceDefaultAgent: 'grok',
+          availableAgents: ['claude-code', 'antigravity'],
+        ),
+        equals('antigravity'),
       );
 
       // Unavailable learned agent is skipped cleanly.
@@ -135,8 +154,9 @@ void main() {
       const prefs = SpawnPreferencesState(
         buckets: {
           'ws1': SpawnHistoryBucket(engines: ['tmux', 'headless', 'tmux']),
-          SpawnPreferencesState.globalBucketKey:
-              SpawnHistoryBucket(engines: ['headless', 'tmux']),
+          SpawnPreferencesState.globalBucketKey: SpawnHistoryBucket(
+            engines: ['headless', 'tmux'],
+          ),
         },
       );
       expect(
@@ -156,8 +176,9 @@ void main() {
       const prefs = SpawnPreferencesState(
         buckets: {
           'ws1': SpawnHistoryBucket(hosts: ['MacBook']),
-          SpawnPreferencesState.globalBucketKey:
-              SpawnHistoryBucket(hosts: ['Legion']),
+          SpawnPreferencesState.globalBucketKey: SpawnHistoryBucket(
+            hosts: ['Legion'],
+          ),
         },
       );
 
@@ -244,7 +265,9 @@ void main() {
       final decoded = jsonDecode(savedRaw!) as Map<String, dynamic>;
       expect(decoded.containsKey('ws_pers'), isTrue);
       expect(
-          decoded.containsKey(SpawnPreferencesState.globalBucketKey), isTrue);
+        decoded.containsKey(SpawnPreferencesState.globalBucketKey),
+        isTrue,
+      );
 
       // Verify fresh provider instance restores persisted history.
       final container2 = ProviderContainer();
@@ -255,6 +278,13 @@ void main() {
         notifier2.resolveDefaultAgent(
           workspaceId: 'ws_pers',
           workspaceDefaultAgent: 'claude-code',
+          availableAgents: ['claude-code', 'antigravity', 'codex', 'grok'],
+        ),
+        equals('claude-code'),
+      );
+      expect(
+        notifier2.resolveDefaultAgent(
+          workspaceId: 'ws_pers',
           availableAgents: ['claude-code', 'antigravity', 'codex', 'grok'],
         ),
         equals('antigravity'),

@@ -274,9 +274,6 @@ func (c *JevClient) classify(ctx context.Context, req ResolveRequest) (*ResolveR
 	}
 
 	chosenAgent := jevResp.Answers["agent"].Choice
-	if chosenAgent == "" {
-		chosenAgent = "claude-code"
-	}
 
 	matchedSess := jevResp.Answers["existing_session"].Choice
 	matchedID := ""
@@ -294,12 +291,24 @@ func (c *JevClient) classify(ctx context.Context, req ResolveRequest) (*ResolveR
 		}
 	}
 
-	// Resolve cwd from chosen group
+	// Resolve cwd and fallback preferred agent from chosen group
 	cwd := ""
+	preferredAgent := ""
 	for _, n := range req.Nodes {
-		if n.Path == chosenGroup && n.ProjectDir != "" {
-			cwd = n.ProjectDir
-			break
+		if n.Path == chosenGroup {
+			if cwd == "" && n.ProjectDir != "" {
+				cwd = n.ProjectDir
+			}
+			if preferredAgent == "" && n.PreferredAgent != "" {
+				preferredAgent = n.PreferredAgent
+			}
+		}
+	}
+	if chosenAgent == "" {
+		if preferredAgent != "" {
+			chosenAgent = preferredAgent
+		} else {
+			chosenAgent = "claude-code"
 		}
 	}
 	if cwd == "" {

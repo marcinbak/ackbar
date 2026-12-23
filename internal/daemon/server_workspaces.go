@@ -86,7 +86,7 @@ func (s *Server) validateWorkspaceDefaults(defaultAgent string, agentAccounts ma
 
 // resolveWorkspaceSpawnDefaults resolves workspace-level default_agent and per-agent account_id.
 // Explicit request values always win; missing workspace account profiles fall back gracefully.
-func (s *Server) resolveWorkspaceSpawnDefaults(workspaceID, nodePath, agent, accountID string) (resolvedAgent, resolvedAccountID string, ws *Workspace) {
+func (s *Server) resolveWorkspaceSpawnDefaults(workspaceID, projectID, subprojectID, nodePath, agent, accountID string) (resolvedAgent, resolvedAccountID string, ws *Workspace) {
 	resolvedAgent = strings.TrimSpace(agent)
 	resolvedAccountID = strings.TrimSpace(accountID)
 	if s == nil || s.db == nil {
@@ -95,11 +95,27 @@ func (s *Server) resolveWorkspaceSpawnDefaults(workspaceID, nodePath, agent, acc
 
 	if workspaceID != "" {
 		ws, _ = s.db.GetWorkspace(workspaceID)
-	}
-	if ws == nil && nodePath != "" {
-		wsName, _, _ := splitLegacyPath(nodePath)
-		if wsName != "" {
-			ws, _ = s.db.GetWorkspaceByName(wsName)
+		if ws == nil {
+			return resolvedAgent, resolvedAccountID, nil
+		}
+	} else {
+		if projectID != "" {
+			if proj, _ := s.db.GetProject(projectID); proj != nil {
+				ws, _ = s.db.GetWorkspace(proj.WorkspaceID)
+			}
+		}
+		if ws == nil && subprojectID != "" {
+			if sp, _ := s.db.GetSubproject(subprojectID); sp != nil {
+				if proj, _ := s.db.GetProject(sp.ProjectID); proj != nil {
+					ws, _ = s.db.GetWorkspace(proj.WorkspaceID)
+				}
+			}
+		}
+		if ws == nil && nodePath != "" {
+			wsName, _, _ := splitLegacyPath(nodePath)
+			if wsName != "" {
+				ws, _ = s.db.GetWorkspaceByName(wsName)
+			}
 		}
 	}
 	if ws == nil {

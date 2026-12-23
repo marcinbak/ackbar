@@ -888,7 +888,7 @@ void main() {
       expect(spawnedPayloads[1]['agent'], equals('antigravity'));
       expect(spawnedPayloads[1]['account_id'], equals('work-agy'));
 
-      // Spawn Antigravity a 2nd time in ws_work so the 3rd open learns Antigravity over workspace default 'claude-code'.
+      // Spawn Antigravity a 2nd time in ws_work; explicit workspace default 'claude-code' still wins on 3rd open.
       await openSheet(tester, initialWs: 'ws_work');
       await tester.tap(find.text('Antigravity'));
       await tester.pumpAndSettle();
@@ -898,7 +898,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(spawnedPayloads.length, equals(3));
 
-      // Wait for SharedPreferences write and verify 3rd open preselects Antigravity without manual tap.
+      // Wait for SharedPreferences write and verify 3rd open keeps workspace default 'claude-code'.
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)));
       await openSheet(tester, initialWs: 'ws_work');
@@ -908,9 +908,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(spawnedPayloads.length, equals(4));
-      expect(spawnedPayloads[3]['agent'], equals('antigravity'));
+      expect(spawnedPayloads[3]['agent'], equals('claude-code'));
       expect(spawnedPayloads[3]['engine_type'], equals('headless'));
-      expect(spawnedPayloads[3]['account_id'], equals('work-agy'));
+      expect(spawnedPayloads[3]['account_id'], equals('work-claude'));
 
       // Verify storage key exists in SharedPreferences.
       final prefs = await SharedPreferences.getInstance();
