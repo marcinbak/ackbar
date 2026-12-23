@@ -5,7 +5,7 @@ import '../services/external_url_launcher.dart';
 import '../theme/app_colors.dart';
 
 final RegExp _fileLineRefPattern =
-    RegExp(r'^[^:/?#]+\.[A-Za-z0-9]+:\d+(?::\d+)?$');
+    RegExp(r'^[^:/?#]*\.[A-Za-z0-9]+:\d+(?::\d+)?(?:-\d+(?::\d+)?)?(?:#.*)?$');
 
 bool _isFileUri(String value) => value.toLowerCase().startsWith('file:');
 
@@ -43,7 +43,8 @@ void _showLinkSnackBar(
   String message, {
   Color backgroundColor = AppColors.surfaceHighlight,
 }) {
-  messenger?.showSnackBar(
+  if (messenger == null || !messenger.mounted) return;
+  messenger.showSnackBar(
     SnackBar(
       content: Text(message),
       backgroundColor: backgroundColor,
@@ -62,7 +63,17 @@ Future<void> handleMarkdownLinkTap(
   if (trimmed.isEmpty) return;
 
   if (isSafeWebUrl(trimmed)) {
-    final outcome = await launcher.launchWebUrl(trimmed);
+    final UrlLaunchOutcome outcome;
+    try {
+      outcome = await launcher.launchWebUrl(trimmed);
+    } catch (_) {
+      _showLinkSnackBar(
+        messenger,
+        'Failed to open link',
+        backgroundColor: AppColors.statusCoral,
+      );
+      return;
+    }
     switch (outcome) {
       case UrlLaunchOutcome.openedBrowser:
         break;
@@ -79,7 +90,16 @@ Future<void> handleMarkdownLinkTap(
   }
 
   if (_isCopyableLocalReference(trimmed)) {
-    await launcher.copyToClipboard(trimmed);
+    try {
+      await launcher.copyToClipboard(trimmed);
+    } catch (_) {
+      _showLinkSnackBar(
+        messenger,
+        'Failed to copy link',
+        backgroundColor: AppColors.statusCoral,
+      );
+      return;
+    }
     _showLinkSnackBar(
       messenger,
       _isFileUri(trimmed)

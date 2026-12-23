@@ -390,6 +390,73 @@ void main() {
       expect(find.text('Copied link to clipboard'), findsOneWidget);
     });
 
+    testWidgets(
+        'copies filename:line-range reference in table cell without invoking opener',
+        (tester) async {
+      final opened = <String>[];
+      final copied = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (text) async => copied.add(text),
+      );
+      const md = '| Range |\n'
+          '| --- |\n'
+          '| [main.dart:10-20](main.dart:10-20) |';
+
+      await tester.pumpWidget(
+        _wrapBubble(
+          TranscriptTurnBubble(
+            message: makeMsg('assistant', md),
+            index: 0,
+            session: testSession,
+          ),
+          launcher: launcher,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapRichTextSubstring(tester, 'main.dart:10-20');
+      expect(tester.takeException(), isNull);
+      expect(opened, isEmpty);
+      expect(copied, ['main.dart:10-20']);
+      expect(find.text('Copied link to clipboard'), findsOneWidget);
+    });
+
+    testWidgets('shows error snackbar when clipboard write throws',
+        (tester) async {
+      final opened = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (_) async => throw Exception('clipboard unavailable'),
+      );
+      const md = '| File |\n'
+          '| --- |\n'
+          '| [Spec](file:/Users/dev/spec.md) |';
+
+      await tester.pumpWidget(
+        _wrapBubble(
+          TranscriptTurnBubble(
+            message: makeMsg('assistant', md),
+            index: 0,
+            session: testSession,
+          ),
+          launcher: launcher,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapRichTextSubstring(tester, 'Spec');
+      expect(tester.takeException(), isNull);
+      expect(opened, isEmpty);
+      expect(find.text('Failed to copy link'), findsOneWidget);
+    });
+
     testWidgets('blocks unsafe javascript link without launching or copying',
         (tester) async {
       final opened = <String>[];
