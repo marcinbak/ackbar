@@ -367,8 +367,16 @@ export function getDeliverableIcon(d) {
 
 export function getDeliverableCwd(filePath) {
   if (!filePath || typeof filePath !== 'string') return '';
-  const trimmed = filePath.trim();
+  let trimmed = filePath.trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('file://localhost/')) {
+    trimmed = '/' + trimmed.slice('file://localhost/'.length);
+  } else if (trimmed.startsWith('file://')) {
+    trimmed = trimmed.slice('file://'.length);
+  }
+  if (/^\/[A-Za-z]:/.test(trimmed)) {
+    trimmed = trimmed.slice(1);
+  }
   const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (lastSlash === -1) return '';
   if (lastSlash === 0) return trimmed[0];

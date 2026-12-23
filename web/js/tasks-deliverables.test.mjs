@@ -222,6 +222,9 @@ test('getDeliverableCwd extracts parent directory for POSIX, root, and Windows p
     '/Users/dev/repo/.worktrees/feat/docs'
   );
   assert.equal(getDeliverableCwd('/shot.webp'), '/');
+  assert.equal(getDeliverableCwd('file:///report.md'), '/');
+  assert.equal(getDeliverableCwd('file://localhost/report.md'), '/');
+  assert.equal(getDeliverableCwd('file://localhost/Users/dev/docs/report.md'), '/Users/dev/docs');
   assert.equal(getDeliverableCwd('C:\\work\\shots\\ui.webp'), 'C:\\work\\shots');
   assert.equal(getDeliverableCwd('C:\\ui.webp'), 'C:\\');
   assert.equal(getDeliverableCwd('report.md'), '');
