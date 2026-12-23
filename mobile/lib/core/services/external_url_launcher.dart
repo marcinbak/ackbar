@@ -21,17 +21,31 @@ class ExternalUrlLauncher {
   })  : _nativeOpener = nativeOpener,
         _clipboardWriter = clipboardWriter;
 
-  Future<UrlLaunchOutcome> launchHttpsUrl(String url) async {
+  Future<UrlLaunchOutcome> launchHttpsUrl(String url) =>
+      _launchValidatedUrl(url, isAllowed: isSafeHttpsUrl, allowHttp: false);
+
+  Future<UrlLaunchOutcome> launchWebUrl(String url) =>
+      _launchValidatedUrl(url, isAllowed: isSafeWebUrl, allowHttp: true);
+
+  Future<UrlLaunchOutcome> _launchValidatedUrl(
+    String url, {
+    required bool Function(String?) isAllowed,
+    required bool allowHttp,
+  }) async {
     final trimmed = url.trim();
-    if (!isSafeHttpsUrl(trimmed)) {
+    if (!isAllowed(trimmed)) {
       return UrlLaunchOutcome.rejectedUnsafe;
     }
 
     try {
       final opened = _nativeOpener != null
           ? await _nativeOpener!(trimmed)
-          : await _channel
-              .invokeMethod<bool>('openExternalUrl', {'url': trimmed});
+          : await _channel.invokeMethod<bool>(
+              'openExternalUrl',
+              allowHttp
+                  ? {'url': trimmed, 'allowHttp': true}
+                  : {'url': trimmed},
+            );
 
       if (opened == true) {
         return UrlLaunchOutcome.openedBrowser;

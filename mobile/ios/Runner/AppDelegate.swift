@@ -46,6 +46,7 @@ import UIKit
           result(false)
           return
         }
+        let allowHttp = (args?["allowHttp"] as? Bool) ?? false
         let urlStr = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if urlStr.isEmpty || urlStr.count > 4096 || urlStr.unicodeScalars.contains(where: {
           CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
@@ -54,7 +55,8 @@ import UIKit
           return
         }
         guard let url = URL(string: urlStr),
-              url.scheme?.lowercased() == "https",
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || (allowHttp && scheme == "http"),
               let host = url.host,
               !host.isEmpty,
               url.user == nil,
