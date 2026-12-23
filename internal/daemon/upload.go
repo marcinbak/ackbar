@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ var allowedExtensions = map[string]bool{
 	".jpeg": true,
 	".webp": true,
 	".gif":  true,
+	".avif": true,
 	".bmp":  true,
 	".svg":  true,
 	".heic": true,
@@ -117,10 +119,28 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		originalName = suggestedFilename
 	}
 
-	// Resolve extension from filename or Content-Type
+	// Resolve extension from filename, Content-Type, or sniffed magic bytes
 	ext := strings.ToLower(filepath.Ext(originalName))
 	if ext == "" {
-		ext = mimeToExt(contentType)
+		ext = mimeToKnownExt(contentType)
+	}
+	if ext == "" {
+		var sniffBuf [512]byte
+		n, sniffErr := io.ReadFull(fileReader, sniffBuf[:])
+		if sniffErr != nil && sniffErr != io.EOF && sniffErr != io.ErrUnexpectedEOF {
+			http.Error(w, fmt.Sprintf("Failed to read upload: %v", sniffErr), http.StatusBadRequest)
+			return
+		}
+		if n > 0 {
+			fileReader = io.MultiReader(bytes.NewReader(sniffBuf[:n]), fileReader)
+			detected := http.DetectContentType(sniffBuf[:n])
+			if detected != "application/octet-stream" {
+				ext = mimeToKnownExt(detected)
+			}
+		}
+		if ext == "" {
+			ext = mimeToExt(contentType)
+		}
 	}
 
 	if !allowedExtensions[ext] {
@@ -217,8 +237,7 @@ func (s *Server) transferUploadToRemote(hostName, localPath, filename string) (s
 	return remotePath, nil
 }
 
-// mimeToExt maps common MIME types to file extensions
-func mimeToExt(mime string) string {
+func mimeToKnownExt(mime string) string {
 	mime = strings.ToLower(strings.TrimSpace(mime))
 	if idx := strings.Index(mime, ";"); idx != -1 {
 		mime = mime[:idx]
@@ -232,6 +251,8 @@ func mimeToExt(mime string) string {
 		return ".webp"
 	case "image/gif":
 		return ".gif"
+	case "image/avif":
+		return ".avif"
 	case "image/bmp", "image/x-ms-bmp":
 		return ".bmp"
 	case "image/svg+xml":
@@ -257,8 +278,15 @@ func mimeToExt(mime string) string {
 	case "text/csv":
 		return ".csv"
 	default:
-		return ".png"
+		return ""
 	}
+}
+
+func mimeToExt(mime string) string {
+	if ext := mimeToKnownExt(mime); ext != "" {
+		return ext
+	}
+	return ".png"
 }
 
 // StartUploadCleaner starts a background goroutine to prune files older than 7 days

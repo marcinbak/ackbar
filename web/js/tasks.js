@@ -2,7 +2,8 @@ import { state } from './state.js';
 import { getActiveWorkspace, resolveWorkspaceHierarchyTarget, buildSessionSpawnPayload } from './workspaces.js';
 import { fetchTasks, createTask, updateTask, deleteTask, fetchStandup, mergeTaskPR, fetchAgentStatuses, provisionAgents, fetchAllAgentStatuses, provisionAllHosts, syncSkillsRepo, fetchTaskDeliverable, fetchSessions } from './api.js';
 import { escapeHtml, getSelfHostName, renderMarkdown } from './utils.js';
-import { attachCodeBlockCopyButtons, getChatFileContentUrl, linkifyChatFiles } from './chat.js';
+import { attachCodeBlockCopyButtons, CHAT_IMAGE_EXTS, getChatFileContentUrl, linkifyChatFiles, openChatFileInApp } from './chat.js';
+import { openMediaLightbox } from './media-lightbox.js';
 import { activateTab, openSessionInTab } from './tabs.js';
 import { showModal, hideModal } from './modals.js';
 import { renderTree } from './tree.js';
@@ -364,12 +365,35 @@ export function getDeliverableIcon(d) {
   return '📦';
 }
 
+export function getDeliverableCwd(filePath) {
+  if (!filePath || typeof filePath !== 'string') return '';
+  const trimmed = filePath.trim();
+  if (!trimmed) return '';
+  const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (lastSlash === -1) return '';
+  if (lastSlash === 0) return trimmed[0];
+  if (lastSlash === 2 && trimmed[1] === ':') return trimmed.slice(0, 3);
+  return trimmed.slice(0, lastSlash);
+}
+
+export function isImageDeliverable(deliverable) {
+  if (!deliverable || deliverable.url || !deliverable.file_path) return false;
+  if (deliverable.kind === 'screenshot') return true;
+  const cleanPath = String(deliverable.file_path).split(/[?#]/)[0];
+  const base = cleanPath.split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return false;
+  return CHAT_IMAGE_EXTS.has(base.slice(dotIdx + 1).toLowerCase());
+}
+
 export function showDeliverableContentModal(deliverable) {
   if (!deliverable) return;
   const content = deliverable.content_md || '';
+  const cwd = getDeliverableCwd(deliverable.file_path);
+  const deliverableSession = { host: deliverable.host || '', cwd };
   let externalLinkBtn = '';
   if (deliverable.url || deliverable.file_path) {
-    const targetUrl = deliverable.url ? safeUrl(deliverable.url) : getChatFileContentUrl(deliverable.file_path, { host: deliverable.host || '' });
+    const targetUrl = deliverable.url ? safeUrl(deliverable.url) : getChatFileContentUrl(deliverable.file_path, deliverableSession);
     externalLinkBtn = `<a href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">↗ Open External Link</a>`;
   }
   showModal(deliverable.title || 'Deliverable Content', `
@@ -383,7 +407,7 @@ export function showDeliverableContentModal(deliverable) {
   const bodyEl = document.getElementById('mDeliverableMarkdownBody');
   if (bodyEl) {
     attachCodeBlockCopyButtons(bodyEl);
-    linkifyChatFiles(bodyEl, { host: deliverable.host || '' });
+    linkifyChatFiles(bodyEl, deliverableSession);
   }
   document.getElementById('mBtnCloseDeliverableModal')?.addEventListener('click', hideModal);
 }
@@ -458,7 +482,14 @@ function renderTaskCards(tasks) {
           ${kindIcon} ${escapeHtml(d.title)}
         </button>`;
       }
-      const targetUrl = d.url ? safeUrl(d.url) : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '' }) : '#');
+      if (isImageDeliverable(d)) {
+        return `<button class="task-deliverable-chip btn-view-deliverable-img" data-task-id="${escapeHtml(task.id)}" data-del-id="${escapeHtml(d.id || '')}" data-del-idx="${idx}" title="Preview ${escapeHtml(d.title)}">
+          ${kindIcon} ${escapeHtml(d.title)}
+        </button>`;
+      }
+      const targetUrl = d.url
+        ? safeUrl(d.url)
+        : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '', cwd: getDeliverableCwd(d.file_path) }) : '#');
       return `<a draggable="false" href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" class="task-deliverable-chip" title="${escapeHtml(d.title)} (${escapeHtml(d.provider || d.kind)})">
         ${kindIcon} ${escapeHtml(d.title)}
       </a>`;
@@ -801,6 +832,35 @@ async function sendSessionRespondSafe(sessionId, action, value) {
           btn.disabled = false;
         }
       }
+    });
+  });
+
+  // 7b. Preview image deliverable in Media Lightbox
+  document.querySelectorAll('.btn-view-deliverable-img').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const taskId = btn.getAttribute('data-task-id');
+      const delIdx = parseInt(btn.getAttribute('data-del-idx'), 10);
+      const task = boardTasks.find(t => t.id === taskId);
+      if (!task || !task.deliverables || !task.deliverables[delIdx]) return;
+      const del = task.deliverables[delIdx];
+      if (!del.file_path) return;
+      const cwd = getDeliverableCwd(del.file_path);
+      const session = { host: del.host || '', cwd };
+      const url = getChatFileContentUrl(del.file_path, session);
+      const filename = del.file_path.split(/[\\/]/).pop() || del.title || 'image';
+      openMediaLightbox(
+        [{
+          kind: 'image',
+          url,
+          filePath: del.file_path,
+          filename,
+          caption: del.title || '',
+          session
+        }],
+        0,
+        { openInApp: openChatFileInApp }
+      );
     });
   });
 

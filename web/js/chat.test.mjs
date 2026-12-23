@@ -7461,3 +7461,50 @@ test('invalid HTTP 200 transcript responses (missing meta or messages) show .cha
     globalThis.fetch = prevFetch;
   }
 });
+
+test('linkifyChatFiles renders .webp preview cards for img and link elements and cleans up failed link pills', () => {
+  // 1. Markdown image ![alt](/tmp/shot.webp)
+  const imgContainer = new MockElement('div');
+  const imgP = new MockElement('p');
+  const img = new MockElement('img');
+  img.setAttribute('src', '/tmp/shot.webp');
+  img.setAttribute('alt', 'WebP screenshot');
+  imgP.appendChild(img);
+  imgContainer.appendChild(imgP);
+
+  chat.linkifyChatFiles(imgContainer, { id: 'sess-webp', cwd: '/workspace' });
+  const imgCard = imgContainer.querySelector('.chat-file-preview-card');
+  assert.ok(imgCard, 'Expected .chat-file-preview-card for .webp img');
+  assert.equal(imgCard.dataset.lightboxMedia, 'true');
+  assert.equal(imgCard.dataset.lightboxKind, 'image');
+  assert.equal(imgCard.dataset.lightboxFilename, 'shot.webp');
+  assert.ok(imgCard.dataset.lightboxUrl.includes('shot.webp'));
+
+  // 2. Markdown link [shot.webp](/tmp/shot.webp) + Step 1 failed-load pill cleanup
+  const linkContainer = new MockElement('div');
+  const linkP = new MockElement('p');
+  const a = new MockElement('a');
+  a.setAttribute('href', '/tmp/shot.webp');
+  a.textContent = 'shot.webp';
+  linkP.appendChild(a);
+  linkContainer.appendChild(linkP);
+
+  chat.linkifyChatFiles(linkContainer, { id: 'sess-webp', cwd: '/workspace' });
+  const pill = linkContainer.querySelector('.chat-file-pill');
+  const linkCard = linkContainer.querySelector('.chat-file-preview-card');
+  assert.ok(pill, 'Expected .chat-file-pill for .webp link');
+  assert.ok(linkCard, 'Expected .chat-file-preview-card for .webp link');
+  assert.equal(linkCard._associatedPill, pill);
+  assert.equal(linkCard._originalText, '/tmp/shot.webp');
+
+  const previewImg = linkCard.querySelector('img');
+  assert.ok(previewImg, 'Expected preview <img> inside .webp link card');
+  previewImg.dispatchEvent({ type: 'error' });
+
+  assert.equal(linkContainer.querySelector('.chat-file-preview-card'), null, 'Failed link preview card must be removed');
+  assert.equal(linkContainer.querySelector('.chat-file-pill'), null, 'Failed link pill must be reverted');
+  const revertedCode = linkContainer.querySelector('code');
+  assert.ok(revertedCode, 'Failed link pill must revert to <code>');
+  assert.equal(revertedCode.textContent, '/tmp/shot.webp');
+  assert.equal(revertedCode.dataset.fileLinkified, 'reverted');
+});

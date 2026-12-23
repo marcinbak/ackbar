@@ -88,10 +88,12 @@ const {
   createTerminalLinkHandler,
   parseSafeHttpUrl,
   getFileExtension,
+  imageExtFromMime,
   isAllowedUploadFile,
   extractPastedFiles,
   getAttachmentIcon,
-  addPendingAttachment
+  addPendingAttachment,
+  uploadAndAttachFile
 } = await import('./terminal.js');
 const { mountTerminalInTab } = await import('./tabs.js');
 
@@ -382,6 +384,64 @@ test('addPendingAttachment uploads html/htm/json/xml/pdf and rejects .exe/.sh/ex
     assert.equal(tabObj.pendingAttachments.length, 5, 'unsupported files must not be added');
     assert.equal(globalThis.document.body.children.length, 3);
     assert.ok(globalThis.document.body.children.every((toast) => toast.innerHTML.includes('HTML, XML')));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('imageExtFromMime maps image MIME types and unnamed WebP blobs keep .webp extension', async () => {
+  assert.equal(imageExtFromMime('image/webp'), '.webp');
+  assert.equal(imageExtFromMime('image/webp; charset=binary'), '.webp');
+  assert.equal(imageExtFromMime('image/jpeg'), '.jpg');
+  assert.equal(imageExtFromMime('image/jpg'), '.jpg');
+  assert.equal(imageExtFromMime('image/gif'), '.gif');
+  assert.equal(imageExtFromMime('image/avif'), '.avif');
+  assert.equal(imageExtFromMime('image/bmp'), '.bmp');
+  assert.equal(imageExtFromMime('image/x-ms-bmp'), '.bmp');
+  assert.equal(imageExtFromMime('image/svg+xml'), '.svg');
+  assert.equal(imageExtFromMime('image/heic'), '.heic');
+  assert.equal(imageExtFromMime('image/heif'), '.heif');
+  assert.equal(imageExtFromMime('image/unknown'), '.png');
+  assert.equal(isAllowedUploadFile('photo.avif', ''), true);
+  assert.equal(getAttachmentIcon('photo.avif', ''), '🖼️');
+
+  const prevFetch = globalThis.fetch;
+  const uploadedNames = [];
+  globalThis.fetch = async (url, opts) => {
+    const fileEntry = opts?.body?.get ? opts.body.get('file') : null;
+    const fname = (fileEntry && fileEntry.name) || '';
+    uploadedNames.push(fname);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', path: `/tmp/ackbar-uploads/${fname}`, filename: fname })
+    };
+  };
+
+  try {
+    const chatTab = {
+      id: 'tab-webp-chat',
+      viewMode: 'chat',
+      session: { id: 'claude-code:local:webp-1', host: 'local' },
+      pendingAttachments: [],
+      chatComposerAttachments: createMockElement('div')
+    };
+    const unnamedWebp = new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'image/webp' });
+    await addPendingAttachment(chatTab, unnamedWebp);
+    assert.equal(uploadedNames[0], 'pasted_image.webp');
+    assert.equal(chatTab.pendingAttachments[0].filename, 'pasted_image.webp');
+    assert.equal(chatTab.pendingAttachments[0].isImage, true);
+
+    const sentPayloads = [];
+    const termTab = {
+      id: 'tab-webp-term',
+      viewMode: 'terminal',
+      session: { id: 'claude-code:local:webp-2', host: 'local' },
+      socket: { readyState: WebSocket.OPEN, send: (data) => sentPayloads.push(data) }
+    };
+    await uploadAndAttachFile(unnamedWebp, termTab, 'terminal');
+    assert.equal(uploadedNames[1], 'clipboard_image.webp');
+    assert.ok(sentPayloads.some((p) => String(p).includes('clipboard_image.webp')));
   } finally {
     globalThis.fetch = prevFetch;
   }
