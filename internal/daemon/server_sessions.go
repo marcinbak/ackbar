@@ -1808,6 +1808,48 @@ func writeSpawnHierarchyError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), status)
 }
 
+func (s *Server) validateAndNormalizeSpawnAgent(req *spawnRequest) (int, string) {
+	if req.PermissionMode != "" {
+		rawPm := strings.TrimSpace(req.PermissionMode)
+		pmLower := strings.ToLower(rawPm)
+		if pmLower == "" || pmLower == "default" {
+			req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
+		} else if pmLower == "bypasspermissions" {
+			req.PermissionMode = "bypassPermissions"
+		} else if pmLower == "plan" {
+			req.PermissionMode = "plan"
+		} else if pmLower == "auto" {
+			req.PermissionMode = "auto"
+		} else if pmLower == "acceptedits" {
+			req.PermissionMode = "acceptEdits"
+		} else if pmLower == "dontask" {
+			if !supportsDontAskMode(s.PluginRegistry(), req.Agent) {
+				return http.StatusBadRequest, fmt.Sprintf("permission_mode 'dontAsk' is not supported for %s", canonicalAgentKey(s.PluginRegistry(), req.Agent))
+			}
+			req.PermissionMode = "dontAsk"
+		} else {
+			return http.StatusBadRequest, "Invalid permission_mode: must be 'bypassPermissions', 'auto', 'acceptEdits', 'dontAsk', or 'plan'"
+		}
+	}
+	if req.PermissionMode == "" {
+		req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
+	}
+	if req.Model != "" {
+		normalized, mErr := s.normalizeModelInput(req.Agent, req.Model)
+		if mErr != nil {
+			return http.StatusBadRequest, mErr.Error()
+		}
+		req.Model = normalized
+	}
+	if req.EngineType == "" {
+		req.EngineType = EngineTmux
+	}
+	if req.EngineType == EngineHeadless && !s.supportsHeadless(req.Agent) {
+		req.EngineType = EngineTmux
+	}
+	return 0, ""
+}
+
 func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1837,8 +1879,10 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		req.RepoNodePath = req.NodePath
 	}
 	defaultsNodePath := req.NodePath
-	// Resolve cwd against local DB only for local/unspecified target hosts so remote paths do not match local workspaces.
-	if defaultsNodePath == "" && !req.IsSupervisor && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" && req.Cwd != "" && (req.Host == "" || s.isRequestForLocalDaemon(r, req.Host)) {
+	trimmedHost := strings.TrimSpace(req.Host)
+	hasAutoRouting := strings.EqualFold(trimmedHost, "auto") || (trimmedHost == "" && len(req.RequiredCapabilities) > 0)
+	// Defer local cwd workspace lookup under auto-routing so remote spawns do not inherit local defaults.
+	if defaultsNodePath == "" && !req.IsSupervisor && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" && req.Cwd != "" && !hasAutoRouting && (trimmedHost == "" || s.isRequestForLocalDaemon(r, trimmedHost)) {
 		defaultsNodePath = s.resolveSessionNodePath(req.Cwd)
 	}
 	resolvedAgent, resolvedAccountID, resolvedWS := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, defaultsNodePath, req.Agent, req.AccountID)
@@ -1851,9 +1895,11 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if req.WorkspaceID == "" && resolvedWS != nil {
 		req.WorkspaceID = resolvedWS.ID
 	}
+	agentFromFallback := false
 	if req.Agent == "" {
 		if req.FallbackAgent != "" {
 			req.Agent = req.FallbackAgent
+			agentFromFallback = true
 		} else if req.IsSupervisor {
 			req.Agent = "claude-code"
 		}
@@ -1891,31 +1937,6 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.PermissionMode != "" {
-		rawPm := strings.TrimSpace(req.PermissionMode)
-		pmLower := strings.ToLower(rawPm)
-		if pmLower == "" || pmLower == "default" {
-			req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
-		} else if pmLower == "bypasspermissions" {
-			req.PermissionMode = "bypassPermissions"
-		} else if pmLower == "plan" {
-			req.PermissionMode = "plan"
-		} else if pmLower == "auto" {
-			req.PermissionMode = "auto"
-		} else if pmLower == "acceptedits" {
-			req.PermissionMode = "acceptEdits"
-		} else if pmLower == "dontask" {
-			if !supportsDontAskMode(s.PluginRegistry(), req.Agent) {
-				http.Error(w, fmt.Sprintf("permission_mode 'dontAsk' is not supported for %s", canonicalAgentKey(s.PluginRegistry(), req.Agent)), http.StatusBadRequest)
-				return
-			}
-			req.PermissionMode = "dontAsk"
-		} else {
-			http.Error(w, "Invalid permission_mode: must be 'bypassPermissions', 'auto', 'acceptEdits', 'dontAsk', or 'plan'", http.StatusBadRequest)
-			return
-		}
-	}
-
 	if req.IsSupervisor {
 		if req.Cwd == "" || req.Cwd == "~" {
 			req.Cwd = "~/.ackbar/supervisor"
@@ -1924,29 +1945,18 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 			req.Name = "⚓ New Supervisor"
 		}
 	}
-	if req.PermissionMode == "" {
-		req.PermissionMode = defaultSessionPermissionModeWithRegistry(s.PluginRegistry(), req.Agent)
-	}
-
-	if req.Model != "" {
-		normalized, mErr := s.normalizeModelInput(req.Agent, req.Model)
-		if mErr != nil {
-			http.Error(w, mErr.Error(), http.StatusBadRequest)
-			return
-		}
-		req.Model = normalized
-	}
 
 	if req.Cwd == "" && req.NodePath == "" && req.RepoNodePath == "" && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" {
 		http.Error(w, "Missing cwd, node_path, or hierarchy target", http.StatusBadRequest)
 		return
 	}
 
-	if req.EngineType == "" {
-		req.EngineType = EngineTmux
-	}
-	if req.EngineType == EngineHeadless && !s.supportsHeadless(req.Agent) {
-		req.EngineType = EngineTmux
+	deferLocalCwdAgentResolution := agentFromFallback && hasAutoRouting && !req.IsSupervisor && req.WorkspaceID == "" && req.ProjectID == "" && req.SubprojectID == "" && req.NodePath == "" && req.Cwd != ""
+	if !deferLocalCwdAgentResolution {
+		if status, errMsg := s.validateAndNormalizeSpawnAgent(&req); status != 0 {
+			http.Error(w, errMsg, status)
+			return
+		}
 	}
 
 	hasRoutingHint := len(req.RequiredCapabilities) > 0 ||
@@ -1986,6 +1996,12 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 	if !s.isRequestForLocalDaemon(r, req.Host) {
 		hostRec := s.resolveHost(req.Host)
 		if hostRec != nil && hostRec.URL != "" && !s.isLocalHost(hostRec.Name) && hostRec.URL != "http://127.0.0.1:7777" {
+			if deferLocalCwdAgentResolution {
+				if status, errMsg := s.validateAndNormalizeSpawnAgent(&req); status != 0 {
+					http.Error(w, errMsg, status)
+					return
+				}
+			}
 			targetURL := strings.TrimSuffix(hostRec.URL, "/") + "/v1/sessions/spawn"
 			payloadMap := map[string]interface{}{
 				"agent":           req.Agent,
@@ -2134,6 +2150,21 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RepoNodePath == "" && req.NodePath != "" {
 			req.RepoNodePath = req.NodePath
+		}
+	}
+
+	if deferLocalCwdAgentResolution {
+		if req.WorkspaceID != "" {
+			if wsAgent, wsAccountID, _ := s.resolveWorkspaceSpawnDefaults(req.WorkspaceID, req.ProjectID, req.SubprojectID, req.NodePath, "", ""); wsAgent != "" {
+				req.Agent = wsAgent
+				if req.AccountID == "" {
+					req.AccountID = wsAccountID
+				}
+			}
+		}
+		if status, errMsg := s.validateAndNormalizeSpawnAgent(&req); status != 0 {
+			http.Error(w, errMsg, status)
+			return
 		}
 	}
 

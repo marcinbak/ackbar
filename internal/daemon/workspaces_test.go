@@ -693,6 +693,112 @@ func TestHandleSpawn_FallbackAgentReEvaluatesWorkspaceDefaultFromCwd(t *testing.
 			t.Errorf("expected remote spawn to use fallback claude-code, got %+v", forwarded)
 		}
 	})
+
+	t.Run("host auto routing locally resolves cwd workspace defaults before validation", func(t *testing.T) {
+		wGrok := postSpawn(map[string]any{
+			"host":           "auto",
+			"cwd":            grokDir,
+			"fallback_agent": "claude-code",
+			"engine_type":    EngineHeadless,
+			"model":          "grok-2",
+		})
+		if wGrok.Code != http.StatusOK {
+			t.Fatalf("grok auto status=%d (%s), want 200", wGrok.Code, wGrok.Body.String())
+		}
+		var grokResp struct {
+			EngineType string `json:"engine_type"`
+			Session    struct {
+				Agent       string `json:"agent"`
+				AccountID   string `json:"account_id"`
+				WorkspaceID string `json:"workspace_id"`
+			} `json:"session"`
+		}
+		if err := json.Unmarshal(wGrok.Body.Bytes(), &grokResp); err != nil {
+			t.Fatalf("unmarshal grok auto: %v", err)
+		}
+		if grokResp.EngineType != EngineHeadless || grokResp.Session.Agent != "grok" || grokResp.Session.AccountID != "grok:work" || grokResp.Session.WorkspaceID != wsGrok.ID {
+			t.Errorf("got %+v, want headless grok / grok:work / %s", grokResp, wsGrok.ID)
+		}
+
+		wCodex := postSpawn(map[string]any{
+			"host":           "auto",
+			"cwd":            codexDir,
+			"fallback_agent": "claude-code",
+			"engine_type":    EngineHeadless,
+		})
+		if wCodex.Code != http.StatusOK {
+			t.Fatalf("codex auto status=%d (%s), want 200", wCodex.Code, wCodex.Body.String())
+		}
+		var codexResp struct {
+			EngineType string `json:"engine_type"`
+			Session    struct {
+				Agent string `json:"agent"`
+			} `json:"session"`
+		}
+		if err := json.Unmarshal(wCodex.Body.Bytes(), &codexResp); err != nil {
+			t.Fatalf("unmarshal codex auto: %v", err)
+		}
+		if codexResp.Session.Agent != "codex" || codexResp.EngineType != EngineTmux {
+			t.Errorf("got %+v, want codex/tmux", codexResp)
+		}
+
+		wAgy := postSpawn(map[string]any{
+			"host":            "auto",
+			"cwd":             agyDir,
+			"fallback_agent":  "claude-code",
+			"permission_mode": "dontAsk",
+		})
+		if wAgy.Code != http.StatusBadRequest {
+			t.Fatalf("agy auto status=%d (%s), want 400", wAgy.Code, wAgy.Body.String())
+		}
+		if !strings.Contains(wAgy.Body.String(), "dontAsk") || !strings.Contains(wAgy.Body.String(), "antigravity") {
+			t.Errorf("unexpected error: %q", wAgy.Body.String())
+		}
+	})
+
+	t.Run("required_capabilities routing to remote skips local cwd workspace defaults", func(t *testing.T) {
+		var gpuForwarded map[string]any
+		gpuRemote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&gpuForwarded)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "fwd-gpu", "host": "gpu-box"})
+		}))
+		defer gpuRemote.Close()
+		if err := db.SaveHost(&HostRecord{
+			Name:                 "gpu-box",
+			URL:                  gpuRemote.URL,
+			PolicyTags:           []string{"24/7"},
+			RoutingWeight:        100,
+			HasExplicitWeight:    true,
+			DetectedCapabilities: []string{"gpu", "agent:claude-code"},
+		}); err != nil {
+			t.Fatalf("SaveHost gpu-box: %v", err)
+		}
+		srv.updateHostHealthWithTelemetry("gpu-box", true, "1.0.0", "GPU Box", 5,
+			[]string{"gpu", "agent:claude-code"},
+			[]string{"24/7"}, 100, &HostLoadSnapshot{RAMFreeGB: 32.0, RAMTotalGB: 64.0})
+
+		w := postSpawn(map[string]any{
+			"cwd":                   grokDir,
+			"required_capabilities": []string{"gpu"},
+			"fallback_agent":        "claude-code",
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d (%s), want 200", w.Code, w.Body.String())
+		}
+		if gpuForwarded == nil {
+			t.Fatalf("expected request forwarded to gpu-box")
+		}
+		if gpuForwarded["agent"] != "claude-code" {
+			t.Errorf("agent=%v, want claude-code", gpuForwarded["agent"])
+		}
+		if gpuForwarded["account_id"] != "" {
+			t.Errorf("account_id=%v, want empty (no local leak)", gpuForwarded["account_id"])
+		}
+		if gpuForwarded["workspace_id"] != "" {
+			t.Errorf("workspace_id=%v, want empty (no local leak)", gpuForwarded["workspace_id"])
+		}
+	})
 }
 
 func TestDeleteNode_ScopedToSingleWorkspace(t *testing.T) {
