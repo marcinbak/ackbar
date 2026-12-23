@@ -1236,8 +1236,6 @@ function getGroupPreferences(groupPath, targetHost = null) {
     preferredAgent = hostSessions[0].agent;
   } else if (sortedGroupSessions.length > 0 && sortedGroupSessions[0].agent) {
     preferredAgent = sortedGroupSessions[0].agent;
-  } else {
-    preferredAgent = 'claude-code';
   }
 
   // 3. Determine Preferred Account

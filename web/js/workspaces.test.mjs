@@ -737,6 +737,123 @@ test('api.js createProject/createSubproject and modals/tasks/palette managed wor
     await showNewSessionModal('');
     assert.equal(staticIds.get('newSessionAdvancedDetails').open, true);
 
+    // 11. ws.default_agent beats stored prefs, session history, and claude-code fallback on open and changes
+    const { getGroupPreferences } = await import('./utils.js');
+    const flushAsync = () => new Promise(resolve => prevSetTimeout(resolve, 0));
+
+    state.workspaces = [
+      {
+        id: 'ws_codex',
+        name: 'CodexWS',
+        default_agent: 'codex',
+        agent_accounts: { codex: 'codex:ws-acc' },
+        projects: [
+          {
+            id: 'prj_c1',
+            workspace_id: 'ws_codex',
+            name: 'app',
+            subprojects: [
+              { id: 'sub_c1', project_id: 'prj_c1', name: 'web', subpath: 'web' },
+            ],
+          },
+          { id: 'prj_c2', workspace_id: 'ws_codex', name: 'api', subprojects: [] },
+        ],
+      },
+      {
+        id: 'ws_plain',
+        name: 'PlainWS',
+        default_agent: '',
+        projects: [
+          { id: 'prj_p1', workspace_id: 'ws_plain', name: 'svc', subprojects: [] },
+        ],
+      },
+    ];
+    state.hosts = [{ name: 'remote-box', displayName: 'Remote', url: 'http://remote.test' }];
+    state.sessions = [
+      { node_path: 'CodexWS/app', host: 'local', agent: 'grok', last_interaction_at: 100 },
+      { node_path: 'PlainWS/svc', host: 'local', agent: 'grok', last_interaction_at: 100 },
+    ];
+    mockStorage.setItem('ackbar_group_preferences_v1', JSON.stringify({
+      'CodexWS/app': { preferred_host: 'local', by_host: { local: { agent: 'antigravity', account: 'work' }, 'remote-box': { agent: 'antigravity', account: 'work' } } },
+      'CodexWS/app/web': { preferred_host: 'local', by_host: { local: { agent: 'antigravity', account: 'work' } } },
+      'CodexWS/api': { preferred_host: 'local', by_host: { local: { agent: 'antigravity', account: 'work' } } },
+      'CodexWS': { preferred_host: 'local', by_host: { local: { agent: 'antigravity', account: 'work' } } },
+      'PlainWS': { preferred_host: 'local', by_host: { local: { agent: 'antigravity', account: 'work' } } },
+    }));
+    let installedAgents = ['claude-code', 'antigravity', 'codex', 'grok'];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/v1/agents/discovery')) {
+        return {
+          ok: true,
+          json: async () => installedAgents.map(agent => ({ agent, installed: true })),
+        };
+      }
+      if (u.includes('/v1/accounts')) {
+        return {
+          ok: true,
+          json: async () => [
+            { id: 'codex:default', agent: 'codex', name: 'default', is_default: true },
+            { id: 'codex:work', agent: 'codex', name: 'work', is_default: false },
+            { id: 'codex:ws-acc', agent: 'codex', name: 'ws-acc', is_default: false },
+            { id: 'antigravity:work', agent: 'antigravity', name: 'work', is_default: true },
+          ],
+        };
+      }
+      return { ok: true, json: async () => [] };
+    };
+
+    assert.equal(getGroupPreferences('NeverSeen/node', 'local').preferredAgent, '');
+
+    await showNewSessionModal('CodexWS/app');
+    assert.equal(staticIds.get('newSessionAgent').value, 'codex');
+    // Does not leak antigravity's stored 'work' account onto codex; uses codex's workspace account.
+    assert.equal(staticIds.get('newSessionAccount').value, 'ws-acc');
+
+    staticIds.get('newSessionHost').value = 'remote-box';
+    staticIds.get('newSessionHost').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'codex');
+    assert.equal(staticIds.get('newSessionAccount').value, 'ws-acc');
+
+    staticIds.get('newSessionProject').value = 'prj_c2';
+    staticIds.get('newSessionProject').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'codex');
+    assert.equal(staticIds.get('newSessionAccount').value, 'ws-acc');
+
+    staticIds.get('newSessionProject').value = 'prj_c1';
+    staticIds.get('newSessionProject').onchange();
+    await flushAsync();
+    staticIds.get('newSessionSubproject').value = 'sub_c1';
+    staticIds.get('newSessionSubproject').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'codex');
+    assert.equal(staticIds.get('newSessionAccount').value, 'ws-acc');
+
+    // When ws.default_agent is unavailable on host, falls back to groupPrefs.preferredAgent before claude-code.
+    installedAgents = ['claude-code', 'antigravity'];
+    await showNewSessionModal('CodexWS/app');
+    assert.equal(staticIds.get('newSessionAgent').value, 'antigravity');
+    installedAgents = ['claude-code', 'antigravity', 'codex', 'grok'];
+
+    // Switching to workspace without default_agent preserves stored pref -> session history -> claude-code
+    staticIds.get('newSessionWorkspace').value = 'ws_plain';
+    staticIds.get('newSessionWorkspace').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'antigravity');
+
+    mockStorage.removeItem('ackbar_group_preferences_v1');
+    staticIds.get('newSessionProject').value = 'prj_p1';
+    staticIds.get('newSessionProject').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'grok');
+
+    state.sessions = [];
+    staticIds.get('newSessionWorkspace').onchange();
+    await flushAsync();
+    assert.equal(staticIds.get('newSessionAgent').value, 'claude-code');
+
     assert.deepEqual(alerts, []);
   } finally {
     for (const id of pendingTimers) clearTimeout(id);
