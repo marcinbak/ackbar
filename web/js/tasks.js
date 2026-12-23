@@ -378,22 +378,42 @@ export function getDeliverableCwd(filePath) {
 
 export function isImageDeliverable(deliverable) {
   if (!deliverable || deliverable.url || !deliverable.file_path) return false;
-  if (deliverable.kind === 'screenshot') return true;
   const cleanPath = String(deliverable.file_path).split(/[?#]/)[0];
   const base = cleanPath.split(/[\\/]/).pop() || '';
   const dotIdx = base.lastIndexOf('.');
-  if (dotIdx <= 0 || dotIdx === base.length - 1) return false;
-  return CHAT_IMAGE_EXTS.has(base.slice(dotIdx + 1).toLowerCase());
+  const hasExt = dotIdx > 0 && dotIdx < base.length - 1;
+  const ext = hasExt ? base.slice(dotIdx + 1).toLowerCase() : '';
+  if (CHAT_IMAGE_EXTS.has(ext)) return true;
+  return deliverable.kind === 'screenshot' && !hasExt;
+}
+
+export function openImageDeliverableLightbox(deliverable) {
+  if (!deliverable || !deliverable.file_path) return false;
+  // Omit cwd: file_path already carries its own directory prefix, so passing cwd would double relative paths.
+  const session = { host: deliverable.host || '' };
+  const url = getChatFileContentUrl(deliverable.file_path, session);
+  const filename = deliverable.file_path.split(/[\\/]/).pop() || deliverable.title || 'image';
+  return openMediaLightbox(
+    [{
+      kind: 'image',
+      url,
+      filePath: deliverable.file_path,
+      filename,
+      caption: deliverable.title || '',
+      session
+    }],
+    0,
+    { openInApp: openChatFileInApp }
+  );
 }
 
 export function showDeliverableContentModal(deliverable) {
   if (!deliverable) return;
   const content = deliverable.content_md || '';
   const cwd = getDeliverableCwd(deliverable.file_path);
-  const deliverableSession = { host: deliverable.host || '', cwd };
   let externalLinkBtn = '';
   if (deliverable.url || deliverable.file_path) {
-    const targetUrl = deliverable.url ? safeUrl(deliverable.url) : getChatFileContentUrl(deliverable.file_path, deliverableSession);
+    const targetUrl = deliverable.url ? safeUrl(deliverable.url) : getChatFileContentUrl(deliverable.file_path, { host: deliverable.host || '' });
     externalLinkBtn = `<a href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">↗ Open External Link</a>`;
   }
   showModal(deliverable.title || 'Deliverable Content', `
@@ -407,7 +427,7 @@ export function showDeliverableContentModal(deliverable) {
   const bodyEl = document.getElementById('mDeliverableMarkdownBody');
   if (bodyEl) {
     attachCodeBlockCopyButtons(bodyEl);
-    linkifyChatFiles(bodyEl, deliverableSession);
+    linkifyChatFiles(bodyEl, { host: deliverable.host || '', cwd });
   }
   document.getElementById('mBtnCloseDeliverableModal')?.addEventListener('click', hideModal);
 }
@@ -489,7 +509,7 @@ function renderTaskCards(tasks) {
       }
       const targetUrl = d.url
         ? safeUrl(d.url)
-        : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '', cwd: getDeliverableCwd(d.file_path) }) : '#');
+        : (d.file_path ? getChatFileContentUrl(d.file_path, { host: d.host || '' }) : '#');
       return `<a draggable="false" href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer" class="task-deliverable-chip" title="${escapeHtml(d.title)} (${escapeHtml(d.provider || d.kind)})">
         ${kindIcon} ${escapeHtml(d.title)}
       </a>`;
@@ -843,24 +863,7 @@ async function sendSessionRespondSafe(sessionId, action, value) {
       const delIdx = parseInt(btn.getAttribute('data-del-idx'), 10);
       const task = boardTasks.find(t => t.id === taskId);
       if (!task || !task.deliverables || !task.deliverables[delIdx]) return;
-      const del = task.deliverables[delIdx];
-      if (!del.file_path) return;
-      const cwd = getDeliverableCwd(del.file_path);
-      const session = { host: del.host || '', cwd };
-      const url = getChatFileContentUrl(del.file_path, session);
-      const filename = del.file_path.split(/[\\/]/).pop() || del.title || 'image';
-      openMediaLightbox(
-        [{
-          kind: 'image',
-          url,
-          filePath: del.file_path,
-          filename,
-          caption: del.title || '',
-          session
-        }],
-        0,
-        { openInApp: openChatFileInApp }
-      );
+      openImageDeliverableLightbox(task.deliverables[delIdx]);
     });
   });
 

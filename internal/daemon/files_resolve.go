@@ -299,10 +299,40 @@ func (s *Server) resolveCwdPath(sess *Session, cwdParam string) (string, error) 
 		}
 		targetPath = filepath.Clean(filepath.Join(wd, reqPath))
 	}
+	targetPath = rewriteCrossOSSameUserHome(targetPath, homeDir)
 	if err := validatePermittedFilePath(targetPath, sess, "", homeDir); err != nil {
 		return "", err
 	}
 	return targetPath, nil
+}
+
+func rewriteCrossOSSameUserHome(cleanPath, homeDir string) string {
+	if homeDir == "" || !filepath.IsAbs(cleanPath) {
+		return cleanPath
+	}
+	cleanHome := filepath.Clean(homeDir)
+	currentUser := filepath.Base(cleanHome)
+	if currentUser == "" || currentUser == "/" || currentUser == "." {
+		return cleanPath
+	}
+	hasHomePrefix := cleanPath == cleanHome || strings.HasPrefix(cleanPath, cleanHome+string(filepath.Separator))
+	if hasHomePrefix {
+		return cleanPath
+	}
+	var rewritten string
+	macPrefix := "/Users/" + currentUser
+	linuxPrefix := "/home/" + currentUser
+	if cleanPath == macPrefix || strings.HasPrefix(cleanPath, macPrefix+"/") {
+		rewritten = filepath.Join(cleanHome, strings.TrimPrefix(strings.TrimPrefix(cleanPath, macPrefix), "/"))
+	} else if cleanPath == linuxPrefix || strings.HasPrefix(cleanPath, linuxPrefix+"/") {
+		rewritten = filepath.Join(cleanHome, strings.TrimPrefix(strings.TrimPrefix(cleanPath, linuxPrefix), "/"))
+	}
+	if rewritten != "" {
+		if _, statErr := os.Stat(cleanPath); statErr != nil {
+			return filepath.Clean(rewritten)
+		}
+	}
+	return cleanPath
 }
 
 func tryWorktreeRootFallbacks(p string) []string {
@@ -397,31 +427,7 @@ func normalizeRequestedFilePath(sess *Session, rawPath, origCwd, homeDir string)
 		targetPath = filepath.Clean(filepath.Join(cwd, normReq))
 	}
 
-	cleanPath = filepath.Clean(targetPath)
-
-	// Cross-OS same-username fallback (/Users/<user> <-> /home/<user>)
-	if homeDir != "" && filepath.IsAbs(cleanPath) {
-		cleanHome := filepath.Clean(homeDir)
-		currentUser := filepath.Base(cleanHome)
-		if currentUser != "" && currentUser != "/" && currentUser != "." {
-			hasHomePrefix := cleanPath == cleanHome || strings.HasPrefix(cleanPath, cleanHome+string(filepath.Separator))
-			if !hasHomePrefix {
-				var rewritten string
-				macPrefix := "/Users/" + currentUser
-				linuxPrefix := "/home/" + currentUser
-				if cleanPath == macPrefix || strings.HasPrefix(cleanPath, macPrefix+"/") {
-					rewritten = filepath.Join(cleanHome, strings.TrimPrefix(strings.TrimPrefix(cleanPath, macPrefix), "/"))
-				} else if cleanPath == linuxPrefix || strings.HasPrefix(cleanPath, linuxPrefix+"/") {
-					rewritten = filepath.Join(cleanHome, strings.TrimPrefix(strings.TrimPrefix(cleanPath, linuxPrefix), "/"))
-				}
-				if rewritten != "" {
-					if _, statErr := os.Stat(cleanPath); statErr != nil {
-						cleanPath = filepath.Clean(rewritten)
-					}
-				}
-			}
-		}
-	}
+	cleanPath = rewriteCrossOSSameUserHome(filepath.Clean(targetPath), homeDir)
 	return rawReq, normReq, cleanPath, nil
 }
 

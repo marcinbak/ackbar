@@ -150,6 +150,48 @@ func TestResolveFilePath_CrossOSHomeFallback(t *testing.T) {
 	}
 }
 
+func TestResolveCwdPath_CrossOSHomeFallback(t *testing.T) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		t.Skip("UserHomeDir not available")
+	}
+	cleanHome := filepath.Clean(homeDir)
+	currentUser := filepath.Base(cleanHome)
+	if currentUser == "" || currentUser == "/" || currentUser == "." {
+		t.Skip("Cannot determine current user from home directory")
+	}
+
+	server := &Server{}
+	sess := &Session{ID: "sess-cross-os-cwd"}
+
+	var altCwd string
+	if strings.HasPrefix(cleanHome, "/home/") {
+		altCwd = "/Users/" + currentUser + "/repo/.worktrees/feat/docs"
+	} else {
+		altCwd = "/home/" + currentUser + "/repo/.worktrees/feat/docs"
+	}
+	expectedCwd := filepath.Join(cleanHome, "repo", ".worktrees", "feat", "docs")
+
+	resolved, err := server.resolveCwdPath(sess, altCwd)
+	if err != nil {
+		t.Fatalf("Failed to resolve cross-OS cwd %q: %v", altCwd, err)
+	}
+	if resolved != expectedCwd {
+		t.Errorf("Expected resolved cwd %q, got %q", expectedCwd, resolved)
+	}
+
+	// Sensitive cross-OS cwd must remain blocked
+	var altSensitiveCwd string
+	if strings.HasPrefix(cleanHome, "/home/") {
+		altSensitiveCwd = "/Users/" + currentUser + "/.ssh"
+	} else {
+		altSensitiveCwd = "/home/" + currentUser + "/.ssh"
+	}
+	if _, err := server.resolveCwdPath(sess, altSensitiveCwd); err == nil {
+		t.Errorf("Expected sensitive cross-OS cwd %q to be blocked", altSensitiveCwd)
+	}
+}
+
 func TestHandleFileContent(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "ackbar-files-serve-*")
 	if err != nil {

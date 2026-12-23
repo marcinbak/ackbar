@@ -45,6 +45,34 @@ class MockEl {
   set innerHTML(v) {
     this._innerHTML = String(v ?? '');
     this.children = [];
+    if (this._innerHTML.includes('media-lightbox-topbar')) {
+      const make = (tag, cls, attrs = {}) => {
+        const el = new MockEl(tag);
+        el.className = cls;
+        for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, val);
+        return el;
+      };
+      const topbar = make('div', 'media-lightbox-topbar');
+      const meta = make('div', 'media-lightbox-meta');
+      meta.appendChild(make('span', 'media-lightbox-kind-icon', { 'data-role': 'kind-icon' }));
+      meta.appendChild(make('span', 'media-lightbox-filename', { 'data-role': 'filename' }));
+      meta.appendChild(make('span', 'media-lightbox-counter', { 'data-role': 'counter' }));
+      const actions = make('div', 'media-lightbox-actions');
+      actions.appendChild(make('button', 'media-lightbox-action-btn', { 'data-action': 'browser' }));
+      actions.appendChild(make('button', 'media-lightbox-action-btn', { 'data-action': 'app' }));
+      actions.appendChild(make('button', 'media-lightbox-close-btn', { 'data-action': 'close' }));
+      topbar.appendChild(meta);
+      topbar.appendChild(actions);
+      const stage = make('div', 'media-lightbox-stage', { 'data-role': 'stage' });
+      stage.appendChild(make('button', 'media-lightbox-nav media-lightbox-prev', { 'data-action': 'prev' }));
+      stage.appendChild(make('div', 'media-lightbox-viewport', { 'data-role': 'viewport' }));
+      stage.appendChild(make('button', 'media-lightbox-nav media-lightbox-next', { 'data-action': 'next' }));
+      this.appendChild(topbar);
+      this.appendChild(stage);
+      this.appendChild(make('div', 'media-lightbox-caption', { 'data-role': 'caption' }));
+      this.appendChild(make('div', 'media-lightbox-strip', { 'data-role': 'strip' }));
+      return;
+    }
     // Parse simple <img src="..." alt="..."> tags for linkifyChatFiles verification
     const imgRegex = /<img\s+[^>]*src="([^"]+)"[^>]*>/gi;
     let m;
@@ -102,6 +130,13 @@ class MockEl {
     return selector.split(',').some(part => {
       const sel = part.trim();
       if (!sel) return false;
+      const attrMatch = sel.match(/^([a-z0-9]*)?\[([^=\]]+)(?:="([^"]*)")?\]$/i);
+      if (attrMatch) {
+        const [, tag, attr, val] = attrMatch;
+        if (tag && this.tagName !== tag.toUpperCase()) return false;
+        if (!this.attributes.has(attr)) return false;
+        return val === undefined ? true : this.attributes.get(attr) === val;
+      }
       if (sel.startsWith('#')) return this.id === sel.slice(1);
       if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
       return this.tagName === sel.toUpperCase();
@@ -151,20 +186,35 @@ globalThis.window.marked = {
   parse: (md) => md.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" />')
 };
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+const docBody = new MockEl('body');
 globalThis.document = {
-  body: new MockEl('body'),
+  body: docBody,
   createElement: (tag) => new MockEl(tag),
-  getElementById: (id) => elementsById.get(id) || null,
+  getElementById: (id) => {
+    if (elementsById.has(id)) return elementsById.get(id);
+    const walk = (n) => {
+      if (n.id === id) return n;
+      for (const c of n.children) {
+        const found = walk(c);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(docBody);
+  },
   querySelector: () => null,
   querySelectorAll: () => [],
-  addEventListener: () => {}
+  addEventListener: () => {},
+  removeEventListener: () => {}
 };
 
 const {
   getDeliverableCwd,
   isImageDeliverable,
+  openImageDeliverableLightbox,
   showDeliverableContentModal
 } = await import('./tasks.js');
+const { getMediaLightboxState, closeMediaLightbox } = await import('./media-lightbox.js');
 
 test('getDeliverableCwd extracts parent directory for POSIX, root, and Windows paths', () => {
   assert.equal(
@@ -179,37 +229,70 @@ test('getDeliverableCwd extracts parent directory for POSIX, root, and Windows p
   assert.equal(getDeliverableCwd(null), '');
 });
 
-test('isImageDeliverable identifies local image deliverables and excludes URLs and non-images', () => {
+test('isImageDeliverable identifies local image deliverables and rejects non-image extensions even for screenshot kind', () => {
   assert.equal(isImageDeliverable({ file_path: '/tmp/shot.webp', kind: 'artifact' }), true);
   assert.equal(isImageDeliverable({ file_path: '/tmp/shot.avif', kind: 'artifact' }), true);
   assert.equal(isImageDeliverable({ file_path: '/tmp/capture', kind: 'screenshot' }), true);
+  assert.equal(isImageDeliverable({ file_path: '/tmp/shot.webp', kind: 'screenshot' }), true);
+  assert.equal(isImageDeliverable({ file_path: '/tmp/report.html', kind: 'screenshot' }), false);
+  assert.equal(isImageDeliverable({ file_path: '/tmp/script.sh', kind: 'screenshot' }), false);
+  assert.equal(isImageDeliverable({ file_path: '/tmp/notes.txt', kind: 'screenshot' }), false);
   assert.equal(isImageDeliverable({ file_path: '/tmp/shot.webp', url: 'https://example.com/shot.webp', kind: 'screenshot' }), false);
   assert.equal(isImageDeliverable({ file_path: '/tmp/spec.md', kind: 'plan' }), false);
   assert.equal(isImageDeliverable({ kind: 'screenshot' }), false);
 });
 
-test('showDeliverableContentModal derives worktree cwd from file_path and passes it to linkifyChatFiles', () => {
+test('showDeliverableContentModal passes cwd only to linkifyChatFiles and not to deliverable file_path external link', () => {
   deliverableMdBodyEl.innerHTML = '<img src="shots/after.webp" alt="After" />';
 
   showDeliverableContentModal({
     title: 'UI Verification',
     host: 'work-host',
-    file_path: '/Users/dev/repo/.worktrees/fix-webp/docs/verify.md',
+    file_path: 'docs/verify.md',
     content_md: '![After](shots/after.webp)'
   });
 
   const card = deliverableMdBodyEl.querySelector('.chat-file-preview-card');
   assert.ok(card, 'Expected relative WebP image inside deliverable modal to render preview card');
   assert.ok(
-    card.dataset.lightboxUrl.includes('cwd=%2FUsers%2Fdev%2Frepo%2F.worktrees%2Ffix-webp%2Fdocs'),
-    `Expected cwd query param in lightboxUrl, got: ${card.dataset.lightboxUrl}`
+    card.dataset.lightboxUrl.includes('cwd=docs'),
+    `Expected cwd=docs in inline image lightboxUrl, got: ${card.dataset.lightboxUrl}`
   );
   assert.ok(
     card.dataset.lightboxUrl.includes('host=work-host'),
     `Expected host query param in lightboxUrl, got: ${card.dataset.lightboxUrl}`
   );
   assert.ok(
-    modalFooterEl.innerHTML.includes('cwd=%2FUsers%2Fdev%2Frepo%2F.worktrees%2Ffix-webp%2Fdocs'),
-    `Expected cwd query param in external link button, got: ${modalFooterEl.innerHTML}`
+    modalFooterEl.innerHTML.includes('path=docs%2Fverify.md'),
+    `Expected deliverable file_path in external link button, got: ${modalFooterEl.innerHTML}`
   );
+  assert.ok(
+    !modalFooterEl.innerHTML.includes('cwd='),
+    `External link for deliverable file_path must not include cwd=, got: ${modalFooterEl.innerHTML}`
+  );
+});
+
+test('openImageDeliverableLightbox opens lightbox without doubling relative file_path cwd', () => {
+  const opened = openImageDeliverableLightbox({
+    title: 'WebP Capture',
+    host: 'work-host',
+    file_path: 'docs/shots/ui.webp',
+    kind: 'screenshot'
+  });
+
+  assert.equal(opened, true);
+  const lb = getMediaLightboxState();
+  assert.equal(lb.isOpen, true);
+  assert.equal(lb.items.length, 1);
+  assert.equal(lb.index, 0);
+  const activeItem = lb.items[0];
+  assert.equal(activeItem.kind, 'image');
+  assert.equal(activeItem.filePath, 'docs/shots/ui.webp');
+  assert.equal(activeItem.filename, 'ui.webp');
+  assert.equal(activeItem.caption, 'WebP Capture');
+  assert.deepEqual(activeItem.session, { host: 'work-host' });
+  assert.ok(activeItem.url.includes('path=docs%2Fshots%2Fui.webp'));
+  assert.ok(!activeItem.url.includes('cwd='), `Lightbox URL must not include cwd=: ${activeItem.url}`);
+
+  closeMediaLightbox();
 });

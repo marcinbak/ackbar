@@ -506,4 +506,23 @@ func TestHandleUploadSniffsExtensionlessWebPAndPreservesBytes(t *testing.T) {
 			t.Errorf("Expected .avif extension, got filename %q", res.Filename)
 		}
 	})
+
+	t.Run("octet-stream html payload is not promoted to .html", func(t *testing.T) {
+		htmlPayload := []byte("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>")
+		req := httptest.NewRequest("POST", "/v1/uploads?host=local&filename=blob", bytes.NewReader(htmlPayload))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		srv.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res UploadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("Failed to parse JSON: %v", err)
+		}
+		defer os.Remove(res.Path)
+		if strings.HasSuffix(res.Filename, ".html") || strings.HasSuffix(res.Filename, ".htm") {
+			t.Errorf("Extensionless octet-stream HTML must not be promoted to HTML, got %q", res.Filename)
+		}
+	})
 }

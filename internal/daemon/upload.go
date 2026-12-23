@@ -50,6 +50,18 @@ var allowedExtensions = map[string]bool{
 	".xml":  true,
 }
 
+// Magic-byte sniffing only assigns inert raster/document extensions so extensionless
+// application/octet-stream payloads are never promoted to active HTML/XML/SVG files.
+var safeSniffedExtensions = map[string]bool{
+	".png":  true,
+	".jpg":  true,
+	".webp": true,
+	".gif":  true,
+	".avif": true,
+	".bmp":  true,
+	".pdf":  true,
+}
+
 var allowedExtensionsList = func() string {
 	exts := make([]string, 0, len(allowedExtensions))
 	for ext := range allowedExtensions {
@@ -135,7 +147,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			fileReader = io.MultiReader(bytes.NewReader(sniffBuf[:n]), fileReader)
 			detected := http.DetectContentType(sniffBuf[:n])
 			if detected != "application/octet-stream" {
-				ext = mimeToKnownExt(detected)
+				if candidate := mimeToKnownExt(detected); safeSniffedExtensions[candidate] {
+					ext = candidate
+				}
 			}
 		}
 		if ext == "" {
