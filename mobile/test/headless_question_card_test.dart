@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:ackbar_mobile/core/models/session.dart';
 import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
+import 'package:ackbar_mobile/core/services/external_url_launcher.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/features/chat/presentation/chat_screen.dart';
 import 'package:ackbar_mobile/features/headless/presentation/headless_question_card.dart';
@@ -491,15 +493,23 @@ void main() {
       expect(find.text(prompt), findsNothing);
       expect(find.textContaining('**'), findsNothing);
 
+      expect(find.byType(SelectionArea), findsOneWidget);
       final mdFinder = find.byType(MarkdownBody);
       expect(mdFinder, findsOneWidget);
       final md = tester.widget<MarkdownBody>(mdFinder);
       expect(md.data, prompt);
       expect(md.softLineBreak, isTrue);
-      expect(md.selectable, isTrue);
+      expect(md.selectable, isFalse);
       expect(
         find.textContaining('database', findRichText: true),
         findsOneWidget,
+      );
+      final richTexts = tester.widgetList<RichText>(
+        find.descendant(of: mdFinder, matching: find.byType(RichText)),
+      );
+      expect(
+        richTexts.any((rt) => rt.text.toPlainText().contains('database')),
+        isTrue,
       );
     });
 
@@ -627,19 +637,93 @@ void main() {
       expect(md.softLineBreak, isTrue);
 
       final renderedPlain = tester
-          .widgetList<SelectableText>(
+          .widgetList<RichText>(
             find.descendant(
               of: mdFinder,
-              matching: find.byType(SelectableText),
+              matching: find.byType(RichText),
             ),
           )
-          .map((st) => st.textSpan?.toPlainText() ?? st.data ?? '')
+          .map((rt) => rt.text.toPlainText())
           .join('\n');
+      expect(find.byType(SelectionArea), findsOneWidget);
       expect(renderedPlain, contains('First line\nSecond line'));
       expect(renderedPlain, contains('alpha'));
       expect(renderedPlain, contains('beta'));
       expect(renderedPlain, contains('Keep timeout under 30s'));
       expect(renderedPlain, isNot(contains('**')));
+    });
+
+    testWidgets(
+        'taps Markdown link inside question card table and opens external URL',
+        (tester) async {
+      final opened = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (url) async {
+          opened.add(url);
+          return true;
+        },
+        clipboardWriter: (_) async {},
+      );
+      final api = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      const tablePrompt = '| Check | Link |\n'
+          '| --- | --- |\n'
+          '| Runbook | [Open Runbook](https://example.com/runbook) |';
+      final blocked = Blocked(
+        kind: BlockKind.question,
+        reason: 'Waiting',
+        since: DateTime.utc(2026, 12, 4),
+        question: tablePrompt,
+        options: const ['Approve'],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            apiClientProvider.overrideWithValue(api),
+            externalUrlLauncherProvider.overrideWithValue(launcher),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: HeadlessQuestionCard(
+                session: _makeBlockedSession(
+                    kind: BlockKind.question, blocked: blocked),
+                blocked: blocked,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final richFinder = find.descendant(
+        of: find.byType(SelectionArea),
+        matching: find.byType(RichText),
+      );
+      var tapped = false;
+      for (final element in richFinder.evaluate()) {
+        final renderObj = element.renderObject;
+        if (renderObj is! RenderParagraph) continue;
+        final plain = renderObj.text.toPlainText();
+        final start = plain.indexOf('Open Runbook');
+        if (start == -1) continue;
+        final boxes = renderObj.getBoxesForSelection(
+          TextSelection(
+            baseOffset: start,
+            extentOffset: start + 'Open Runbook'.length,
+          ),
+        );
+        await tester
+            .tapAt(renderObj.localToGlobal(boxes.first.toRect().center));
+        await tester.pumpAndSettle();
+        tapped = true;
+        break;
+      }
+      expect(tapped, isTrue);
+      expect(tester.takeException(), isNull);
+      expect(opened, ['https://example.com/runbook']);
     });
   });
 

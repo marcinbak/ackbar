@@ -97,12 +97,15 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             when (call.method) {
                 "openExternalUrl" -> {
                     val url = call.argument<String>("url")?.trim()
+                    val allowHttp = call.argument<Boolean>("allowHttp") == true
                     if (url.isNullOrEmpty() || url.length > 4096 || url.any { it.isWhitespace() || it.isISOControl() }) {
                         result.success(false)
                         return@setMethodCallHandler
                     }
                     val uri = Uri.parse(url)
-                    if (uri.scheme?.lowercase(Locale.ROOT) != "https" || uri.host.isNullOrBlank() || !uri.userInfo.isNullOrEmpty()) {
+                    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                    val schemeAllowed = scheme == "https" || (allowHttp && scheme == "http")
+                    if (!schemeAllowed || uri.host.isNullOrBlank() || !uri.userInfo.isNullOrEmpty()) {
                         result.success(false)
                         return@setMethodCallHandler
                     }

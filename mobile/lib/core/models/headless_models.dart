@@ -1,6 +1,6 @@
 import 'session.dart';
 
-bool isSafeHttpsUrl(String? raw) {
+bool _isSafeUrlWithSchemes(String? raw, Set<String> schemes) {
   if (raw == null || raw.isEmpty) return false;
   if (raw != raw.trim()) return false;
   if (raw.length > 4096) return false;
@@ -11,11 +11,16 @@ bool isSafeHttpsUrl(String? raw) {
   if (RegExp(r'\s').hasMatch(raw)) return false;
   final uri = Uri.tryParse(raw);
   if (uri == null) return false;
-  if (uri.scheme.toLowerCase() != 'https') return false;
+  if (!schemes.contains(uri.scheme.toLowerCase())) return false;
   if (uri.host.isEmpty) return false;
   if (uri.userInfo.isNotEmpty) return false;
   return true;
 }
+
+bool isSafeHttpsUrl(String? raw) => _isSafeUrlWithSchemes(raw, const {'https'});
+
+bool isSafeWebUrl(String? raw) =>
+    _isSafeUrlWithSchemes(raw, const {'https', 'http'});
 
 class AuthToolStartResult {
   final String status;

@@ -7,9 +7,11 @@ import '../../../core/models/session.dart';
 import '../../../core/models/transcript.dart';
 import '../../../core/providers/fleet_providers.dart';
 import '../../../core/services/audio_companion_service.dart';
+import '../../../core/services/external_url_launcher.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/utils/markdown_link_handler.dart';
 import '../../../core/widgets/agent_logo.dart';
 import 'transcript_checklist_card.dart';
 import 'transcript_tool_widgets.dart';
@@ -105,6 +107,24 @@ class TranscriptTurnBubble extends ConsumerWidget {
       listBullet: AppTypography.bodyMedium.copyWith(
         color: AppColors.infoCyan,
       ),
+      tableHead: AppTypography.bodyMedium.copyWith(
+        color: Colors.white,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+      ),
+      tableBody: AppTypography.bodyMedium.copyWith(
+        color: AppColors.textPrimary,
+        fontSize: 12.5,
+        height: 1.35,
+      ),
+      tableBorder: TableBorder.all(
+        color: AppColors.outlineSubtle,
+        width: 0.8,
+      ),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      tableCellsDecoration: BoxDecoration(
+        color: AppColors.surfaceHighlight.withOpacity(0.2),
+      ),
     );
   }
 
@@ -113,13 +133,13 @@ class TranscriptTurnBubble extends ConsumerWidget {
     if (message.isSystem) {
       return TranscriptSystemBubble(content: message.content);
     } else if (message.isUser) {
-      return _buildUserBubble(context);
+      return _buildUserBubble(context, ref);
     } else {
       return _buildAssistantBubble(context, ref);
     }
   }
 
-  Widget _buildUserBubble(BuildContext context) {
+  Widget _buildUserBubble(BuildContext context, WidgetRef ref) {
     final timeStr = _formatTimestamp(message.timestamp);
 
     return Align(
@@ -171,11 +191,19 @@ class TranscriptTurnBubble extends ConsumerWidget {
             ),
             const SizedBox(height: 6),
             if (message.content.trim().isNotEmpty)
-              MarkdownBody(
-                data: message.content,
-                selectable: true,
-                softLineBreak: true,
-                styleSheet: _buildMarkdownStyleSheet(context),
+              // Avoid flutter_markdown 0.6.23 onSelectionChanged! crash and gesture conflicts on link-only table cells.
+              SelectionArea(
+                child: MarkdownBody(
+                  data: message.content,
+                  selectable: false,
+                  softLineBreak: true,
+                  styleSheet: _buildMarkdownStyleSheet(context),
+                  onTapLink: (_, href, __) => handleMarkdownLinkTap(
+                    context,
+                    ref.read(externalUrlLauncherProvider),
+                    href,
+                  ),
+                ),
               ),
           ],
         ),
@@ -370,11 +398,19 @@ class TranscriptTurnBubble extends ConsumerWidget {
             ],
             if (message.content.trim().isNotEmpty) ...[
               const SizedBox(height: 10),
-              MarkdownBody(
-                data: message.content,
-                selectable: true,
-                softLineBreak: true,
-                styleSheet: _buildMarkdownStyleSheet(context),
+              // Avoid flutter_markdown 0.6.23 onSelectionChanged! crash and gesture conflicts on link-only table cells.
+              SelectionArea(
+                child: MarkdownBody(
+                  data: message.content,
+                  selectable: false,
+                  softLineBreak: true,
+                  styleSheet: _buildMarkdownStyleSheet(context),
+                  onTapLink: (_, href, __) => handleMarkdownLinkTap(
+                    context,
+                    ref.read(externalUrlLauncherProvider),
+                    href,
+                  ),
+                ),
               ),
             ],
           ],

@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/responsive_breakpoints.dart';
 import '../../../core/models/work_task.dart';
+import '../../../core/services/external_url_launcher.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/utils/markdown_link_handler.dart';
 import '../../../core/widgets/adaptive_side_sheet.dart';
 
 /// Modal dialog displaying hosted Markdown deliverables (plans, retrospectives, review findings)
-class DeliverableMarkdownModal extends StatelessWidget {
+class DeliverableMarkdownModal extends ConsumerWidget {
   final TaskDeliverable deliverable;
 
   const DeliverableMarkdownModal({super.key, required this.deliverable});
@@ -31,7 +34,7 @@ class DeliverableMarkdownModal extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final title = deliverable.title.isNotEmpty
         ? deliverable.title
         : '${deliverable.providerDisplayName} Deliverable';
@@ -87,26 +90,36 @@ class DeliverableMarkdownModal extends StatelessWidget {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.md),
-          child: Markdown(
-            data: content,
-            selectable: true,
-            styleSheet:
-                MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-              p: AppTypography.bodyMedium
-                  .copyWith(color: AppColors.textPrimary),
-              h1: AppTypography.titleLarge.copyWith(color: AppColors.infoCyan),
-              h2: AppTypography.titleMedium
-                  .copyWith(color: AppColors.textPrimary),
-              h3: AppTypography.titleSmall
-                  .copyWith(color: AppColors.textSecondary),
-              code: AppTypography.codeXs.copyWith(
-                backgroundColor: AppColors.surfaceHighlight,
-                color: AppColors.infoCyan,
+          // Avoid flutter_markdown 0.6.23 onSelectionChanged! crash and gesture conflicts on link-only table cells.
+          child: SelectionArea(
+            child: Markdown(
+              data: content,
+              selectable: false,
+              onTapLink: (_, href, __) => handleMarkdownLinkTap(
+                context,
+                ref.read(externalUrlLauncherProvider),
+                href,
               ),
-              codeblockDecoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: AppSpacing.roundedMd,
-                border: Border.all(color: AppColors.outlineSubtle, width: 0.8),
+              styleSheet:
+                  MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+                p: AppTypography.bodyMedium
+                    .copyWith(color: AppColors.textPrimary),
+                h1: AppTypography.titleLarge
+                    .copyWith(color: AppColors.infoCyan),
+                h2: AppTypography.titleMedium
+                    .copyWith(color: AppColors.textPrimary),
+                h3: AppTypography.titleSmall
+                    .copyWith(color: AppColors.textSecondary),
+                code: AppTypography.codeXs.copyWith(
+                  backgroundColor: AppColors.surfaceHighlight,
+                  color: AppColors.infoCyan,
+                ),
+                codeblockDecoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: AppSpacing.roundedMd,
+                  border:
+                      Border.all(color: AppColors.outlineSubtle, width: 0.8),
+                ),
               ),
             ),
           ),

@@ -45,6 +45,34 @@ void main() {
     });
   });
 
+  group('isSafeWebUrl Tests', () {
+    test('accepts valid https and http URLs', () {
+      expect(isSafeWebUrl('https://github.com/org/repo/pull/1'), isTrue);
+      expect(isSafeWebUrl('http://127.0.0.1:8080/docs'), isTrue);
+      expect(isSafeWebUrl('HTTP://example.com/path?a=1'), isTrue);
+    });
+
+    test('rejects non-web schemes', () {
+      expect(isSafeWebUrl('javascript:alert(1)'), isFalse);
+      expect(isSafeWebUrl('file:///etc/passwd'), isFalse);
+      expect(isSafeWebUrl('data:text/html,test'), isFalse);
+      expect(isSafeWebUrl('ftp://example.com/file'), isFalse);
+    });
+
+    test('rejects invalid, untrimmed, userInfo, control, and oversized URLs',
+        () {
+      expect(isSafeWebUrl(null), isFalse);
+      expect(isSafeWebUrl(''), isFalse);
+      expect(isSafeWebUrl(' http://example.com'), isFalse);
+      expect(isSafeWebUrl('http://user:pass@example.com'), isFalse);
+      expect(isSafeWebUrl('http://'), isFalse);
+      expect(isSafeWebUrl('http://example.com/foo bar'), isFalse);
+      expect(isSafeWebUrl('http://example.com/\x00test'), isFalse);
+      expect(isSafeWebUrl('http://example.com/\x7ftest'), isFalse);
+      expect(isSafeWebUrl('http://example.com/?q=${"a" * 4080}'), isFalse);
+    });
+  });
+
   group('BlockKind and Blocked Model Tests', () {
     test('parses all BlockKind variants including auth and rateLimit', () {
       expect(BlockKind.fromString('auth'), BlockKind.auth);
@@ -271,6 +299,64 @@ void main() {
       final outcome = await launcher.launchHttpsUrl('https://safe.com/login');
       expect(outcome, UrlLaunchOutcome.copiedFallback);
       expect(copied, 'https://safe.com/login');
+    });
+
+    test('launchWebUrl allows http and https URLs', () async {
+      final opened = <String>[];
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (u) async {
+          opened.add(u);
+          return true;
+        },
+        clipboardWriter: (t) async {},
+      );
+      expect(
+        await launcher.launchWebUrl('http://127.0.0.1:8080/docs'),
+        UrlLaunchOutcome.openedBrowser,
+      );
+      expect(
+        await launcher.launchWebUrl('https://example.com/status'),
+        UrlLaunchOutcome.openedBrowser,
+      );
+      expect(opened, [
+        'http://127.0.0.1:8080/docs',
+        'https://example.com/status',
+      ]);
+    });
+
+    test('launchWebUrl copies fallback when native opener fails', () async {
+      String? copied;
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (u) async => false,
+        clipboardWriter: (t) async => copied = t,
+      );
+      final outcome = await launcher.launchWebUrl('http://example.com/docs');
+      expect(outcome, UrlLaunchOutcome.copiedFallback);
+      expect(copied, 'http://example.com/docs');
+    });
+
+    test('launchWebUrl rejects unsafe schemes', () async {
+      var opened = false;
+      var copied = false;
+      final launcher = ExternalUrlLauncher(
+        nativeOpener: (_) async {
+          opened = true;
+          return true;
+        },
+        clipboardWriter: (_) async {
+          copied = true;
+        },
+      );
+      expect(
+        await launcher.launchWebUrl('javascript:alert(1)'),
+        UrlLaunchOutcome.rejectedUnsafe,
+      );
+      expect(
+        await launcher.launchWebUrl('file:///etc/passwd'),
+        UrlLaunchOutcome.rejectedUnsafe,
+      );
+      expect(opened, isFalse);
+      expect(copied, isFalse);
     });
   });
 }

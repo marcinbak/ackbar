@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/models/session.dart';
 import '../../../../core/providers/fleet_providers.dart';
+import '../../../../core/services/external_url_launcher.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/theme/app_typography.dart';
+import '../../../../core/utils/markdown_link_handler.dart';
 
 class HeadlessQuestionCard extends ConsumerStatefulWidget {
   final Session session;
@@ -437,6 +439,23 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
       listBullet: base.copyWith(
         color: AppColors.infoCyan,
       ),
+      tableHead: base.copyWith(
+        color: Colors.white,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+      ),
+      tableBody: base.copyWith(
+        fontSize: 12.5,
+        height: 1.35,
+      ),
+      tableBorder: TableBorder.all(
+        color: AppColors.outlineSubtle,
+        width: 0.8,
+      ),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      tableCellsDecoration: BoxDecoration(
+        color: AppColors.surfaceHighlight.withValues(alpha: 0.2),
+      ),
       blockSpacing: 6,
     );
   }
@@ -465,11 +484,19 @@ class _HeadlessQuestionCardState extends ConsumerState<HeadlessQuestionCard> {
           AppSpacing.gapH6,
         ],
         if (q.question.trim().isNotEmpty) ...[
-          MarkdownBody(
-            data: q.question,
-            selectable: true,
-            softLineBreak: true,
-            styleSheet: _buildQuestionMarkdownStyleSheet(context),
+          // Avoid flutter_markdown 0.6.23 onSelectionChanged! crash and gesture conflicts on link-only table cells.
+          SelectionArea(
+            child: MarkdownBody(
+              data: q.question,
+              selectable: false,
+              softLineBreak: true,
+              styleSheet: _buildQuestionMarkdownStyleSheet(context),
+              onTapLink: (_, href, __) => handleMarkdownLinkTap(
+                context,
+                ref.read(externalUrlLauncherProvider),
+                href,
+              ),
+            ),
           ),
           AppSpacing.gapH8,
         ],
