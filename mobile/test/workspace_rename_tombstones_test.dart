@@ -715,6 +715,114 @@ void main() {
     });
 
     test(
+        'reconcileFailedDelete discards response when host is removed or refresh epoch advances',
+        () async {
+      final now = DateTime(2026);
+      final sess = Session(
+        id: 'claude-code:mac:rem-1',
+        agent: 'claude-code',
+        host: 'mac',
+        nativeId: 'rem-1',
+        cwd: '/tmp',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+      );
+      final reconcileCompleter = Completer<List<Session>?>();
+      final deleteFailed = Completer<bool>();
+      var calls = 0;
+      final api = _ControlledFleetApi(
+        sessionsHandler: (_) {
+          calls++;
+          if (calls == 1) return Future.value([sess]);
+          return reconcileCompleter.future;
+        },
+        controlHandler: (_, __, ___) => deleteFailed.future,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'mac',
+          url: 'http://mac.local:7777',
+          createdAt: now,
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      final delFuture = notifier.deleteSession(sess.id);
+      deleteFailed.complete(false);
+      expect(await delFuture, isFalse);
+
+      // Remove host while reconciliation fetch is in flight; stale result must not repopulate state.
+      container.read(hostsListProvider.notifier).setHosts(const []);
+      reconcileCompleter.complete([sess]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container.read(fleetSessionsProvider), isEmpty);
+    });
+
+    test(
+        'WorkspacesNotifier skips fallback active workspace persistence while rerun is queued and discards stale host-list refresh',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final hostARefresh1 = Completer<List<Workspace>?>();
+      var hostACalls = 0;
+      final api = _StubWorkspacesApi((hostUrl) {
+        if (hostUrl.contains('host-a')) {
+          hostACalls++;
+          if (hostACalls == 1) return hostARefresh1.future;
+          return const [Workspace(id: 'ws_a', name: 'Alpha')];
+        }
+        return const [Workspace(id: 'ws_b', name: 'Beta')];
+      });
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(workspacesProvider);
+      container.read(activeWorkspaceIdProvider);
+      final hostsNotifier = container.read(hostsListProvider.notifier);
+      hostsNotifier.setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: DateTime(2026),
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+
+      // Host list changes mid-flight: epoch increments and rerun queues; stale host-a result is discarded.
+      hostsNotifier.setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: DateTime(2026),
+        ),
+        HostRecord(
+          name: 'host-b',
+          url: 'http://host-b.local:7777',
+          createdAt: DateTime(2026),
+        ),
+      ]);
+      hostARefresh1.complete(const [Workspace(id: 'ws_stale', name: 'Stale')]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(container.read(workspacesProvider).map((w) => w.id).toList(),
+          ['ws_a', 'ws_b']);
+      expect(container.read(activeWorkspaceIdProvider), 'ws_a');
+    });
+
+    test(
         'deleteSession failure reconciles via refresh instead of blind snapshot rollback',
         () async {
       final now = DateTime(2026);

@@ -975,6 +975,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       }
       return;
     }
+    final epoch = _refreshEpoch;
     final showDone = _ref.read(fleetShowDoneProvider);
     final remote = await _apiClient.getSessionsOrNull(
       host.url,
@@ -983,7 +984,14 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       includeArchived: false,
       includeDone: showDone,
     );
-    if (!mounted) return;
+    if (!mounted || epoch != _refreshEpoch) return;
+    final hosts = _ref.read(hostsListProvider);
+    final hostStillConfigured = hosts.any(
+      (h) =>
+          h.name.trim().toLowerCase() == host.name.trim().toLowerCase() &&
+          _normalizeHostUrlBase(h.url) == _normalizeHostUrlBase(host.url),
+    );
+    if (!hostStillConfigured) return;
     if (remote == null) {
       if (_findSession(session.id) == null) {
         _upsertSession(session);
@@ -1000,7 +1008,6 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
           (showDone || !s.isDone) &&
           !_isRecentlyDeleted(s),
     );
-    final hosts = _ref.read(hostsListProvider);
     final others = state.where(
       (s) => !sessionBelongsToHost(s, host, hosts.length, allHosts: hosts),
     );

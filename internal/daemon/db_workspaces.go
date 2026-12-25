@@ -1259,19 +1259,27 @@ func (m hierarchyMaps) findSubprojectByName(projectID, name string) string {
 	return match
 }
 
+func splitNonEmptyPathSegments(raw string) []string {
+	var parts []string
+	for _, seg := range strings.Split(raw, "/") {
+		if t := strings.TrimSpace(seg); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return parts
+}
+
 func mergeProjectedNodePath(existingNodePath, canonicalPath string) string {
-	if canonicalPath == "" {
+	canonParts := splitNonEmptyPathSegments(canonicalPath)
+	if len(canonParts) == 0 {
 		return existingNodePath
 	}
-	if existingNodePath == "" {
-		return canonicalPath
-	}
-	canonParts := strings.Split(canonicalPath, "/")
-	existingParts := strings.Split(existingNodePath, "/")
+	canonical := strings.Join(canonParts, "/")
+	existingParts := splitNonEmptyPathSegments(existingNodePath)
 	if len(existingParts) > len(canonParts) {
-		return canonicalPath + "/" + strings.Join(existingParts[len(canonParts):], "/")
+		return canonical + "/" + strings.Join(existingParts[len(canonParts):], "/")
 	}
-	return canonicalPath
+	return canonical
 }
 
 func (d *DB) loadHierarchyMaps() (hierarchyMaps, error) {

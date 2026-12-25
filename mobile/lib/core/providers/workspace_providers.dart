@@ -69,6 +69,7 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
         _workspacesByHost.clear();
         if (mounted) state = const [];
       } else if (didHostsConnectionChange(prev, next)) {
+        _refreshEpoch++;
         refreshWorkspaces();
       }
     });
@@ -180,6 +181,7 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
     final resolved = resolveActiveWorkspace(sorted, preferredId);
     if (resolved != null &&
         resolved.id != preferredId &&
+        !_rerunRequested &&
         (allHostsSucceeded || preferredId == null || preferredId.isEmpty)) {
       await _ref
           .read(activeWorkspaceIdProvider.notifier)

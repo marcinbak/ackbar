@@ -351,6 +351,29 @@ func TestSessionTombstoneGuards(t *testing.T) {
 	if skip, kill := srv.evaluateDeletedTmuxTarget("antigravity", "local", "ackbar-antigravity-temp-agy-del", "temp-agy-del", "real-agy-del"); !skip || !kill {
 		t.Fatalf("evaluateDeletedTmuxTarget managed = (skip=%v, kill=%v), want (true, true)", skip, kill)
 	}
+
+	// SaveSession refuses updating an existing row whose persisted old_id is tombstoned even when incoming s.OldID is empty.
+	if _, err := db.db.Exec(`INSERT INTO sessions (id, agent, host, native_id, old_id, cwd, roots, project_key, state, activity, started_at, last_event_at, managed, tmux_name, pid, archived) VALUES (?, 'claude-code', 'local', 'live-native-existing', ?, '', '[]', '', 0, 'before', ?, ?, 1, '', 0, 0)`, "claude-code:local:existing-old-id", sess.OldID, now, now); err != nil {
+		t.Fatalf("insert existing old_id row failed: %v", err)
+	}
+	if err := db.SaveSession(&Session{
+		ID:          "claude-code:local:existing-old-id",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "live-native-existing",
+		Activity:    "after-should-skip",
+		StartedAt:   now,
+		LastEventAt: now,
+	}); err != nil {
+		t.Fatalf("SaveSession existing tombstoned OldID returned error: %v", err)
+	}
+	var persistedActivity string
+	if err := db.db.QueryRow(`SELECT activity FROM sessions WHERE id = ?`, "claude-code:local:existing-old-id").Scan(&persistedActivity); err != nil {
+		t.Fatalf("query existing old_id activity: %v", err)
+	}
+	if persistedActivity != "before" {
+		t.Fatalf("SaveSession updated row with tombstoned existing.OldID: activity=%q, want %q", persistedActivity, "before")
+	}
 }
 
 func TestHierarchyPartialFKPreservesTrailingSegments(t *testing.T) {
@@ -456,5 +479,13 @@ func TestHierarchyPartialFKPreservesTrailingSegments(t *testing.T) {
 	}
 	if got, _ := db.GetSession(projOnly.ID); got == nil || got.NodePath != "Keeper/new-app/scratch" {
 		t.Fatalf("GetSession stale trailing segment = %+v, want Keeper/new-app/scratch", got)
+	}
+
+	// Leading/trailing/double slashes are normalized so empty segments do not distort depth.
+	if got := mergeProjectedNodePath("/OldWS/old-app", "Keeper/new-app"); got != "Keeper/new-app" {
+		t.Fatalf("mergeProjectedNodePath leading slash = %q, want Keeper/new-app", got)
+	}
+	if got := mergeProjectedNodePath("/OldWS//old-app/scratch/", "Keeper/new-app"); got != "Keeper/new-app/scratch" {
+		t.Fatalf("mergeProjectedNodePath double slash trailing = %q, want Keeper/new-app/scratch", got)
 	}
 }

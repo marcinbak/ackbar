@@ -539,6 +539,9 @@ func (d *DB) SaveSession(s *Session) error {
 		if s.OldID == "" && existing.OldID != "" {
 			s.OldID = existing.OldID
 		}
+		if s.OldID != "" && d.IsSessionDeleted(s.OldID) {
+			return nil
+		}
 	}
 
 	if s.CustomTitle != "" {
