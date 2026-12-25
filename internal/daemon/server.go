@@ -946,14 +946,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) broadcast(sess *Session) {
+	s.broadcastInternal(sess, true)
+}
+
+func (s *Server) broadcastProjected(sess *Session) {
+	s.broadcastInternal(sess, false)
+}
+
+func (s *Server) broadcastInternal(sess *Session, projectPath bool) {
 	if sess == nil {
 		return
 	}
 	// Invariant: broadcast clones sess to populate resolved_model without racing concurrent callers or DB saves
 	sessCopy := *sess
-	if !sessCopy.Deleted && s.db != nil && (sessCopy.WorkspaceID != "" || sessCopy.ProjectID != "" || sessCopy.SubprojectID != "") {
+	if projectPath && !sessCopy.Deleted && s.db != nil && (sessCopy.WorkspaceID != "" || sessCopy.ProjectID != "" || sessCopy.SubprojectID != "") {
 		if canonical := s.db.ResolveHierarchyNodePath(sessCopy.WorkspaceID, sessCopy.ProjectID, sessCopy.SubprojectID); canonical != "" {
-			sessCopy.NodePath = canonical
+			sessCopy.NodePath = mergeProjectedNodePath(sessCopy.NodePath, canonical)
 		}
 	}
 	s.populateResolvedModel(&sessCopy)

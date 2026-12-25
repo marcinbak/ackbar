@@ -47,7 +47,7 @@ func (s *Server) broadcastHierarchySessions(workspaceID, projectID, subprojectID
 		if (subprojectID != "" && sess.SubprojectID == subprojectID) ||
 			(subprojectID == "" && projectID != "" && sess.ProjectID == projectID) ||
 			(subprojectID == "" && projectID == "" && workspaceID != "" && sess.WorkspaceID == workspaceID) {
-			s.broadcast(sess)
+			s.broadcastProjected(sess)
 		}
 	}
 }

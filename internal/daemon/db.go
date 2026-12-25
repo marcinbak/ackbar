@@ -490,7 +490,9 @@ func (d *DB) Close() error {
 }
 
 func (d *DB) SaveSession(s *Session) error {
-	if (s.ID != "" && d.IsSessionDeleted(s.ID)) || (s.NativeID != "" && d.IsSessionDeleted(s.NativeID)) {
+	if (s.ID != "" && d.IsSessionDeleted(s.ID)) ||
+		(s.NativeID != "" && d.IsSessionDeleted(s.NativeID)) ||
+		(s.OldID != "" && d.IsSessionDeleted(s.OldID)) {
 		return nil
 	}
 	rootsJSON, err := json.Marshal(s.Roots)
@@ -903,7 +905,7 @@ func (d *DB) GetSession(id string) (*Session, error) {
 	sess, err := scanSingleSessionRow(d.db.QueryRow(query, id, id, nativeCandidate))
 	if err == nil && sess != nil && (sess.WorkspaceID != "" || sess.ProjectID != "" || sess.SubprojectID != "") {
 		if canonical := d.ResolveHierarchyNodePath(sess.WorkspaceID, sess.ProjectID, sess.SubprojectID); canonical != "" {
-			sess.NodePath = canonical
+			sess.NodePath = mergeProjectedNodePath(sess.NodePath, canonical)
 		}
 	}
 	return sess, err
@@ -999,6 +1001,7 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 	conditions := []string{
 		"id NOT IN (SELECT id FROM deleted_sessions)",
 		"(COALESCE(native_id, '') = '' OR native_id NOT IN (SELECT id FROM deleted_sessions))",
+		"(COALESCE(old_id, '') = '' OR old_id NOT IN (SELECT id FROM deleted_sessions))",
 	}
 	if !includeArchived {
 		conditions = append(conditions, "COALESCE(archived, 0) = 0")

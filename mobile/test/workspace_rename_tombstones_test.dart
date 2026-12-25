@@ -43,7 +43,7 @@ class _FakeSSEClient extends SSEClient {
 }
 
 class _StubWorkspacesApi extends ApiClient {
-  List<Workspace>? Function(String hostUrl) handler;
+  FutureOr<List<Workspace>?> Function(String hostUrl) handler;
   int calls = 0;
 
   _StubWorkspacesApi(this.handler);
@@ -55,7 +55,7 @@ class _StubWorkspacesApi extends ApiClient {
     bool includeTree = true,
   }) async {
     calls++;
-    return handler(hostUrl);
+    return await handler(hostUrl);
   }
 }
 
@@ -314,6 +314,7 @@ void main() {
       final otherHostSameNative = sess.copyWith(
         id: 'claude-code:linux:del-1',
         host: 'linux',
+        oldId: '',
       );
       final unrelated = Session(
         id: 'claude-code:mac:keep-1',
@@ -357,13 +358,360 @@ void main() {
         [otherHostSameNative.id, unrelated.id],
       );
 
-      // In-flight refresh resolves with the pre-delete snapshot.
-      refreshCompleter.complete([sess, unrelated]);
+      // In-flight refresh resolves with the pre-delete snapshot; same nativeId on another host survives.
+      refreshCompleter.complete([sess, otherHostSameNative, unrelated]);
       await refreshFuture;
       expect(
         container.read(fleetSessionsProvider).map((s) => s.id).toList(),
-        [unrelated.id],
+        [otherHostSameNative.id, unrelated.id],
       );
+
+      // Late non-deleted SSE event for recently deleted session is dropped; other host/agent passes.
+      notifier.upsertSession(sess.copyWith(activity: 'Late SSE'));
+      notifier.upsertSession(otherHostSameNative.copyWith(activity: 'Other'));
+      expect(
+        container.read(fleetSessionsProvider).map((s) => s.id).toList(),
+        [otherHostSameNative.id, unrelated.id],
+      );
+      expect(
+        container
+            .read(fleetSessionsProvider)
+            .firstWhere((s) => s.id == otherHostSameNative.id)
+            .activity,
+        'Other',
+      );
+    });
+
+    test(
+        'partial multi-host workspace refresh preserves cached host, avoids overwriting persisted active ID, and coalesces SSE bursts',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        activeWorkspaceStorageKey: 'ws_b',
+      });
+      var hostACalls = 0;
+      var hostBCalls = 0;
+      final hostACompleter = Completer<List<Workspace>?>();
+      var failHostB = false;
+      final api = _StubWorkspacesApi((hostUrl) {
+        if (hostUrl.contains('host-a')) {
+          hostACalls++;
+          if (hostACalls == 1) return hostACompleter.future;
+          return const [Workspace(id: 'ws_a', name: 'Alpha')];
+        }
+        hostBCalls++;
+        if (failHostB) return null;
+        return const [Workspace(id: 'ws_b', name: 'Beta')];
+      });
+      final sse = _FakeSSEClient();
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(sse),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(workspacesProvider);
+      container.read(activeWorkspaceIdProvider);
+      container.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: DateTime(2026),
+        ),
+        HostRecord(
+          name: 'host-b',
+          url: 'http://host-b.local:7777',
+          createdAt: DateTime(2026),
+        ),
+      ]);
+
+      // Burst of rapid SSE events while first refresh is in flight coalesces to one rerun.
+      sse.workspacesCtrl.add(null);
+      sse.workspacesCtrl.add(null);
+      sse.workspacesCtrl.add(null);
+      await Future<void>.delayed(Duration.zero);
+      hostACompleter.complete(const [Workspace(id: 'ws_a', name: 'Alpha')]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(hostACalls, 2);
+      expect(hostBCalls, 2);
+      expect(container.read(workspacesProvider).map((w) => w.id).toList(),
+          ['ws_a', 'ws_b']);
+      expect(container.read(activeWorkspaceIdProvider), 'ws_b');
+
+      // Partial failure on host-b preserves cached ws_b and persisted active ID.
+      failHostB = true;
+      await container.read(workspacesProvider.notifier).refreshWorkspaces();
+      expect(container.read(workspacesProvider).map((w) => w.id).toList(),
+          ['ws_a', 'ws_b']);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(activeWorkspaceStorageKey), 'ws_b');
+
+      // Cold start partial failure does not overwrite persisted ws_b with fallback ws_a.
+      final coldApi = _StubWorkspacesApi((hostUrl) {
+        if (hostUrl.contains('host-a')) {
+          return const [Workspace(id: 'ws_a', name: 'Alpha')];
+        }
+        return null;
+      });
+      final coldContainer = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(coldApi),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(coldContainer.dispose);
+      coldContainer.read(workspacesProvider);
+      coldContainer.read(activeWorkspaceIdProvider);
+      coldContainer.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: DateTime(2026),
+        ),
+        HostRecord(
+          name: 'host-b',
+          url: 'http://host-b.local:7777',
+          createdAt: DateTime(2026),
+        ),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(coldContainer.read(activeWorkspaceIdProvider), 'ws_b');
+      expect(prefs.getString(activeWorkspaceStorageKey), 'ws_b');
+    });
+
+    test('fleetTreeProvider preserves trailing unregistered segments', () {
+      const ws = Workspace(
+        id: 'ws_1',
+        name: 'KeeperV2',
+        projects: [
+          WorkspaceProject(
+            id: 'prj_1',
+            workspaceId: 'ws_1',
+            name: 'new-app',
+          ),
+        ],
+      );
+      final now = DateTime(2026);
+      final projTrailing = Session(
+        id: 'claude-code:mac:pt-1',
+        agent: 'claude-code',
+        host: 'mac',
+        nativeId: 'pt-1',
+        cwd: '/work/dk',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+        nodePath: 'DungeonKeeper/old-app/scratch',
+        workspaceId: 'ws_1',
+        projectId: 'prj_1',
+      );
+      final wsTrailing = Session(
+        id: 'claude-code:mac:wt-1',
+        agent: 'claude-code',
+        host: 'mac',
+        nativeId: 'wt-1',
+        cwd: '/work/dk',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+        nodePath: 'DungeonKeeper/sandbox',
+        workspaceId: 'ws_1',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          workspacesProvider.overrideWith((ref) {
+            final n = WorkspacesNotifier(ref.read(apiClientProvider), ref);
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            n.state = const [ws];
+            return n;
+          }),
+          fleetSessionsProvider.overrideWith((ref) {
+            final n = FleetSessionsNotifier(ref.read(apiClientProvider), ref);
+            n.setSessions([projTrailing, wsTrailing]);
+            return n;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final tree = container.read(fleetTreeProvider);
+      expect(tree.map((n) => n.path).toList(),
+          ['KeeperV2/new-app', 'KeeperV2/sandbox']);
+      expect(tree.first.children.single.path, 'KeeperV2/new-app/scratch');
+      expect(
+          tree.first.children.single.manualSessions.single.id, projTrailing.id);
+      expect(tree.last.manualSessions.single.id, wsTrailing.id);
+    });
+
+    test(
+        'multi-port host disambiguation and unmatched host fail-safe on delete',
+        () async {
+      final tunnelA = HostRecord(
+        name: 'tunnel-a',
+        url: 'http://127.0.0.1:7777',
+        createdAt: DateTime(2026),
+      );
+      final tunnelB = HostRecord(
+        name: 'tunnel-b',
+        url: 'http://127.0.0.1:7778',
+        createdAt: DateTime(2026),
+      );
+      final hosts = [tunnelA, tunnelB];
+      Session makeSession(String host) => Session(
+            id: 's-$host',
+            agent: 'claude-code',
+            host: host,
+            nativeId: 'n1',
+            cwd: '/tmp',
+            state: SessionState.idle,
+            startedAt: DateTime(2026),
+            lastEventAt: DateTime(2026),
+          );
+
+      expect(
+          sessionBelongsToHost(makeSession('127.0.0.1'), tunnelA, 2,
+              allHosts: hosts),
+          isFalse);
+      expect(
+          sessionBelongsToHost(makeSession('127.0.0.1'), tunnelB, 2,
+              allHosts: hosts),
+          isFalse);
+      expect(
+          sessionBelongsToHost(makeSession('127.0.0.1:7777'), tunnelA, 2,
+              allHosts: hosts),
+          isTrue);
+      expect(
+          sessionBelongsToHost(makeSession('127.0.0.1:7778'), tunnelB, 2,
+              allHosts: hosts),
+          isTrue);
+
+      final controlCalls = <String>[];
+      final api = _ControlledFleetApi(
+        sessionsHandler: (_) async => const [],
+        controlHandler: (hostUrl, _, __) async {
+          controlCalls.add(hostUrl);
+          return true;
+        },
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts(hosts);
+      await Future<void>.delayed(Duration.zero);
+      final orphan = makeSession('unknown-host');
+      container.read(fleetSessionsProvider.notifier).setSessions([orphan]);
+
+      final ok = await container
+          .read(fleetSessionsProvider.notifier)
+          .deleteSession(orphan.id);
+      expect(ok, isFalse);
+      expect(controlCalls, isEmpty);
+      expect(container.read(fleetSessionsProvider).single.id, orphan.id);
+    });
+
+    test(
+        'deleteSession failure restores local snapshot when target host is unreachable',
+        () async {
+      final now = DateTime(2026);
+      final sess = Session(
+        id: 'claude-code:mac:off-1',
+        agent: 'claude-code',
+        host: 'mac',
+        nativeId: 'off-1',
+        cwd: '/tmp',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+      );
+      final api = _ControlledFleetApi(
+        sessionsHandler: (_) async => null,
+        controlHandler: (_, __, ___) async => false,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'mac',
+          url: 'http://mac.local:7777',
+          createdAt: now,
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      container.read(fleetSessionsProvider.notifier).setSessions([sess]);
+
+      final ok = await container
+          .read(fleetSessionsProvider.notifier)
+          .deleteSession(sess.id);
+      expect(ok, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container.read(fleetSessionsProvider).single.id, sess.id);
+    });
+
+    test(
+        'deleteSession failure invalidates stale in-flight refresh and applies authoritative server list',
+        () async {
+      final now = DateTime(2026);
+      final sess = Session(
+        id: 'claude-code:mac:race-1',
+        agent: 'claude-code',
+        host: 'mac',
+        nativeId: 'race-1',
+        cwd: '/tmp',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+      );
+      final staleRefresh = Completer<List<Session>?>();
+      var callCount = 0;
+      final api = _ControlledFleetApi(
+        sessionsHandler: (_) {
+          callCount++;
+          if (callCount == 1) return staleRefresh.future;
+          return Future.value(const []);
+        },
+        controlHandler: (_, __, ___) async => false,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'mac',
+          url: 'http://mac.local:7777',
+          createdAt: now,
+        ),
+      ]);
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      notifier.setSessions([sess]);
+
+      final inFlight = notifier.refreshSessions();
+      final ok = await notifier.deleteSession(sess.id);
+      expect(ok, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container.read(fleetSessionsProvider), isEmpty);
+
+      // Late pre-delete refresh must not resurrect sess after reconciliation bumped epoch.
+      staleRefresh.complete([sess]);
+      await inFlight;
+      expect(container.read(fleetSessionsProvider), isEmpty);
     });
 
     test(

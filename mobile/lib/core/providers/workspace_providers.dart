@@ -55,11 +55,18 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
   ProviderSubscription<List<HostRecord>>? _hostsSub;
   StreamSubscription<void>? _sseWorkspacesSub;
   int _refreshEpoch = 0;
+  final Map<String, List<Workspace>> _workspacesByHost = {};
+  Future<void>? _inFlightRefresh;
+  bool _rerunRequested = false;
+
+  String _hostCacheKey(HostRecord host) => '${host.name}|${host.url.trim()}';
 
   WorkspacesNotifier(this._api, this._ref) : super(const []) {
     _hostsSub = _ref.listen<List<HostRecord>>(hostsListProvider, (prev, next) {
       if (next.isEmpty) {
         _refreshEpoch++;
+        _rerunRequested = false;
+        _workspacesByHost.clear();
         if (mounted) state = const [];
       } else if (didHostsConnectionChange(prev, next)) {
         refreshWorkspaces();
@@ -79,49 +86,91 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
   @override
   void dispose() {
     _refreshEpoch++;
+    _rerunRequested = false;
     _hostsSub?.close();
     _sseWorkspacesSub?.cancel();
     super.dispose();
   }
 
-  Future<void> refreshWorkspaces() async {
+  Future<void> refreshWorkspaces() {
+    if (_inFlightRefresh != null) {
+      _rerunRequested = true;
+      return _inFlightRefresh!;
+    }
+    final future = _runRefreshLoop();
+    _inFlightRefresh = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightRefresh, future)) {
+        _inFlightRefresh = null;
+      }
+    });
+  }
+
+  Future<void> _runRefreshLoop() async {
+    do {
+      _rerunRequested = false;
+      await _doRefreshWorkspaces();
+    } while (_rerunRequested && mounted);
+  }
+
+  Future<void> _doRefreshWorkspaces() async {
     final hosts = _ref.read(hostsListProvider);
     if (hosts.isEmpty) {
       _refreshEpoch++;
+      _workspacesByHost.clear();
       if (mounted) state = const [];
       return;
     }
 
     final epoch = ++_refreshEpoch;
-    final merged = <String, Workspace>{};
+    final activeKeys = hosts.map(_hostCacheKey).toSet();
+    _workspacesByHost.removeWhere((k, _) => !activeKeys.contains(k));
+
     var anyHostSucceeded = false;
+    var allHostsSucceeded = true;
+    final fetched = <String, List<Workspace>>{};
     final loadPrefsFuture =
         _ref.read(activeWorkspaceIdProvider.notifier).ensureLoaded();
     await Future.wait([
       loadPrefsFuture,
       ...hosts.map((host) async {
-        if (host.url.isEmpty) return;
+        if (host.url.isEmpty) {
+          allHostsSucceeded = false;
+          return;
+        }
         final list = await _api.getWorkspacesOrNull(
           host.url,
           authToken: host.authToken,
         );
-        if (list == null) return;
-        anyHostSucceeded = true;
-        for (final ws in list) {
-          if (ws.id.isEmpty) continue;
-          final existing = merged[ws.id];
-          if (existing == null ||
-              (ws.updatedAt != null &&
-                  (existing.updatedAt == null ||
-                      ws.updatedAt!.isAfter(existing.updatedAt!)))) {
-            merged[ws.id] = ws;
-          }
+        if (list == null) {
+          allHostsSucceeded = false;
+          return;
         }
+        anyHostSucceeded = true;
+        fetched[_hostCacheKey(host)] = list;
       }),
     ]);
 
     if (!mounted || epoch != _refreshEpoch) return;
     if (!anyHostSucceeded) return;
+
+    for (final entry in fetched.entries) {
+      _workspacesByHost[entry.key] = entry.value;
+    }
+
+    final merged = <String, Workspace>{};
+    for (final hostList in _workspacesByHost.values) {
+      for (final ws in hostList) {
+        if (ws.id.isEmpty) continue;
+        final existing = merged[ws.id];
+        if (existing == null ||
+            (ws.updatedAt != null &&
+                (existing.updatedAt == null ||
+                    ws.updatedAt!.isAfter(existing.updatedAt!)))) {
+          merged[ws.id] = ws;
+        }
+      }
+    }
 
     final sorted = merged.values.toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
@@ -129,7 +178,9 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
 
     final preferredId = _ref.read(activeWorkspaceIdProvider);
     final resolved = resolveActiveWorkspace(sorted, preferredId);
-    if (resolved != null && resolved.id != preferredId) {
+    if (resolved != null &&
+        resolved.id != preferredId &&
+        (allHostsSucceeded || preferredId == null || preferredId.isEmpty)) {
       await _ref
           .read(activeWorkspaceIdProvider.notifier)
           .setActiveWorkspaceId(resolved.id);

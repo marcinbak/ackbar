@@ -1135,40 +1135,67 @@ type hierarchyMaps struct {
 	subs    map[string]hierarchySubEntry
 }
 
-func loadHierarchyMaps(q hierarchyQuerier) hierarchyMaps {
+func loadHierarchyMaps(q hierarchyQuerier) (hierarchyMaps, error) {
 	m := hierarchyMaps{
 		wsNames: make(map[string]string),
 		projs:   make(map[string]hierarchyProjEntry),
 		subs:    make(map[string]hierarchySubEntry),
 	}
-	if rows, err := q.Query(`SELECT id, name FROM workspaces WHERE deleted_at IS NULL;`); err == nil {
-		for rows.Next() {
-			var id, name string
-			if err := rows.Scan(&id, &name); err == nil {
-				m.wsNames[id] = name
-			}
-		}
-		rows.Close()
+	rows, err := q.Query(`SELECT id, name FROM workspaces WHERE deleted_at IS NULL;`)
+	if err != nil {
+		return hierarchyMaps{}, fmt.Errorf("load workspaces map: %w", err)
 	}
-	if rows, err := q.Query(`SELECT id, workspace_id, name FROM projects WHERE deleted_at IS NULL;`); err == nil {
-		for rows.Next() {
-			var id, wsID, name string
-			if err := rows.Scan(&id, &wsID, &name); err == nil {
-				m.projs[id] = hierarchyProjEntry{workspaceID: wsID, name: name}
-			}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return hierarchyMaps{}, fmt.Errorf("scan workspace map row: %w", err)
 		}
-		rows.Close()
+		m.wsNames[id] = name
 	}
-	if rows, err := q.Query(`SELECT id, project_id, name FROM subprojects WHERE deleted_at IS NULL;`); err == nil {
-		for rows.Next() {
-			var id, projID, name string
-			if err := rows.Scan(&id, &projID, &name); err == nil {
-				m.subs[id] = hierarchySubEntry{projectID: projID, name: name}
-			}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return hierarchyMaps{}, fmt.Errorf("iterate workspaces map: %w", err)
+	}
+	rows.Close()
+
+	rows, err = q.Query(`SELECT id, workspace_id, name FROM projects WHERE deleted_at IS NULL;`)
+	if err != nil {
+		return hierarchyMaps{}, fmt.Errorf("load projects map: %w", err)
+	}
+	for rows.Next() {
+		var id, wsID, name string
+		if err := rows.Scan(&id, &wsID, &name); err != nil {
+			rows.Close()
+			return hierarchyMaps{}, fmt.Errorf("scan project map row: %w", err)
 		}
-		rows.Close()
+		m.projs[id] = hierarchyProjEntry{workspaceID: wsID, name: name}
 	}
-	return m
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return hierarchyMaps{}, fmt.Errorf("iterate projects map: %w", err)
+	}
+	rows.Close()
+
+	rows, err = q.Query(`SELECT id, project_id, name FROM subprojects WHERE deleted_at IS NULL;`)
+	if err != nil {
+		return hierarchyMaps{}, fmt.Errorf("load subprojects map: %w", err)
+	}
+	for rows.Next() {
+		var id, projID, name string
+		if err := rows.Scan(&id, &projID, &name); err != nil {
+			rows.Close()
+			return hierarchyMaps{}, fmt.Errorf("scan subproject map row: %w", err)
+		}
+		m.subs[id] = hierarchySubEntry{projectID: projID, name: name}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return hierarchyMaps{}, fmt.Errorf("iterate subprojects map: %w", err)
+	}
+	rows.Close()
+
+	return m, nil
 }
 
 func (m hierarchyMaps) resolve(workspaceID, projectID, subprojectID string) string {
@@ -1232,9 +1259,24 @@ func (m hierarchyMaps) findSubprojectByName(projectID, name string) string {
 	return match
 }
 
-func (d *DB) loadHierarchyMaps() hierarchyMaps {
+func mergeProjectedNodePath(existingNodePath, canonicalPath string) string {
+	if canonicalPath == "" {
+		return existingNodePath
+	}
+	if existingNodePath == "" {
+		return canonicalPath
+	}
+	canonParts := strings.Split(canonicalPath, "/")
+	existingParts := strings.Split(existingNodePath, "/")
+	if len(existingParts) > len(canonParts) {
+		return canonicalPath + "/" + strings.Join(existingParts[len(canonParts):], "/")
+	}
+	return canonicalPath
+}
+
+func (d *DB) loadHierarchyMaps() (hierarchyMaps, error) {
 	if d == nil || d.db == nil {
-		return hierarchyMaps{}
+		return hierarchyMaps{}, nil
 	}
 	return loadHierarchyMaps(d.db)
 }
@@ -1253,13 +1295,16 @@ func (d *DB) projectSessionNodePaths(sessions []*Session) {
 	if !hasHierarchyFK {
 		return
 	}
-	maps := d.loadHierarchyMaps()
+	maps, err := d.loadHierarchyMaps()
+	if err != nil {
+		return
+	}
 	for _, s := range sessions {
 		if s == nil || (s.WorkspaceID == "" && s.ProjectID == "" && s.SubprojectID == "") {
 			continue
 		}
 		if canonical := maps.resolve(s.WorkspaceID, s.ProjectID, s.SubprojectID); canonical != "" {
-			s.NodePath = canonical
+			s.NodePath = mergeProjectedNodePath(s.NodePath, canonical)
 		}
 	}
 }
@@ -1285,9 +1330,11 @@ func replaceHierarchyPathPrefix(fullPath, oldPath, newPath string) (string, bool
 }
 
 func cascadeRenameSessionsTx(tx *sql.Tx, scope, wsID, projID, subID, oldPath, newPath string, now time.Time) error {
-	maps := loadHierarchyMaps(tx)
+	maps, err := loadHierarchyMaps(tx)
+	if err != nil {
+		return err
+	}
 	var rows *sql.Rows
-	var err error
 	switch scope {
 	case "workspace":
 		rows, err = tx.Query(`
@@ -1374,7 +1421,7 @@ func cascadeRenameSessionsTx(tx *sql.Tx, scope, wsID, projID, subID, oldPath, ne
 
 		canonical := maps.resolve(nextWS, nextProj, nextSub)
 		if canonical != "" && (nextPath == "" || (scope == "subproject" && r.subID == subID) || (scope == "project" && r.projID == projID) || (scope == "workspace" && r.wsID == wsID)) {
-			nextPath = canonical
+			nextPath = mergeProjectedNodePath(nextPath, canonical)
 		}
 		if nextPath != r.nodePath || nextWS != r.wsID || nextProj != r.projID || nextSub != r.subID {
 			if _, err := tx.Exec(`UPDATE sessions SET node_path = ?, workspace_id = ?, project_id = ?, subproject_id = ?, metadata_updated_at = ? WHERE id = ?;`, nextPath, nextWS, nextProj, nextSub, now, r.id); err != nil {

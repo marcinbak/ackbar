@@ -242,16 +242,21 @@ WorkspaceHierarchyTarget resolveWorkspaceHierarchyTarget(
       for (final proj in ws.projects) {
         if (proj.id == rawProjId) {
           WorkspaceSubproject? sub;
+          var extra = const <String>[];
           if (parts.length >= 3) {
             sub = findSub(proj, parts[2]);
+            extra = sub != null ? parts.sublist(3) : parts.sublist(2);
           }
           return WorkspaceHierarchyTarget(
             workspaceId: ws.id,
             projectId: proj.id,
             subprojectId: sub?.id ?? '',
-            nodePath: sub != null
-                ? '${ws.name}/${proj.name}/${sub.name}'
-                : '${ws.name}/${proj.name}',
+            nodePath: [
+              ws.name,
+              proj.name,
+              if (sub != null) sub.name,
+              ...extra,
+            ].join('/'),
           );
         }
       }
@@ -276,7 +281,11 @@ WorkspaceHierarchyTarget resolveWorkspaceHierarchyTarget(
           final pathParts = <String>[
             ws.name,
             proj.name,
-            if (sub != null) sub.name else ...tail.skip(1),
+            if (sub != null) ...[
+              sub.name,
+              ...tail.skip(2),
+            ] else
+              ...tail.skip(1),
           ];
           return WorkspaceHierarchyTarget(
             workspaceId: ws.id,
@@ -287,7 +296,12 @@ WorkspaceHierarchyTarget resolveWorkspaceHierarchyTarget(
         }
         return WorkspaceHierarchyTarget(
           workspaceId: ws.id,
-          nodePath: parts.isNotEmpty ? parts.join('/') : ws.name,
+          nodePath: parts.length >= 2
+              ? [
+                  ws.name,
+                  ...(matchesPrefix ? rel : parts.sublist(1)),
+                ].join('/')
+              : ws.name,
         );
       }
     }

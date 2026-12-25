@@ -295,6 +295,28 @@ func TestSessionTombstoneGuards(t *testing.T) {
 		t.Fatalf("resolveOrAdoptHookSession accepted session row with tombstoned native_id: %+v", got)
 	}
 
+	// old_id tombstone guard in SaveSession and ListSessionsFiltered.
+	if err := db.SaveSession(&Session{
+		ID:          "claude-code:local:fresh-from-old",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "fresh-native-old",
+		OldID:       sess.OldID,
+		StartedAt:   now,
+		LastEventAt: now,
+	}); err != nil {
+		t.Fatalf("SaveSession tombstoned OldID returned error: %v", err)
+	}
+	if list, _ := db.ListSessionsFiltered(true, true); len(list) != 0 {
+		t.Fatalf("expected SaveSession to skip tombstoned old_id, got %+v", list)
+	}
+	if _, err := db.db.Exec(`INSERT INTO sessions (id, agent, host, native_id, old_id, cwd, roots, project_key, state, activity, started_at, last_event_at, managed, tmux_name, pid, archived) VALUES (?, 'claude-code', 'local', 'raw-native-2', ?, '', '[]', '', 0, '', ?, ?, 1, '', 0, 0)`, "claude-code:local:raw-old-1", sess.OldID, now, now); err != nil {
+		t.Fatalf("raw old_id insert failed: %v", err)
+	}
+	if list, _ := db.ListSessionsFiltered(true, true); len(list) != 0 {
+		t.Fatalf("ListSessionsFiltered returned tombstoned old_id row: %+v", list)
+	}
+
 	// reconcileAntigravityTmuxSession skips tombstoned sID.
 	oldAgy := &Session{
 		ID:          "antigravity:local:temp-agy-del",
@@ -320,5 +342,119 @@ func TestSessionTombstoneGuards(t *testing.T) {
 	}
 	if _, ok := state.knownIDs["antigravity:local:real-agy-del"]; ok {
 		t.Fatalf("reconcileAntigravityTmuxSession resurrected tombstoned session in state")
+	}
+
+	// Unmanaged tmux sessions must never be killed when skipping tombstoned targets.
+	if skip, kill := srv.evaluateDeletedTmuxTarget("antigravity", "local", "my-personal-tmux", "temp-agy-del", "real-agy-del"); !skip || kill {
+		t.Fatalf("evaluateDeletedTmuxTarget unmanaged = (skip=%v, kill=%v), want (true, false)", skip, kill)
+	}
+	if skip, kill := srv.evaluateDeletedTmuxTarget("antigravity", "local", "ackbar-antigravity-temp-agy-del", "temp-agy-del", "real-agy-del"); !skip || !kill {
+		t.Fatalf("evaluateDeletedTmuxTarget managed = (skip=%v, kill=%v), want (true, true)", skip, kill)
+	}
+}
+
+func TestHierarchyPartialFKPreservesTrailingSegments(t *testing.T) {
+	db, err := InitDB(filepath.Join(t.TempDir(), "partial_fk.db"))
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	now := time.Now().UTC()
+
+	ws := &Workspace{Name: "OldKeeper", CreatedAt: now, UpdatedAt: now}
+	if err := db.CreateWorkspace(ws); err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	proj := &Project{WorkspaceID: ws.ID, Name: "old-app", CreatedAt: now, UpdatedAt: now}
+	if err := db.CreateProject(proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	wsOnly := &Session{
+		ID:          "claude-code:local:ws-only",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "ws-only",
+		NodePath:    "OldKeeper/scratch",
+		WorkspaceID: ws.ID,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	projOnly := &Session{
+		ID:          "claude-code:local:proj-only",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "proj-only",
+		NodePath:    "OldKeeper/old-app/scratch",
+		WorkspaceID: ws.ID,
+		ProjectID:   proj.ID,
+		StartedAt:   now,
+		LastEventAt: now,
+	}
+	if err := db.SaveSession(wsOnly); err != nil {
+		t.Fatalf("SaveSession wsOnly: %v", err)
+	}
+	if err := db.SaveSession(projOnly); err != nil {
+		t.Fatalf("SaveSession projOnly: %v", err)
+	}
+
+	// Rename workspace and project; trailing /scratch segment must survive everywhere.
+	ws.Name = "Keeper"
+	if err := db.UpdateWorkspace(ws); err != nil {
+		t.Fatalf("UpdateWorkspace: %v", err)
+	}
+	proj.Name = "new-app"
+	if err := db.UpdateProject(proj); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+
+	if got, _ := db.GetSession(wsOnly.ID); got == nil || got.NodePath != "Keeper/scratch" {
+		t.Fatalf("GetSession wsOnly NodePath = %+v, want Keeper/scratch", got)
+	}
+	if got, _ := db.GetSession(projOnly.ID); got == nil || got.NodePath != "Keeper/new-app/scratch" {
+		t.Fatalf("GetSession projOnly NodePath = %+v, want Keeper/new-app/scratch", got)
+	}
+
+	list, err := db.ListSessionsFiltered(true, true)
+	if err != nil {
+		t.Fatalf("ListSessionsFiltered: %v", err)
+	}
+	gotByID := map[string]string{}
+	for _, s := range list {
+		gotByID[s.ID] = s.NodePath
+	}
+	if gotByID[wsOnly.ID] != "Keeper/scratch" || gotByID[projOnly.ID] != "Keeper/new-app/scratch" {
+		t.Fatalf("ListSessionsFiltered paths = %+v", gotByID)
+	}
+
+	ch := make(chan *Session, 4)
+	srv.subMutex.Lock()
+	srv.subscribers[ch] = true
+	srv.subMutex.Unlock()
+	defer func() {
+		srv.subMutex.Lock()
+		delete(srv.subscribers, ch)
+		srv.subMutex.Unlock()
+	}()
+	staleProj := *projOnly
+	staleProj.NodePath = "Stale/Path/scratch"
+	srv.broadcast(&staleProj)
+	select {
+	case ev := <-ch:
+		if ev.NodePath != "Keeper/new-app/scratch" {
+			t.Fatalf("broadcast NodePath = %q, want Keeper/new-app/scratch", ev.NodePath)
+		}
+	default:
+		t.Fatalf("expected broadcast event")
+	}
+
+	// Verify stale non-cascaded DB row still preserves trailing segment on read.
+	if _, err := db.db.Exec(`UPDATE sessions SET node_path = 'Other/Old/scratch' WHERE id = ?`, projOnly.ID); err != nil {
+		t.Fatalf("update stale node_path: %v", err)
+	}
+	if got, _ := db.GetSession(projOnly.ID); got == nil || got.NodePath != "Keeper/new-app/scratch" {
+		t.Fatalf("GetSession stale trailing segment = %+v, want Keeper/new-app/scratch", got)
 	}
 }

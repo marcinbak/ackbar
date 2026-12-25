@@ -306,7 +306,34 @@ String _normalizeHostUrlBase(String raw) {
   return s;
 }
 
-bool _sessionHostMatchesRecord(String rawSessionHost, HostRecord host) {
+String? _extractHostOnly(HostRecord host) {
+  final rawHostUrl = host.url.trim();
+  if (rawHostUrl.isEmpty) return null;
+  final hostUri = Uri.tryParse(
+    rawHostUrl.contains('://') ? rawHostUrl : 'http://$rawHostUrl',
+  );
+  if (hostUri == null || hostUri.host.isEmpty) return null;
+  return hostUri.host.toLowerCase();
+}
+
+bool _isBareHostUnique(String rawSessionHost, List<HostRecord> hosts) {
+  final sh = _normalizeHostUrlBase(rawSessionHost);
+  if (sh.isEmpty || sh.contains(':')) return false;
+  var count = 0;
+  for (final h in hosts) {
+    if (_extractHostOnly(h) == sh) {
+      count++;
+      if (count > 1) return false;
+    }
+  }
+  return count == 1;
+}
+
+bool _sessionHostMatchesRecord(
+  String rawSessionHost,
+  HostRecord host, {
+  bool allowBareHost = true,
+}) {
   final sh = _normalizeHostUrlBase(rawSessionHost);
   if (sh.isEmpty) return false;
   final hn = host.name.trim().toLowerCase();
@@ -323,15 +350,22 @@ bool _sessionHostMatchesRecord(String rawSessionHost, HostRecord host) {
     final hostOnly = hostUri.host.toLowerCase();
     final authority = hostUri.hasPort ? '$hostOnly:${hostUri.port}' : hostOnly;
     if (sh == authority) return true;
-    if (!sh.contains(':') && sh == hostOnly) return true;
+    if (allowBareHost && !sh.contains(':') && sh == hostOnly) return true;
   }
   return false;
 }
 
-/// Checks if a session belongs to the given host record without substring collisions.
-bool sessionBelongsToHost(Session s, HostRecord host, int totalHosts) {
+/// Checks if a session belongs to the given host record without substring or multi-port collisions.
+bool sessionBelongsToHost(
+  Session s,
+  HostRecord host,
+  int totalHosts, {
+  List<HostRecord>? allHosts,
+}) {
   if (s.host.trim().isEmpty) return totalHosts == 1;
-  return _sessionHostMatchesRecord(s.host, host);
+  final allowBare =
+      allHosts == null ? true : _isBareHostUnique(s.host, allHosts);
+  return _sessionHostMatchesRecord(s.host, host, allowBareHost: allowBare);
 }
 
 class FleetSessionsNotifier extends StateNotifier<List<Session>> {
@@ -414,40 +448,58 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     _recentlyDeleted.removeWhere((_, expiresAt) => !expiresAt.isAfter(cutoff));
   }
 
+  String _nativeDeleteKey(Session s) {
+    if (s.nativeId.isEmpty) return '';
+    return 'native:${s.host.trim().toLowerCase()}|${s.agent.trim().toLowerCase()}|${s.nativeId}';
+  }
+
   void _recordRecentlyDeleted(Session s) {
     final now = DateTime.now();
     _pruneRecentlyDeleted(now);
     final expiresAt = now.add(_recentlyDeletedTtl);
-    if (s.id.isNotEmpty) _recentlyDeleted[s.id] = expiresAt;
-    if (s.nativeId.isNotEmpty) _recentlyDeleted[s.nativeId] = expiresAt;
-    if (s.oldId.isNotEmpty) _recentlyDeleted[s.oldId] = expiresAt;
+    if (s.id.isNotEmpty) _recentlyDeleted['id:${s.id}'] = expiresAt;
+    if (s.oldId.isNotEmpty) _recentlyDeleted['id:${s.oldId}'] = expiresAt;
+    final nativeKey = _nativeDeleteKey(s);
+    if (nativeKey.isNotEmpty) _recentlyDeleted[nativeKey] = expiresAt;
   }
 
   void _clearRecentlyDeleted(Session s) {
-    if (s.id.isNotEmpty) _recentlyDeleted.remove(s.id);
-    if (s.nativeId.isNotEmpty) _recentlyDeleted.remove(s.nativeId);
-    if (s.oldId.isNotEmpty) _recentlyDeleted.remove(s.oldId);
+    if (s.id.isNotEmpty) _recentlyDeleted.remove('id:${s.id}');
+    if (s.oldId.isNotEmpty) _recentlyDeleted.remove('id:${s.oldId}');
+    final nativeKey = _nativeDeleteKey(s);
+    if (nativeKey.isNotEmpty) _recentlyDeleted.remove(nativeKey);
   }
 
   bool _isRecentlyDeleted(Session s) {
     _pruneRecentlyDeleted();
-    if (s.id.isNotEmpty && _recentlyDeleted.containsKey(s.id)) return true;
-    if (s.nativeId.isNotEmpty && _recentlyDeleted.containsKey(s.nativeId)) {
+    if (s.id.isNotEmpty && _recentlyDeleted.containsKey('id:${s.id}')) {
       return true;
     }
-    if (s.oldId.isNotEmpty && _recentlyDeleted.containsKey(s.oldId)) {
+    if (s.oldId.isNotEmpty && _recentlyDeleted.containsKey('id:${s.oldId}')) {
+      return true;
+    }
+    final nativeKey = _nativeDeleteKey(s);
+    if (nativeKey.isNotEmpty && _recentlyDeleted.containsKey(nativeKey)) {
       return true;
     }
     return false;
   }
 
   bool _sessionBelongsToHost(Session s, HostRecord host, int totalHosts) {
-    return sessionBelongsToHost(s, host, totalHosts);
+    return sessionBelongsToHost(
+      s,
+      host,
+      totalHosts,
+      allHosts: _ref.read(hostsListProvider),
+    );
   }
 
-  Future<void> refreshSessions() {
+  Future<void> refreshSessions({bool force = false}) {
     final active = _inFlightRefresh;
-    if (active != null) return active;
+    if (!force && active != null) return active;
+    if (force) {
+      _refreshEpoch++;
+    }
     final epoch = _refreshEpoch;
     late final Future<void> future;
     future = _doRefreshSessions(epoch).whenComplete(() {
@@ -534,6 +586,10 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       return;
     }
 
+    if (_isRecentlyDeleted(s)) {
+      return;
+    }
+
     final index = state.indexWhere(matchesSession);
     if (index != -1) {
       final updated = List<Session>.from(state);
@@ -589,6 +645,12 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final targetSession = session ?? _findSession(targetId);
     if (targetSession == null) return const SessionRespondResult(ok: false);
 
+    final host = _getHostRecord(targetSession.host);
+    if (_hasUnmatchedHost(targetSession.host, host)) {
+      return const SessionRespondResult(ok: false);
+    }
+    final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
+
     final isDismiss = action == 'dismiss';
     final original = targetSession;
     final initialFleet = _findSession(original.id);
@@ -631,9 +693,6 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     if (optimistic) {
       _upsertSession(postState);
     }
-
-    final host = _getHostRecord(targetSession.host);
-    final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     SessionRespondResult res = const SessionRespondResult(ok: false);
     try {
@@ -704,6 +763,9 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
 
   /// Mark unread session state as read
   Future<void> markSessionRead(String sessionId, String hostName) async {
+    final host = _getHostRecord(hostName);
+    if (_hasUnmatchedHost(hostName, host)) return;
+
     final index = state.indexWhere(
       (s) => s.id == sessionId || s.nativeId == sessionId,
     );
@@ -713,7 +775,6 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       state = updated;
     }
 
-    final host = _getHostRecord(hostName);
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
     await _apiClient.markSessionRead(
       hostUrl,
@@ -722,11 +783,22 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     );
   }
 
+  bool _hasUnmatchedHost(String hostName, HostRecord? host) {
+    return host == null &&
+        hostName.trim().isNotEmpty &&
+        _ref.read(hostsListProvider).length > 1;
+  }
+
   HostRecord? _getHostRecord(String hostName) {
     final hosts = _ref.read(hostsListProvider);
-    if (hostName.trim().isNotEmpty) {
-      final match = hosts.where((h) => _sessionHostMatchesRecord(hostName, h));
+    final trimmed = hostName.trim();
+    if (trimmed.isNotEmpty) {
+      final allowBare = _isBareHostUnique(trimmed, hosts);
+      final match = hosts.where(
+        (h) => _sessionHostMatchesRecord(trimmed, h, allowBareHost: allowBare),
+      );
       if (match.isNotEmpty) return match.first;
+      if (hosts.length > 1) return null;
     }
     final online = hosts.where((h) => h.online);
     if (online.isNotEmpty) return online.first;
@@ -743,6 +815,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     final isPureHeadless = session.isHeadless && session.tmuxName.isEmpty;
@@ -781,6 +854,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     final isPureHeadless = session.isHeadless && session.tmuxName.isEmpty;
@@ -824,6 +898,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     final optimistic = session.copyWith(
@@ -859,6 +934,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     final optimistic = session.copyWith(
@@ -889,10 +965,58 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     return ok;
   }
 
+  Future<void> _reconcileFailedDelete(
+    Session session,
+    HostRecord? host,
+  ) async {
+    if (host == null) {
+      if (mounted && _findSession(session.id) == null) {
+        _upsertSession(session);
+      }
+      return;
+    }
+    final showDone = _ref.read(fleetShowDoneProvider);
+    final remote = await _apiClient.getSessionsOrNull(
+      host.url,
+      authToken: host.authToken,
+      hostName: host.name,
+      includeArchived: false,
+      includeDone: showDone,
+    );
+    if (!mounted) return;
+    if (remote == null) {
+      if (_findSession(session.id) == null) {
+        _upsertSession(session);
+      }
+      return;
+    }
+    _refreshEpoch++;
+    _inFlightRefresh = null;
+    final hostMatches = remote.where(
+      (s) =>
+          !s.deleted &&
+          s.activity != 'Deleted' &&
+          !s.archived &&
+          (showDone || !s.isDone) &&
+          !_isRecentlyDeleted(s),
+    );
+    final hosts = _ref.read(hostsListProvider);
+    final others = state.where(
+      (s) => !sessionBelongsToHost(s, host, hosts.length, allHosts: hosts),
+    );
+    final seenIds = <String>{};
+    final next = <Session>[];
+    for (final s in [...others, ...hostMatches]) {
+      if (seenIds.add(s.id)) next.add(s);
+    }
+    state = next;
+  }
+
   Future<bool> deleteSession(String sessionId) async {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     _recordRecentlyDeleted(session);
@@ -921,7 +1045,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     }
     if (!ok && mounted) {
       _clearRecentlyDeleted(session);
-      unawaited(refreshSessions());
+      unawaited(_reconcileFailedDelete(session, host));
     }
     return ok;
   }
@@ -930,6 +1054,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final session = _findSession(sessionId);
     if (session == null) return false;
     final host = _getHostRecord(session.host);
+    if (_hasUnmatchedHost(session.host, host)) return false;
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
     final optimistic = session.copyWith(

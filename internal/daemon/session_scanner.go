@@ -557,11 +557,12 @@ func (s *Server) scanTmuxPanes(ctx context.Context, state *ScanState) {
 			} else if adapter.RequiresResolvedSessionID() {
 				sID := adapter.ResolveSessionForPID(ctx, home, pid, nil)
 				if sID != "" && IsUUID(sID) && sID != targetNativeID && (home == "" || !adapter.IsSubagentSession(home, sID, nil)) {
-					if s.db.IsSessionDeleted(sID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, sID)) ||
-						(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID)))) {
-						_ = tmux.Kill(ctx, tmuxName)
-						if pid > 0 {
-							_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+					if skip, kill := s.evaluateDeletedTmuxTarget(agent, hostName, tmuxName, targetNativeID, sID); skip {
+						if kill {
+							_ = tmux.Kill(ctx, tmuxName)
+							if pid > 0 {
+								_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+							}
 						}
 						continue
 					}
@@ -582,11 +583,12 @@ func (s *Server) scanTmuxPanes(ctx context.Context, state *ScanState) {
 		} else if adapter.RequiresResolvedSessionID() {
 			sID := adapter.ResolveSessionForPID(ctx, home, pid, nil)
 			if sID != "" && IsUUID(sID) && sID != targetNativeID && (home == "" || !adapter.IsSubagentSession(home, sID, nil)) {
-				if s.db.IsSessionDeleted(sID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, sID)) ||
-					(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID)))) {
-					_ = tmux.Kill(ctx, tmuxName)
-					if pid > 0 {
-						_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+				if skip, kill := s.evaluateDeletedTmuxTarget(agent, hostName, tmuxName, targetNativeID, sID); skip {
+					if kill {
+						_ = tmux.Kill(ctx, tmuxName)
+						if pid > 0 {
+							_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+						}
 					}
 					continue
 				}
@@ -641,6 +643,19 @@ func extractNativeIDFromTmuxName(agent, tmuxName string) string {
 		}
 	}
 	return ""
+}
+
+func (s *Server) evaluateDeletedTmuxTarget(agent, hostName, tmuxName, targetNativeID, sID string) (skip, kill bool) {
+	if s.db == nil {
+		return false, false
+	}
+	deleted := s.db.IsSessionDeleted(sID) ||
+		s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, sID)) ||
+		(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID))))
+	if !deleted {
+		return false, false
+	}
+	return true, strings.HasPrefix(tmuxName, fmt.Sprintf("ackbar-%s-", agent))
 }
 
 func (s *Server) reconcileAntigravityTmuxSession(ctx context.Context, state *ScanState, agent, tmuxName, targetNativeID, sID string, pid int) (string, string) {
