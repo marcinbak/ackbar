@@ -663,7 +663,20 @@ func (d *DB) UpdateWorkspace(w *Workspace) error {
 	if w.UpdatedAt.IsZero() {
 		w.UpdatedAt = time.Now().UTC()
 	}
-	res, err := d.db.Exec(`
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var oldName string
+	if err := tx.QueryRow(`SELECT name FROM workspaces WHERE id = ? AND deleted_at IS NULL;`, w.ID).Scan(&oldName); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrHierarchyNotFound
+		}
+		return fmt.Errorf("load workspace for update: %w", err)
+	}
+	_, err = tx.Exec(`
 		UPDATE workspaces
 		SET name = ?, default_agent = ?, agent_accounts = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL;
@@ -674,11 +687,15 @@ func (d *DB) UpdateWorkspace(w *Workspace) error {
 		}
 		return fmt.Errorf("update workspace: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrHierarchyNotFound
+	if oldName != "" && oldName != w.Name {
+		if err := cascadeRenameSessionsTx(tx, "workspace", w.ID, "", "", oldName, w.Name, w.UpdatedAt); err != nil {
+			return err
+		}
+		if err := cascadeRenameNodesAndHostPathsTx(tx, oldName, w.Name, w.UpdatedAt); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (d *DB) DeleteWorkspace(id string) error {
@@ -806,7 +823,23 @@ func (d *DB) UpdateProject(p *Project) error {
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = time.Now().UTC()
 	}
-	res, err := d.db.Exec(`
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var wsID, oldName string
+	if err := tx.QueryRow(`SELECT workspace_id, name FROM projects WHERE id = ? AND deleted_at IS NULL;`, p.ID).Scan(&wsID, &oldName); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrHierarchyNotFound
+		}
+		return fmt.Errorf("load project for update: %w", err)
+	}
+	var wsName string
+	_ = tx.QueryRow(`SELECT name FROM workspaces WHERE id = ? AND deleted_at IS NULL;`, wsID).Scan(&wsName)
+
+	_, err = tx.Exec(`
 		UPDATE projects
 		SET name = ?, project_dir = ?, git_url = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL;
@@ -817,10 +850,17 @@ func (d *DB) UpdateProject(p *Project) error {
 		}
 		return fmt.Errorf("update project: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrHierarchyNotFound
+	if wsName != "" && oldName != "" && oldName != p.Name {
+		oldPath := wsName + "/" + oldName
+		newPath := wsName + "/" + p.Name
+		if err := cascadeRenameSessionsTx(tx, "project", wsID, p.ID, "", oldPath, newPath, p.UpdatedAt); err != nil {
+			return err
+		}
+		if err := cascadeRenameNodesAndHostPathsTx(tx, oldPath, newPath, p.UpdatedAt); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (d *DB) DeleteProject(id string) error {
@@ -978,7 +1018,25 @@ func (d *DB) UpdateSubproject(sp *Subproject) error {
 	if sp.UpdatedAt.IsZero() {
 		sp.UpdatedAt = time.Now().UTC()
 	}
-	res, err := d.db.Exec(`
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var projID, oldName string
+	if err := tx.QueryRow(`SELECT project_id, name FROM subprojects WHERE id = ? AND deleted_at IS NULL;`, sp.ID).Scan(&projID, &oldName); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrHierarchyNotFound
+		}
+		return fmt.Errorf("load subproject for update: %w", err)
+	}
+	var wsID, projName, wsName string
+	if err := tx.QueryRow(`SELECT workspace_id, name FROM projects WHERE id = ? AND deleted_at IS NULL;`, projID).Scan(&wsID, &projName); err == nil {
+		_ = tx.QueryRow(`SELECT name FROM workspaces WHERE id = ? AND deleted_at IS NULL;`, wsID).Scan(&wsName)
+	}
+
+	_, err = tx.Exec(`
 		UPDATE subprojects
 		SET name = ?, project_dir = ?, git_url = ?, subpath = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL;
@@ -989,10 +1047,17 @@ func (d *DB) UpdateSubproject(sp *Subproject) error {
 		}
 		return fmt.Errorf("update subproject: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrHierarchyNotFound
+	if wsName != "" && projName != "" && oldName != "" && oldName != sp.Name {
+		oldPath := wsName + "/" + projName + "/" + oldName
+		newPath := wsName + "/" + projName + "/" + sp.Name
+		if err := cascadeRenameSessionsTx(tx, "subproject", wsID, projID, sp.ID, oldPath, newPath, sp.UpdatedAt); err != nil {
+			return err
+		}
+		if err := cascadeRenameNodesAndHostPathsTx(tx, oldPath, newPath, sp.UpdatedAt); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (d *DB) DeleteSubproject(id string) error {
@@ -1050,8 +1115,407 @@ func (d *DB) DeleteHierarchyByPath(rawPath string) error {
 	return d.DeleteSubproject(subID)
 }
 
+type hierarchyQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+type hierarchyProjEntry struct {
+	workspaceID string
+	name        string
+}
+
+type hierarchySubEntry struct {
+	projectID string
+	name      string
+}
+
+type hierarchyMaps struct {
+	wsNames map[string]string
+	projs   map[string]hierarchyProjEntry
+	subs    map[string]hierarchySubEntry
+}
+
+func loadHierarchyMaps(q hierarchyQuerier) hierarchyMaps {
+	m := hierarchyMaps{
+		wsNames: make(map[string]string),
+		projs:   make(map[string]hierarchyProjEntry),
+		subs:    make(map[string]hierarchySubEntry),
+	}
+	if rows, err := q.Query(`SELECT id, name FROM workspaces WHERE deleted_at IS NULL;`); err == nil {
+		for rows.Next() {
+			var id, name string
+			if err := rows.Scan(&id, &name); err == nil {
+				m.wsNames[id] = name
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := q.Query(`SELECT id, workspace_id, name FROM projects WHERE deleted_at IS NULL;`); err == nil {
+		for rows.Next() {
+			var id, wsID, name string
+			if err := rows.Scan(&id, &wsID, &name); err == nil {
+				m.projs[id] = hierarchyProjEntry{workspaceID: wsID, name: name}
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := q.Query(`SELECT id, project_id, name FROM subprojects WHERE deleted_at IS NULL;`); err == nil {
+		for rows.Next() {
+			var id, projID, name string
+			if err := rows.Scan(&id, &projID, &name); err == nil {
+				m.subs[id] = hierarchySubEntry{projectID: projID, name: name}
+			}
+		}
+		rows.Close()
+	}
+	return m
+}
+
+func (m hierarchyMaps) resolve(workspaceID, projectID, subprojectID string) string {
+	if projectID == "" && subprojectID != "" {
+		if sp, ok := m.subs[subprojectID]; ok {
+			projectID = sp.projectID
+		}
+	}
+	if workspaceID == "" && projectID != "" {
+		if p, ok := m.projs[projectID]; ok {
+			workspaceID = p.workspaceID
+		}
+	}
+	if workspaceID == "" {
+		return ""
+	}
+	wsName, ok := m.wsNames[workspaceID]
+	if !ok || wsName == "" {
+		return ""
+	}
+	if projectID == "" {
+		return wsName
+	}
+	proj, ok := m.projs[projectID]
+	if !ok || proj.workspaceID != workspaceID {
+		return wsName
+	}
+	if subprojectID == "" {
+		return wsName + "/" + proj.name
+	}
+	sub, ok := m.subs[subprojectID]
+	if !ok || sub.projectID != projectID {
+		return wsName + "/" + proj.name
+	}
+	return wsName + "/" + proj.name + "/" + sub.name
+}
+
+func (m hierarchyMaps) findProjectByName(workspaceID, name string) string {
+	var match string
+	for id, p := range m.projs {
+		if p.workspaceID == workspaceID && strings.EqualFold(p.name, name) {
+			if match != "" {
+				return ""
+			}
+			match = id
+		}
+	}
+	return match
+}
+
+func (m hierarchyMaps) findSubprojectByName(projectID, name string) string {
+	var match string
+	for id, sp := range m.subs {
+		if sp.projectID == projectID && strings.EqualFold(sp.name, name) {
+			if match != "" {
+				return ""
+			}
+			match = id
+		}
+	}
+	return match
+}
+
+func (d *DB) loadHierarchyMaps() hierarchyMaps {
+	if d == nil || d.db == nil {
+		return hierarchyMaps{}
+	}
+	return loadHierarchyMaps(d.db)
+}
+
+func (d *DB) projectSessionNodePaths(sessions []*Session) {
+	if d == nil || d.db == nil {
+		return
+	}
+	hasHierarchyFK := false
+	for _, s := range sessions {
+		if s != nil && (s.WorkspaceID != "" || s.ProjectID != "" || s.SubprojectID != "") {
+			hasHierarchyFK = true
+			break
+		}
+	}
+	if !hasHierarchyFK {
+		return
+	}
+	maps := d.loadHierarchyMaps()
+	for _, s := range sessions {
+		if s == nil || (s.WorkspaceID == "" && s.ProjectID == "" && s.SubprojectID == "") {
+			continue
+		}
+		if canonical := maps.resolve(s.WorkspaceID, s.ProjectID, s.SubprojectID); canonical != "" {
+			s.NodePath = canonical
+		}
+	}
+}
+
+func replaceHierarchyPathPrefix(fullPath, oldPath, newPath string) (string, bool) {
+	if oldPath == "" || fullPath == "" {
+		return fullPath, false
+	}
+	oldParts := strings.Split(oldPath, "/")
+	fullParts := strings.Split(fullPath, "/")
+	if len(fullParts) < len(oldParts) {
+		return fullPath, false
+	}
+	for i := range oldParts {
+		if !strings.EqualFold(fullParts[i], oldParts[i]) {
+			return fullPath, false
+		}
+	}
+	if len(fullParts) == len(oldParts) {
+		return newPath, true
+	}
+	return newPath + "/" + strings.Join(fullParts[len(oldParts):], "/"), true
+}
+
+func cascadeRenameSessionsTx(tx *sql.Tx, scope, wsID, projID, subID, oldPath, newPath string, now time.Time) error {
+	maps := loadHierarchyMaps(tx)
+	var rows *sql.Rows
+	var err error
+	switch scope {
+	case "workspace":
+		rows, err = tx.Query(`
+			SELECT id, COALESCE(node_path, ''), COALESCE(workspace_id, ''), COALESCE(project_id, ''), COALESCE(subproject_id, '')
+			FROM sessions
+			WHERE workspace_id = ?
+			   OR (COALESCE(workspace_id, '') = '' AND (LOWER(node_path) = LOWER(?) OR SUBSTR(LOWER(node_path), 1, LENGTH(?) + 1) = LOWER(?) || '/'));
+		`, wsID, oldPath, oldPath, oldPath)
+	case "project":
+		rows, err = tx.Query(`
+			SELECT id, COALESCE(node_path, ''), COALESCE(workspace_id, ''), COALESCE(project_id, ''), COALESCE(subproject_id, '')
+			FROM sessions
+			WHERE project_id = ?
+			   OR (COALESCE(project_id, '') = '' AND (COALESCE(workspace_id, '') = '' OR workspace_id = ?) AND (LOWER(node_path) = LOWER(?) OR SUBSTR(LOWER(node_path), 1, LENGTH(?) + 1) = LOWER(?) || '/'));
+		`, projID, wsID, oldPath, oldPath, oldPath)
+	case "subproject":
+		rows, err = tx.Query(`
+			SELECT id, COALESCE(node_path, ''), COALESCE(workspace_id, ''), COALESCE(project_id, ''), COALESCE(subproject_id, '')
+			FROM sessions
+			WHERE subproject_id = ?
+			   OR (COALESCE(subproject_id, '') = '' AND (COALESCE(project_id, '') = '' OR project_id = ?) AND (COALESCE(workspace_id, '') = '' OR workspace_id = ?) AND (LOWER(node_path) = LOWER(?) OR SUBSTR(LOWER(node_path), 1, LENGTH(?) + 1) = LOWER(?) || '/'));
+		`, subID, projID, wsID, oldPath, oldPath, oldPath)
+	default:
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("query sessions for %s rename: %w", scope, err)
+	}
+
+	type sessRow struct {
+		id, nodePath, wsID, projID, subID string
+	}
+	var items []sessRow
+	for rows.Next() {
+		var r sessRow
+		if err := rows.Scan(&r.id, &r.nodePath, &r.wsID, &r.projID, &r.subID); err == nil {
+			items = append(items, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, r := range items {
+		nextPath, nextWS, nextProj, nextSub := r.nodePath, r.wsID, r.projID, r.subID
+		rewritten, matchedPath := replaceHierarchyPathPrefix(r.nodePath, oldPath, newPath)
+		if matchedPath {
+			nextPath = rewritten
+			parts := strings.Split(rewritten, "/")
+			switch scope {
+			case "workspace":
+				if nextWS == "" {
+					nextWS = wsID
+					if nextProj == "" && len(parts) >= 2 {
+						nextProj = maps.findProjectByName(wsID, parts[1])
+					}
+					if nextProj != "" && nextSub == "" && len(parts) >= 3 {
+						nextSub = maps.findSubprojectByName(nextProj, parts[2])
+					}
+				}
+			case "project":
+				if nextProj == "" {
+					if nextWS == "" {
+						nextWS = wsID
+					}
+					nextProj = projID
+					if nextSub == "" && len(parts) >= 3 {
+						nextSub = maps.findSubprojectByName(projID, parts[2])
+					}
+				}
+			case "subproject":
+				if nextSub == "" {
+					if nextWS == "" {
+						nextWS = wsID
+					}
+					if nextProj == "" {
+						nextProj = projID
+					}
+					nextSub = subID
+				}
+			}
+		}
+
+		canonical := maps.resolve(nextWS, nextProj, nextSub)
+		if canonical != "" && (nextPath == "" || (scope == "subproject" && r.subID == subID) || (scope == "project" && r.projID == projID) || (scope == "workspace" && r.wsID == wsID)) {
+			nextPath = canonical
+		}
+		if nextPath != r.nodePath || nextWS != r.wsID || nextProj != r.projID || nextSub != r.subID {
+			if _, err := tx.Exec(`UPDATE sessions SET node_path = ?, workspace_id = ?, project_id = ?, subproject_id = ?, metadata_updated_at = ? WHERE id = ?;`, nextPath, nextWS, nextProj, nextSub, now, r.id); err != nil {
+				return fmt.Errorf("update session %s for %s rename: %w", r.id, scope, err)
+			}
+		}
+	}
+	return nil
+}
+
+func cascadeRenameNodesAndHostPathsTx(tx *sql.Tx, oldPath, newPath string, now time.Time) error {
+	rows, err := tx.Query(`
+		SELECT path, COALESCE(project_dir, ''), COALESCE(git_url, ''), created_at
+		FROM tree_nodes
+		WHERE deleted_at IS NULL
+		  AND (LOWER(path) = LOWER(?) OR SUBSTR(LOWER(path), 1, LENGTH(?) + 1) = LOWER(?) || '/');
+	`, oldPath, oldPath, oldPath)
+	if err != nil {
+		return fmt.Errorf("query tree_nodes for rename: %w", err)
+	}
+	type nodeItem struct {
+		oldPath, newPath, projectDir, gitURL string
+		createdAt                            time.Time
+	}
+	var nodeItems []nodeItem
+	for rows.Next() {
+		var it nodeItem
+		if err := rows.Scan(&it.oldPath, &it.projectDir, &it.gitURL, &it.createdAt); err == nil {
+			if np, ok := replaceHierarchyPathPrefix(it.oldPath, oldPath, newPath); ok && np != it.oldPath {
+				it.newPath = np
+				nodeItems = append(nodeItems, it)
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, it := range nodeItems {
+		if _, err := tx.Exec(`UPDATE tree_nodes SET deleted_at = ?, updated_at = ? WHERE path = ?;`, now, now, it.oldPath); err != nil {
+			return fmt.Errorf("soft-delete renamed tree_node %q: %w", it.oldPath, err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO tree_nodes (path, project_dir, git_url, created_at, updated_at, deleted_at)
+			VALUES (?, ?, ?, ?, ?, NULL)
+			ON CONFLICT(path) DO UPDATE SET
+				project_dir=excluded.project_dir,
+				git_url=excluded.git_url,
+				updated_at=excluded.updated_at,
+				deleted_at=NULL;
+		`, it.newPath, it.projectDir, it.gitURL, it.createdAt, now); err != nil {
+			return fmt.Errorf("upsert renamed tree_node %q: %w", it.newPath, err)
+		}
+	}
+
+	hpRows, err := tx.Query(`
+		SELECT node_path, host, COALESCE(project_dir, ''), COALESCE(git_remote, ''), COALESCE(capabilities, ''), COALESCE(workspace_id, ''), COALESCE(project_id, ''), COALESCE(subproject_id, '')
+		FROM node_host_paths
+		WHERE LOWER(node_path) = LOWER(?) OR SUBSTR(LOWER(node_path), 1, LENGTH(?) + 1) = LOWER(?) || '/';
+	`, oldPath, oldPath, oldPath)
+	if err != nil {
+		return fmt.Errorf("query node_host_paths for rename: %w", err)
+	}
+	type hpItem struct {
+		oldPath, newPath, host, projectDir, gitRemote, capabilities, wsID, projID, subID string
+	}
+	var hpItems []hpItem
+	for hpRows.Next() {
+		var it hpItem
+		if err := hpRows.Scan(&it.oldPath, &it.host, &it.projectDir, &it.gitRemote, &it.capabilities, &it.wsID, &it.projID, &it.subID); err == nil {
+			if np, ok := replaceHierarchyPathPrefix(it.oldPath, oldPath, newPath); ok && np != it.oldPath {
+				it.newPath = np
+				hpItems = append(hpItems, it)
+			}
+		}
+	}
+	hpRows.Close()
+	if err := hpRows.Err(); err != nil {
+		return err
+	}
+
+	for _, it := range hpItems {
+		if _, err := tx.Exec(`DELETE FROM node_host_paths WHERE node_path = ? AND host = ?;`, it.oldPath, it.host); err != nil {
+			return fmt.Errorf("delete renamed node_host_path %q/%q: %w", it.oldPath, it.host, err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO node_host_paths (node_path, host, project_dir, git_remote, capabilities, updated_at, workspace_id, project_id, subproject_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(node_path, host) DO UPDATE SET
+				project_dir=excluded.project_dir,
+				git_remote=excluded.git_remote,
+				capabilities=excluded.capabilities,
+				updated_at=excluded.updated_at,
+				workspace_id=COALESCE(NULLIF(excluded.workspace_id, ''), node_host_paths.workspace_id),
+				project_id=COALESCE(NULLIF(excluded.project_id, ''), node_host_paths.project_id),
+				subproject_id=COALESCE(NULLIF(excluded.subproject_id, ''), node_host_paths.subproject_id);
+		`, it.newPath, it.host, it.projectDir, it.gitRemote, it.capabilities, now, it.wsID, it.projID, it.subID); err != nil {
+			return fmt.Errorf("upsert renamed node_host_path %q/%q: %w", it.newPath, it.host, err)
+		}
+	}
+	return nil
+}
+
+// ResolveHierarchyIDsByNodePath resolves existing hierarchy FKs without creating missing rows.
+func (d *DB) ResolveHierarchyIDsByNodePath(nodePath string) (workspaceID, projectID, subprojectID string) {
+	if d == nil || d.db == nil {
+		return "", "", ""
+	}
+	wsName, projName, subName := splitLegacyPath(nodePath)
+	if wsName == "" {
+		return "", "", ""
+	}
+	ws, err := d.GetWorkspaceByName(wsName)
+	if err != nil || ws == nil {
+		return "", "", ""
+	}
+	workspaceID = ws.ID
+	if projName == "" {
+		return workspaceID, "", ""
+	}
+	proj, err := d.getProjectByName(ws.ID, projName)
+	if err != nil || proj == nil {
+		return workspaceID, "", ""
+	}
+	projectID = proj.ID
+	if subName == "" {
+		return workspaceID, projectID, ""
+	}
+	sub, err := d.getSubprojectByName(proj.ID, subName)
+	if err != nil || sub == nil {
+		return workspaceID, projectID, ""
+	}
+	return workspaceID, projectID, sub.ID
+}
+
 // ResolveHierarchyNodePath computes the display slash path for a (workspaceID, projectID, subprojectID) tuple.
 func (d *DB) ResolveHierarchyNodePath(workspaceID, projectID, subprojectID string) string {
+	if d == nil || d.db == nil {
+		return ""
+	}
 	if projectID == "" && subprojectID != "" {
 		if sp, _ := d.GetSubproject(subprojectID); sp != nil {
 			projectID = sp.ProjectID

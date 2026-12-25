@@ -412,13 +412,17 @@ func (s *Server) processParsedHookEvent(event *Event, urlEventName string, heade
 }
 
 func (s *Server) resolveOrAdoptHookSession(event *Event, host, sessionID, accountParam string) (*Session, bool) {
+	if s.db.IsSessionDeleted(sessionID) || (event.NativeID != "" && s.db.IsSessionDeleted(event.NativeID)) {
+		return nil, false
+	}
+
 	sess, err := s.db.GetSession(sessionID)
 	if err != nil {
 		log.Printf("Error retrieving session %s: %v", sessionID, err)
 		return nil, false
 	}
 
-	if sess != nil && sess.Deleted {
+	if sess != nil && (sess.Deleted || s.db.IsSessionDeleted(sess.ID) || (sess.NativeID != "" && s.db.IsSessionDeleted(sess.NativeID))) {
 		return nil, false
 	}
 

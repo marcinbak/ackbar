@@ -245,10 +245,13 @@ class ApiClient {
     };
     final uri = Uri.parse('$clean/v1/sessions/control')
         .replace(queryParameters: queryParams);
+    final timeout = action == 'delete'
+        ? const Duration(seconds: 15)
+        : const Duration(seconds: 5);
     try {
       final response = await _client
           .post(uri, headers: _headers(authToken))
-          .timeout(const Duration(seconds: 5));
+          .timeout(timeout);
       return response.statusCode == 200;
     } catch (_) {
       return false;
@@ -608,7 +611,7 @@ class ApiClient {
     }
   }
 
-  Future<List<Workspace>> getWorkspaces(
+  Future<List<Workspace>?> getWorkspacesOrNull(
     String hostUrl, {
     String? authToken,
     bool includeTree = true,
@@ -630,10 +633,23 @@ class ApiClient {
               .toList();
         }
       }
-      return const [];
+      return null;
     } catch (_) {
-      return const [];
+      return null;
     }
+  }
+
+  Future<List<Workspace>> getWorkspaces(
+    String hostUrl, {
+    String? authToken,
+    bool includeTree = true,
+  }) async {
+    return await getWorkspacesOrNull(
+          hostUrl,
+          authToken: authToken,
+          includeTree: includeTree,
+        ) ??
+        const [];
   }
 
   /// GET /v1/sessions/subagents: Retrieve active/completed subagents spawned by a session

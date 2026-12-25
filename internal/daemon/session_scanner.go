@@ -557,6 +557,14 @@ func (s *Server) scanTmuxPanes(ctx context.Context, state *ScanState) {
 			} else if adapter.RequiresResolvedSessionID() {
 				sID := adapter.ResolveSessionForPID(ctx, home, pid, nil)
 				if sID != "" && IsUUID(sID) && sID != targetNativeID && (home == "" || !adapter.IsSubagentSession(home, sID, nil)) {
+					if s.db.IsSessionDeleted(sID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, sID)) ||
+						(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID)))) {
+						_ = tmux.Kill(ctx, tmuxName)
+						if pid > 0 {
+							_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+						}
+						continue
+					}
 					tmuxName, targetNativeID = s.reconcileAntigravityTmuxSession(ctx, state, agent, tmuxName, targetNativeID, sID, pid)
 				}
 				if targetNativeID != "" && home != "" && adapter.IsSubagentSession(home, targetNativeID, nil) {
@@ -574,6 +582,14 @@ func (s *Server) scanTmuxPanes(ctx context.Context, state *ScanState) {
 		} else if adapter.RequiresResolvedSessionID() {
 			sID := adapter.ResolveSessionForPID(ctx, home, pid, nil)
 			if sID != "" && IsUUID(sID) && sID != targetNativeID && (home == "" || !adapter.IsSubagentSession(home, sID, nil)) {
+				if s.db.IsSessionDeleted(sID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, sID)) ||
+					(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID)))) {
+					_ = tmux.Kill(ctx, tmuxName)
+					if pid > 0 {
+						_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+					}
+					continue
+				}
 				tmuxName, targetNativeID = s.reconcileAntigravityTmuxSession(ctx, state, agent, tmuxName, targetNativeID, sID, pid)
 			}
 			if targetNativeID != "" && home != "" && adapter.IsSubagentSession(home, targetNativeID, nil) {
@@ -631,6 +647,10 @@ func (s *Server) reconcileAntigravityTmuxSession(ctx context.Context, state *Sca
 	hostName := state.hostName
 	oldSessID := fmt.Sprintf("%s:%s:%s", agent, hostName, targetNativeID)
 	realSessID := fmt.Sprintf("%s:%s:%s", agent, hostName, sID)
+	if s.db != nil && (s.db.IsSessionDeleted(sID) || s.db.IsSessionDeleted(realSessID) ||
+		(targetNativeID != "" && (s.db.IsSessionDeleted(targetNativeID) || s.db.IsSessionDeleted(oldSessID)))) {
+		return tmuxName, targetNativeID
+	}
 
 	newTmuxName := fmt.Sprintf("ackbar-%s-%s", agent, sID)
 	if strings.HasPrefix(tmuxName, "ackbar-") && tmuxName != newTmuxName {

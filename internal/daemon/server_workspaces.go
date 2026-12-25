@@ -32,6 +32,26 @@ func (s *Server) broadcastWorkspacesUpdated(workspaceID, action string) {
 	}
 }
 
+func (s *Server) broadcastHierarchySessions(workspaceID, projectID, subprojectID string) {
+	if s == nil || s.db == nil {
+		return
+	}
+	sessions, err := s.db.ListSessionsFiltered(true, true)
+	if err != nil {
+		return
+	}
+	for _, sess := range sessions {
+		if sess == nil {
+			continue
+		}
+		if (subprojectID != "" && sess.SubprojectID == subprojectID) ||
+			(subprojectID == "" && projectID != "" && sess.ProjectID == projectID) ||
+			(subprojectID == "" && projectID == "" && workspaceID != "" && sess.WorkspaceID == workspaceID) {
+			s.broadcast(sess)
+		}
+	}
+}
+
 func writeHierarchyError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrHierarchyInvalid), errors.Is(err, ErrInvalidGitURL):
@@ -253,6 +273,7 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
+		oldName := existing.Name
 		if req.Name != nil {
 			existing.Name = *req.Name
 		}
@@ -276,6 +297,9 @@ func (s *Server) handleWorkspaceByID(w http.ResponseWriter, r *http.Request) {
 		}
 		s.pushSyncPayload(&SyncStatePayload{Workspaces: []Workspace{*existing}})
 		s.broadcastWorkspacesUpdated(existing.ID, "update")
+		if oldName != existing.Name {
+			s.broadcastHierarchySessions(existing.ID, "", "")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
@@ -410,6 +434,7 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
+		oldName := existing.Name
 		if req.Name != nil {
 			existing.Name = *req.Name
 		}
@@ -426,6 +451,9 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 		}
 		s.pushSyncPayload(&SyncStatePayload{Projects: []Project{*existing}})
 		s.broadcastWorkspacesUpdated(existing.WorkspaceID, "project_update")
+		if oldName != existing.Name {
+			s.broadcastHierarchySessions("", existing.ID, "")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
@@ -559,6 +587,7 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
+		oldName := existing.Name
 		if req.Name != nil {
 			existing.Name = *req.Name
 		}
@@ -582,6 +611,9 @@ func (s *Server) handleSubprojectByID(w http.ResponseWriter, r *http.Request) {
 			wsID = proj.WorkspaceID
 		}
 		s.broadcastWorkspacesUpdated(wsID, "subproject_update")
+		if oldName != existing.Name {
+			s.broadcastHierarchySessions("", "", existing.ID)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 

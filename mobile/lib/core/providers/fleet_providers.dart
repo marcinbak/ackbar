@@ -298,7 +298,45 @@ final plansListProvider =
 
 // --- Fleet Sessions Provider with Pure Live State ---
 
+String _normalizeHostUrlBase(String raw) {
+  var s = raw.trim().toLowerCase();
+  while (s.endsWith('/')) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+bool _sessionHostMatchesRecord(String rawSessionHost, HostRecord host) {
+  final sh = _normalizeHostUrlBase(rawSessionHost);
+  if (sh.isEmpty) return false;
+  final hn = host.name.trim().toLowerCase();
+  if (sh == hn) return true;
+  if (sh == 'local' && host.isLocal) return true;
+  final hu = _normalizeHostUrlBase(host.url);
+  if (hu.isNotEmpty && sh == hu) return true;
+  final rawHostUrl = host.url.trim();
+  if (rawHostUrl.isEmpty) return false;
+  final hostUri = Uri.tryParse(
+    rawHostUrl.contains('://') ? rawHostUrl : 'http://$rawHostUrl',
+  );
+  if (hostUri != null && hostUri.host.isNotEmpty) {
+    final hostOnly = hostUri.host.toLowerCase();
+    final authority = hostUri.hasPort ? '$hostOnly:${hostUri.port}' : hostOnly;
+    if (sh == authority) return true;
+    if (!sh.contains(':') && sh == hostOnly) return true;
+  }
+  return false;
+}
+
+/// Checks if a session belongs to the given host record without substring collisions.
+bool sessionBelongsToHost(Session s, HostRecord host, int totalHosts) {
+  if (s.host.trim().isEmpty) return totalHosts == 1;
+  return _sessionHostMatchesRecord(s.host, host);
+}
+
 class FleetSessionsNotifier extends StateNotifier<List<Session>> {
+  static const Duration _recentlyDeletedTtl = Duration(seconds: 30);
+
   final ApiClient _apiClient;
   final Ref _ref;
   StreamSubscription<Session>? _sseSub;
@@ -306,6 +344,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
   ProviderSubscription<bool>? _showDoneSub;
   Future<void>? _inFlightRefresh;
   int _refreshEpoch = 0;
+  final Map<String, DateTime> _recentlyDeleted = {};
 
   FleetSessionsNotifier(this._apiClient, this._ref) : super(const []) {
     _initLiveSync();
@@ -370,12 +409,40 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     await refreshSessions();
   }
 
+  void _pruneRecentlyDeleted([DateTime? now]) {
+    final cutoff = now ?? DateTime.now();
+    _recentlyDeleted.removeWhere((_, expiresAt) => !expiresAt.isAfter(cutoff));
+  }
+
+  void _recordRecentlyDeleted(Session s) {
+    final now = DateTime.now();
+    _pruneRecentlyDeleted(now);
+    final expiresAt = now.add(_recentlyDeletedTtl);
+    if (s.id.isNotEmpty) _recentlyDeleted[s.id] = expiresAt;
+    if (s.nativeId.isNotEmpty) _recentlyDeleted[s.nativeId] = expiresAt;
+    if (s.oldId.isNotEmpty) _recentlyDeleted[s.oldId] = expiresAt;
+  }
+
+  void _clearRecentlyDeleted(Session s) {
+    if (s.id.isNotEmpty) _recentlyDeleted.remove(s.id);
+    if (s.nativeId.isNotEmpty) _recentlyDeleted.remove(s.nativeId);
+    if (s.oldId.isNotEmpty) _recentlyDeleted.remove(s.oldId);
+  }
+
+  bool _isRecentlyDeleted(Session s) {
+    _pruneRecentlyDeleted();
+    if (s.id.isNotEmpty && _recentlyDeleted.containsKey(s.id)) return true;
+    if (s.nativeId.isNotEmpty && _recentlyDeleted.containsKey(s.nativeId)) {
+      return true;
+    }
+    if (s.oldId.isNotEmpty && _recentlyDeleted.containsKey(s.oldId)) {
+      return true;
+    }
+    return false;
+  }
+
   bool _sessionBelongsToHost(Session s, HostRecord host, int totalHosts) {
-    if (totalHosts <= 1) return true;
-    final sh = s.host.toLowerCase();
-    final hn = host.name.toLowerCase();
-    final hu = host.url.toLowerCase();
-    return sh == hn || hu.contains(sh) || (sh == 'local' && host.isLocal);
+    return sessionBelongsToHost(s, host, totalHosts);
   }
 
   Future<void> refreshSessions() {
@@ -417,7 +484,8 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
         if (s.deleted ||
             s.activity == 'Deleted' ||
             s.archived ||
-            (!showDone && s.isDone)) {
+            (!showDone && s.isDone) ||
+            _isRecentlyDeleted(s)) {
           continue;
         }
         if (seenIds.add(s.id)) {
@@ -427,6 +495,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     }
 
     if (mounted && epoch == _refreshEpoch) {
+      _pruneRecentlyDeleted();
       state = allFetched;
     }
   }
@@ -455,6 +524,9 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
         s.activity == 'Deleted' ||
         s.archived ||
         (!showDone && s.isDone)) {
+      if (s.deleted || s.activity == 'Deleted') {
+        _recordRecentlyDeleted(s);
+      }
       final next = state.where((item) => !matchesSession(item)).toList();
       if (next.length != state.length) {
         state = next;
@@ -652,13 +724,10 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
 
   HostRecord? _getHostRecord(String hostName) {
     final hosts = _ref.read(hostsListProvider);
-    final target = hostName.toLowerCase();
-    final match = hosts.where(
-      (h) =>
-          h.name.toLowerCase() == target ||
-          h.url.toLowerCase().contains(target),
-    );
-    if (match.isNotEmpty) return match.first;
+    if (hostName.trim().isNotEmpty) {
+      final match = hosts.where((h) => _sessionHostMatchesRecord(hostName, h));
+      if (match.isNotEmpty) return match.first;
+    }
     final online = hosts.where((h) => h.online);
     if (online.isNotEmpty) return online.first;
     if (hosts.isNotEmpty) return hosts.first;
@@ -826,8 +895,17 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     final host = _getHostRecord(session.host);
     final hostUrl = host?.url ?? 'http://127.0.0.1:7777';
 
+    _recordRecentlyDeleted(session);
+    final sessionHostLower = session.host.toLowerCase();
     state = state
-        .where((s) => s.id != sessionId && s.nativeId != sessionId)
+        .where(
+          (s) => !(s.id == sessionId ||
+              s.id == session.id ||
+              (session.nativeId.isNotEmpty &&
+                  s.nativeId == session.nativeId &&
+                  s.host.toLowerCase() == sessionHostLower) ||
+              (session.oldId.isNotEmpty && s.id == session.oldId)),
+        )
         .toList();
 
     bool ok = false;
@@ -842,9 +920,8 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       ok = false;
     }
     if (!ok && mounted) {
-      if (_findSession(session.id) == null) {
-        _upsertSession(session);
-      }
+      _clearRecentlyDeleted(session);
+      unawaited(refreshSessions());
     }
     return ok;
   }
@@ -1314,6 +1391,7 @@ final fleetTreeProvider = Provider<List<FleetTreeFolderNode>>((ref) {
   final nodes = ref.watch(fleetNodesProvider);
   final viewMode = ref.watch(fleetViewModeProvider);
   final activeWs = ref.watch(activeWorkspaceProvider);
+  final workspaces = ref.watch(workspacesProvider);
 
   // 1. Group sessions by resolved node path
   final sessionsByPath = <String, List<Session>>{};
@@ -1321,9 +1399,35 @@ final fleetTreeProvider = Provider<List<FleetTreeFolderNode>>((ref) {
 
   for (final s in filteredSessions) {
     var resolved = resolveSessionNodePath(s, nodes, s.host);
+    var resolvedWorkspaceId = s.workspaceId;
+    if (workspaces.isNotEmpty &&
+        (s.workspaceId.isNotEmpty ||
+            s.projectId.isNotEmpty ||
+            s.subprojectId.isNotEmpty)) {
+      final target = resolveWorkspaceHierarchyTarget(
+        workspaces,
+        activeWs?.id,
+        nodePath: resolved.isNotEmpty ? resolved : s.nodePath,
+        workspaceId: s.workspaceId,
+        projectId: s.projectId,
+        subprojectId: s.subprojectId,
+      );
+      if (target.hasTarget) {
+        if (target.nodePath.isNotEmpty) {
+          resolved = target.nodePath;
+        }
+        if (resolvedWorkspaceId.isEmpty && target.workspaceId.isNotEmpty) {
+          resolvedWorkspaceId = target.workspaceId;
+        }
+      }
+    }
     if (activeWs != null) {
-      final candidate = resolved.isNotEmpty && s.nodePath.isEmpty
-          ? s.copyWith(nodePath: resolved)
+      final candidate = (resolved.isNotEmpty && s.nodePath != resolved) ||
+              (resolvedWorkspaceId != s.workspaceId)
+          ? s.copyWith(
+              nodePath: resolved.isNotEmpty ? resolved : s.nodePath,
+              workspaceId: resolvedWorkspaceId,
+            )
           : s;
       if (!sessionMatchesWorkspace(candidate, activeWs)) {
         continue;
