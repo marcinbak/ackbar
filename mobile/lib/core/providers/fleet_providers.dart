@@ -378,6 +378,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
   ProviderSubscription<bool>? _showDoneSub;
   Future<void>? _inFlightRefresh;
   int _refreshEpoch = 0;
+  int _syncEpoch = 0;
   final Map<String, DateTime> _recentlyDeleted = {};
 
   FleetSessionsNotifier(this._apiClient, this._ref) : super(const []) {
@@ -404,6 +405,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
 
   @override
   void dispose() {
+    _syncEpoch++;
     _sseSub?.cancel();
     _hostsSub?.close();
     _showDoneSub?.close();
@@ -420,6 +422,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
   }
 
   void _syncWithHosts(List<HostRecord> hosts) async {
+    _syncEpoch++;
     _refreshEpoch++;
     _inFlightRefresh = null;
     _sseSub?.cancel();
@@ -975,7 +978,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       }
       return;
     }
-    final epoch = _refreshEpoch;
+    final syncEpoch = _syncEpoch;
     final showDone = _ref.read(fleetShowDoneProvider);
     final remote = await _apiClient.getSessionsOrNull(
       host.url,
@@ -984,7 +987,7 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
       includeArchived: false,
       includeDone: showDone,
     );
-    if (!mounted || epoch != _refreshEpoch) return;
+    if (!mounted || syncEpoch != _syncEpoch) return;
     final hosts = _ref.read(hostsListProvider);
     final hostStillConfigured = hosts.any(
       (h) =>

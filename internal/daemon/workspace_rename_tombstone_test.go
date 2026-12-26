@@ -374,6 +374,24 @@ func TestSessionTombstoneGuards(t *testing.T) {
 	if persistedActivity != "before" {
 		t.Fatalf("SaveSession updated row with tombstoned existing.OldID: activity=%q, want %q", persistedActivity, "before")
 	}
+	if err := db.SaveSession(&Session{
+		ID:          "claude-code:local:existing-old-id",
+		Agent:       "claude-code",
+		Host:        "local",
+		NativeID:    "live-native-existing",
+		OldID:       "claude-code:local:different-clean-old-id",
+		Activity:    "after-should-skip-different-old-id",
+		StartedAt:   now,
+		LastEventAt: now,
+	}); err != nil {
+		t.Fatalf("SaveSession different non-tombstoned OldID returned error: %v", err)
+	}
+	if err := db.db.QueryRow(`SELECT activity FROM sessions WHERE id = ?`, "claude-code:local:existing-old-id").Scan(&persistedActivity); err != nil {
+		t.Fatalf("query existing old_id activity after different OldID: %v", err)
+	}
+	if persistedActivity != "before" {
+		t.Fatalf("SaveSession overwrote row with tombstoned existing.OldID using different s.OldID: activity=%q, want %q", persistedActivity, "before")
+	}
 }
 
 func TestHierarchyPartialFKPreservesTrailingSegments(t *testing.T) {

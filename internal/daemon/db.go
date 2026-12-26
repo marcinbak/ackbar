@@ -536,11 +536,11 @@ func (d *DB) SaveSession(s *Session) error {
 		if s.GitBranch == "" && existing.GitBranch != "" {
 			s.GitBranch = existing.GitBranch
 		}
+		if existing.OldID != "" && d.IsSessionDeleted(existing.OldID) {
+			return nil
+		}
 		if s.OldID == "" && existing.OldID != "" {
 			s.OldID = existing.OldID
-		}
-		if s.OldID != "" && d.IsSessionDeleted(s.OldID) {
-			return nil
 		}
 	}
 

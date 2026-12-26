@@ -768,6 +768,137 @@ void main() {
     });
 
     test(
+        'concurrent failed deleteSession calls on different hosts both reconcile and syncEpoch change still discards stale result',
+        () async {
+      final now = DateTime(2026);
+      final sessA = Session(
+        id: 'claude-code:host-a:a-1',
+        agent: 'claude-code',
+        host: 'host-a',
+        nativeId: 'a-1',
+        cwd: '/tmp/a',
+        state: SessionState.working,
+        activity: 'Local A',
+        startedAt: now,
+        lastEventAt: now,
+      );
+      final sessB = Session(
+        id: 'claude-code:host-b:b-1',
+        agent: 'claude-code',
+        host: 'host-b',
+        nativeId: 'b-1',
+        cwd: '/tmp/b',
+        state: SessionState.working,
+        activity: 'Local B',
+        startedAt: now,
+        lastEventAt: now,
+      );
+      final serverA = sessA.copyWith(activity: 'Server A');
+      final serverB = sessB.copyWith(activity: 'Server B');
+
+      final hostAReconcile = Completer<List<Session>?>();
+      final hostBReconcile = Completer<List<Session>?>();
+      var hostACalls = 0;
+      var hostBCalls = 0;
+
+      final api = _ControlledFleetApi(
+        sessionsHandler: (hostUrl) {
+          if (hostUrl.contains('host-a')) {
+            hostACalls++;
+            if (hostACalls == 1) return Future.value([sessA]);
+            return hostAReconcile.future;
+          }
+          hostBCalls++;
+          if (hostBCalls == 1) return Future.value([sessB]);
+          return hostBReconcile.future;
+        },
+        controlHandler: (_, __, ___) async => false,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: now,
+        ),
+        HostRecord(
+          name: 'host-b',
+          url: 'http://host-b.local:7777',
+          createdAt: now,
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      final notifier = container.read(fleetSessionsProvider.notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container.read(fleetSessionsProvider).length, 2);
+
+      final delA = notifier.deleteSession(sessA.id);
+      final delB = notifier.deleteSession(sessB.id);
+      expect(await delA, isFalse);
+      expect(await delB, isFalse);
+
+      // host-b finishes first (bumping _refreshEpoch), then host-a finishes second.
+      hostBReconcile.complete([serverB]);
+      await Future<void>.delayed(Duration.zero);
+      hostAReconcile.complete([serverA]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final byId = {
+        for (final s in container.read(fleetSessionsProvider)) s.id: s,
+      };
+      expect(byId[sessA.id]?.activity, 'Server A');
+      expect(byId[sessB.id]?.activity, 'Server B');
+
+      // Now verify a _syncEpoch bump (fleetShowDoneProvider toggle) discards a stale reconcile.
+      final staleReconcile = Completer<List<Session>?>();
+      var hostACalls2 = 0;
+      var returnEmptyOnNextSync2 = false;
+      final api2 = _ControlledFleetApi(
+        sessionsHandler: (hostUrl) {
+          if (returnEmptyOnNextSync2) return Future.value(const []);
+          if (hostUrl.contains('host-a')) {
+            hostACalls2++;
+            if (hostACalls2 == 2) return staleReconcile.future;
+          }
+          return Future.value(const []);
+        },
+        controlHandler: (_, __, ___) async => false,
+      );
+      final container2 = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api2),
+          sseClientProvider.overrideWithValue(_FakeSSEClient()),
+        ],
+      );
+      addTearDown(container2.dispose);
+      container2.read(hostsListProvider.notifier).setHosts([
+        HostRecord(
+          name: 'host-a',
+          url: 'http://host-a.local:7777',
+          createdAt: now,
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      final notifier2 = container2.read(fleetSessionsProvider.notifier);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      notifier2.setSessions([sessA]);
+      expect(await notifier2.deleteSession(sessA.id), isFalse);
+
+      returnEmptyOnNextSync2 = true;
+      container2.read(fleetShowDoneProvider.notifier).state = true;
+      staleReconcile.complete([serverA]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(container2.read(fleetSessionsProvider), isEmpty);
+    });
+
+    test(
         'WorkspacesNotifier skips fallback active workspace persistence while rerun is queued and discards stale host-list refresh',
         () async {
       SharedPreferences.setMockInitialValues({});
