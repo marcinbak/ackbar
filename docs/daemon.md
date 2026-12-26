@@ -46,7 +46,7 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 * **`server_accounts.go`:** Multi-account profile management (`/v1/accounts`), agent discovery (`/v1/agents/discovery`), provider catalog (`/v1/providers`), and fleet propagation.
 * **`server_hosts.go` & `daemon_restart.go`:** Remote host health tracking, SSH target resolution, host CRUD (`/v1/hosts`), remote platform binary prepare/deploy helpers, service-manager-aware restart scripts, and resilient SSH tunnel management (`/v1/hosts/reconnect`, `ensureHostTunnels`).
 * **`server_projects.go`:** Workspace document discovery (`/v1/documents`, pruned via `IsProtectedHomeWalkDir`), tree node CRUD and move (`/v1/nodes`), project creation (`/v1/projects/create`), worktree/path normalization, and VS Code URI launching (`/v1/editor/open`).
-* **`server_workspaces.go` & `db_workspaces.go`:** 3-level hierarchy (`workspaces` → `projects` → `subprojects` with `subpath`), CRUD endpoints, `BackfillHierarchyGitURLs`, and LWW peer sync.
+* **`server_workspaces.go` & `db_workspaces.go`:** 3-level hierarchy (`workspaces` → `projects` → `subprojects` with `subpath`), CRUD endpoints, transactional rename cascades, `BackfillHierarchyGitURLs`, and LWW peer sync.
 * **[`managed_workspace.go`](../internal/daemon/managed_workspace.go):** Resolves managed checkouts under `workspaces_root`, runs `git clone --` with credential redaction, and enforces symlink containment.
 * **`tcc_guard.go`:** Prunes `$HOME` TCC-protected containers (`Library`, `Pictures`, `Music`, `Movies`, `Desktop`, `Documents`, `Downloads`, `Public`, `.Trash`) and media bundles (`*.photoslibrary`, `*.photolibrary`, `*.aplibrary`, `*.musiclibrary`, `*.tvlibrary`, `*.theater`) during directory walks.
 * **[`files.go`](../internal/daemon/files.go), [`files_resolve.go`](../internal/daemon/files_resolve.go), [`files_resolve_artifacts.go`](../internal/daemon/files_resolve_artifacts.go):** File serving (`/v1/files/content`), opening (`/v1/files/open`), batch existence checks (`/v1/files/exists`), `X-Ackbar-Proxied` loop guard, and path resolution.
@@ -105,11 +105,11 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/nodes/paths` | Returns registered host execution paths (`node_host_paths`) for tree nodes. |
 | `POST` | `/v1/nodes/paths` | Registers or updates a host-specific project execution path (`node_host_paths`) for a node. |
 | `GET/POST` | `/v1/workspaces` | Lists workspaces (with nested projects/subprojects by default) or creates a workspace with optional `default_agent` and `agent_accounts`. |
-| `GET/PUT/DELETE` | `/v1/workspaces/{id}` | Reads, updates/renames (O(1)), or cascade soft-deletes a workspace and syncs to peers. |
+| `GET/PUT/DELETE` | `/v1/workspaces/{id}` | Reads, updates/cascade-renames, or cascade soft-deletes a workspace and syncs to peers. |
 | `GET/POST` | `/v1/workspaces/{id}/projects` | Lists or creates projects under a workspace. |
-| `GET/PUT/DELETE` | `/v1/projects/{id}` | Reads, updates/renames, or cascade soft-deletes a project. |
+| `GET/PUT/DELETE` | `/v1/projects/{id}` | Reads, updates/cascade-renames, or cascade soft-deletes a project. |
 | `GET/POST` | `/v1/projects/{id}/subprojects` | Lists or creates optional subprojects (supporting `git_url` and monorepo `subpath`) under a project. |
-| `GET/PUT/DELETE` | `/v1/subprojects/{id}` | Reads, updates/renames, or soft-deletes a subproject. |
+| `GET/PUT/DELETE` | `/v1/subprojects/{id}` | Reads, updates/cascade-renames, or soft-deletes a subproject. |
 | `GET` | `/v1/hosts` | Returns registered local and remote compute hosts. |
 | `GET` | `/v1/hosts/utilization` | Returns multi-day fleet host load summaries and 24h hourly utilization metrics (`?days=`, `?host=`). |
 | `POST` | `/v1/hosts/update` | Upgrades and restarts `ackbard` on a target remote host; streams `UpdateProgressEvent` SSE when `?stream=true` or `Accept: text/event-stream` is set. |
