@@ -490,6 +490,11 @@ func (d *DB) Close() error {
 }
 
 func (d *DB) SaveSession(s *Session) error {
+	if (s.ID != "" && d.IsSessionDeleted(s.ID)) ||
+		(s.NativeID != "" && d.IsSessionDeleted(s.NativeID)) ||
+		(s.OldID != "" && d.IsSessionDeleted(s.OldID)) {
+		return nil
+	}
 	rootsJSON, err := json.Marshal(s.Roots)
 	if err != nil {
 		return fmt.Errorf("failed to marshal roots: %w", err)
@@ -530,6 +535,9 @@ func (d *DB) SaveSession(s *Session) error {
 		}
 		if s.GitBranch == "" && existing.GitBranch != "" {
 			s.GitBranch = existing.GitBranch
+		}
+		if existing.OldID != "" && d.IsSessionDeleted(existing.OldID) {
+			return nil
 		}
 		if s.OldID == "" && existing.OldID != "" {
 			s.OldID = existing.OldID
@@ -897,7 +905,13 @@ func (d *DB) GetSession(id string) (*Session, error) {
 		nativeCandidate = id[idx+1:]
 	}
 
-	return scanSingleSessionRow(d.db.QueryRow(query, id, id, nativeCandidate))
+	sess, err := scanSingleSessionRow(d.db.QueryRow(query, id, id, nativeCandidate))
+	if err == nil && sess != nil && (sess.WorkspaceID != "" || sess.ProjectID != "" || sess.SubprojectID != "") {
+		if canonical := d.ResolveHierarchyNodePath(sess.WorkspaceID, sess.ProjectID, sess.SubprojectID); canonical != "" {
+			sess.NodePath = mergeProjectedNodePath(sess.NodePath, canonical)
+		}
+	}
+	return sess, err
 }
 
 func (d *DB) GetSessionByAlias(sessionID string) (*Session, error) {
@@ -987,17 +1001,18 @@ func (d *DB) ListSessions() ([]*Session, error) {
 }
 
 func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session, error) {
-	var conditions []string
+	conditions := []string{
+		"id NOT IN (SELECT id FROM deleted_sessions)",
+		"(COALESCE(native_id, '') = '' OR native_id NOT IN (SELECT id FROM deleted_sessions))",
+		"(COALESCE(old_id, '') = '' OR old_id NOT IN (SELECT id FROM deleted_sessions))",
+	}
 	if !includeArchived {
 		conditions = append(conditions, "COALESCE(archived, 0) = 0")
 	}
 	if !includeDone {
 		conditions = append(conditions, "COALESCE(is_done, 0) = 0")
 	}
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = "WHERE " + strings.Join(conditions, " AND ") + "\n\t"
-	}
+	whereClause := "WHERE " + strings.Join(conditions, " AND ") + "\n\t"
 
 	query := fmt.Sprintf(`
 	SELECT id, agent, host, native_id, cwd, roots, project_key, state,
@@ -1163,6 +1178,8 @@ func (d *DB) ListSessionsFiltered(includeArchived, includeDone bool) ([]*Session
 
 		sessions = append(sessions, &s)
 	}
+
+	d.projectSessionNodePaths(sessions)
 
 	return sessions, nil
 }
@@ -1443,6 +1460,8 @@ func (d *DB) ListActiveSessions() ([]*Session, error) {
 		sessions = append(sessions, &s)
 	}
 
+	d.projectSessionNodePaths(sessions)
+
 	return sessions, nil
 }
 
@@ -1643,7 +1662,11 @@ func (d *DB) MoveNode(oldPath, newPath string) error {
 
 func (d *DB) MoveSessionNode(sessionID, nodePath string) error {
 	now := time.Now().UTC()
-	_, err := d.db.Exec("UPDATE sessions SET node_path = ?, metadata_updated_at = ? WHERE id = ? OR native_id = ?;", nodePath, now, sessionID, sessionID)
+	wsID, projID, subID := d.ResolveHierarchyIDsByNodePath(nodePath)
+	_, err := d.db.Exec(
+		"UPDATE sessions SET node_path = ?, workspace_id = ?, project_id = ?, subproject_id = ?, metadata_updated_at = ? WHERE id = ? OR native_id = ?;",
+		nodePath, wsID, projID, subID, now, sessionID, sessionID,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to move session node: %w", err)
 	}

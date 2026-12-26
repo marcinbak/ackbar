@@ -15,8 +15,12 @@ class SSEClient {
   final Set<void Function()> _activeCancels = {};
   final StreamController<void> _notesChangedController =
       StreamController<void>.broadcast();
+  final StreamController<void> _workspacesUpdatedController =
+      StreamController<void>.broadcast();
 
   Stream<void> get onNotesChanged => _notesChangedController.stream;
+  Stream<void> get workspacesUpdatedStream =>
+      _workspacesUpdatedController.stream;
 
   SSEClient({
     http.Client? client,
@@ -217,6 +221,12 @@ class SSEClient {
             }
             return;
           }
+          if (eventName == 'workspaces_updated') {
+            if (!_workspacesUpdatedController.isClosed) {
+              _workspacesUpdatedController.add(null);
+            }
+            return;
+          }
           if (eventName.isNotEmpty && eventName != 'message') {
             return;
           }
@@ -354,5 +364,8 @@ class SSEClient {
       cancel();
     }
     _activeCancels.clear();
+    if (!_workspacesUpdatedController.isClosed) {
+      _workspacesUpdatedController.close();
+    }
   }
 }

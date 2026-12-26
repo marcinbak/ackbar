@@ -31,7 +31,7 @@ class TestFleetSessionsNotifier extends StateNotifier<List<Session>>
   }
 
   @override
-  Future<void> refreshSessions() async {}
+  Future<void> refreshSessions({bool force = false}) async {}
 
   @override
   Future<void> markSessionRead(String sessionId, String hostName) async {}

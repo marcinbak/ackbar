@@ -608,14 +608,25 @@ func (s *Server) handleSessionControl(w http.ResponseWriter, r *http.Request) {
 
 		s.deleteSessionFilesOnDisk(sess)
 
-		_ = s.db.MarkSessionDeleted(sess.ID)
-		if sess.NativeID != "" {
-			_ = s.db.MarkSessionDeleted(sess.NativeID)
-		}
-		_ = s.db.DeleteSession(sess.ID)
-		if sess.NativeID != "" {
-			_ = s.db.DeleteSession(sess.NativeID)
-		}
+		// Serialize tombstone + DB removal with handleHookEvent without holding hook lock across slow runtime teardown.
+		func() {
+			unlock := s.lockSessionHook(hookLockKey(sess.Agent, sess.NativeID, sess.ID))
+			defer unlock()
+			_ = s.db.MarkSessionDeleted(sess.ID)
+			if sess.NativeID != "" {
+				_ = s.db.MarkSessionDeleted(sess.NativeID)
+			}
+			if sess.OldID != "" {
+				_ = s.db.MarkSessionDeleted(sess.OldID)
+			}
+			_ = s.db.DeleteSession(sess.ID)
+			if sess.NativeID != "" {
+				_ = s.db.DeleteSession(sess.NativeID)
+			}
+			if sess.OldID != "" {
+				_ = s.db.DeleteSession(sess.OldID)
+			}
+		}()
 
 		sess.Deleted = true
 		sess.State = StateEnded
@@ -861,7 +872,11 @@ func (s *Server) handleSessionControl(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		wsID, projID, subID := s.db.ResolveHierarchyIDsByNodePath(nodePath)
 		sess.NodePath = nodePath
+		sess.WorkspaceID = wsID
+		sess.ProjectID = projID
+		sess.SubprojectID = subID
 		sess.MetadataUpdatedAt = time.Now().UTC()
 		_ = s.db.SaveSession(sess)
 		s.broadcast(sess)
@@ -2492,8 +2507,12 @@ func (s *Server) handleBindSupervisor(w http.ResponseWriter, r *http.Request) {
 		s.pushSyncPayload(&SyncStatePayload{Nodes: []TreeNode{*newNode}})
 	}
 
+	wsID, projID, subID := s.db.ResolveHierarchyIDsByNodePath(nodePath)
 	sess.IsSupervisor = true
 	sess.NodePath = nodePath
+	sess.WorkspaceID = wsID
+	sess.ProjectID = projID
+	sess.SubprojectID = subID
 	if title != "" {
 		sess.Name = title
 		sess.CustomTitle = title

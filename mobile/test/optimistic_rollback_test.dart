@@ -211,8 +211,18 @@ void main() {
       expect(current.state, SessionState.working);
     });
 
-    test('deleteSession restores session on network failure', () async {
-      final mockClient = MockClient((req) async => http.Response('Error', 500));
+    test('deleteSession reconciles with server on network failure', () async {
+      final initial = _createSession(id: 'sess-delete-1');
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/v1/sessions') {
+          return http.Response(
+            '[{"id":"sess-delete-1","agent":"claude-code","host":"local","native_id":"sess-1","cwd":"/workspace","state":0,"managed":true}]',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response('Error', 500);
+      });
       final container = ProviderContainer(
         overrides: [
           apiClientProvider.overrideWithValue(ApiClient(client: mockClient)),
@@ -221,13 +231,14 @@ void main() {
       addTearDown(container.dispose);
 
       container.read(hostsListProvider.notifier).setHosts([_createLocalHost()]);
-      final initial = _createSession(id: 'sess-delete-1');
+      await Future<void>.delayed(Duration.zero);
       container.read(fleetSessionsProvider.notifier).setSessions([initial]);
 
       final ok = await container
           .read(fleetSessionsProvider.notifier)
           .deleteSession(initial.id);
       expect(ok, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
       final sessions = container.read(fleetSessionsProvider);
       expect(sessions.any((s) => s.id == initial.id), isTrue);

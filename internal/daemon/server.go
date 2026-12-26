@@ -852,7 +852,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch := make(chan *Session, 10)
+	ch := make(chan *Session, 64)
 	noteCh := make(chan string, 10)
 	wsCh := make(chan string, 10)
 	s.subMutex.Lock()
@@ -946,11 +946,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) broadcast(sess *Session) {
+	s.broadcastInternal(sess, true)
+}
+
+func (s *Server) broadcastProjected(sess *Session) {
+	s.broadcastInternal(sess, false)
+}
+
+func (s *Server) broadcastInternal(sess *Session, projectPath bool) {
 	if sess == nil {
 		return
 	}
 	// Invariant: broadcast clones sess to populate resolved_model without racing concurrent callers or DB saves
 	sessCopy := *sess
+	if projectPath && !sessCopy.Deleted && s.db != nil && (sessCopy.WorkspaceID != "" || sessCopy.ProjectID != "" || sessCopy.SubprojectID != "") {
+		if canonical := s.db.ResolveHierarchyNodePath(sessCopy.WorkspaceID, sessCopy.ProjectID, sessCopy.SubprojectID); canonical != "" {
+			sessCopy.NodePath = mergeProjectedNodePath(sessCopy.NodePath, canonical)
+		}
+	}
 	s.populateResolvedModel(&sessCopy)
 	sessCopy.RunningSubagents = s.effectiveRunningSubagents(&sessCopy)
 
