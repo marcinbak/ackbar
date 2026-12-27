@@ -130,7 +130,7 @@ final appLifecycleSyncObserverProvider =
         ref.read(fleetSessionsProvider.notifier).refreshSessions(),
     refreshNodes: () => Future.wait([
       ref.read(fleetNodesProvider.notifier).refreshNodes(),
-      ref.read(workspacesProvider.notifier).refreshWorkspaces(),
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true),
     ]),
     getHosts: () => ref.read(hostsListProvider),
   );

@@ -68,7 +68,7 @@ class AckbarAppBar extends StatelessWidget implements PreferredSizeWidget {
           : null,
       title: LayoutBuilder(
         builder: (context, constraints) {
-          final reservedForTitle = showVersion ? 176.0 : 48.0;
+          final reservedForTitle = showVersion ? 176.0 : 72.0;
           final trailingWidget = titleTrailing == null
               ? null
               : (constraints.hasBoundedWidth

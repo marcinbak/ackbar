@@ -745,6 +745,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+    final closedLabelText = tester.widget<Text>(
+      find
+          .descendant(
+            of: find.byKey(const Key('appbar_workspace_dropdown')),
+            matching: find.text(longName),
+          )
+          .first,
+    );
+    expect(closedLabelText.maxLines, 1);
+    expect(closedLabelText.softWrap, isFalse);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.byKey(const Key('appbar_workspace_dropdown')));
@@ -760,7 +770,39 @@ void main() {
           .first,
     );
     expect(menuItemText.data, longName);
+    expect(menuItemText.maxLines, 1);
+    expect(menuItemText.softWrap, isFalse);
     expect(menuConstrainedBox.constraints.maxWidth, 200.0);
+
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspacesProvider.overrideWith((ref) {
+            final notifier = WorkspacesNotifier(
+              ref.read(apiClientProvider),
+              ref,
+            );
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            notifier.state = workspaces;
+            return notifier;
+          }),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 44,
+              child: WorkspaceDropdown(maxWidth: 96),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
 

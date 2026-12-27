@@ -19,21 +19,15 @@ class WorkspaceDropdown extends ConsumerWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.hasBoundedWidth && constraints.maxWidth < 36) {
+        if (constraints.hasBoundedWidth && constraints.maxWidth < 56) {
           return const SizedBox.shrink();
         }
         final upperLimit = maxWidth < 0 ? 0.0 : maxWidth;
         final menuMaxWidth = upperLimit < 200.0 ? 200.0 : upperLimit;
-        final double textMaxWidth;
-        if (!constraints.hasBoundedWidth) {
-          textMaxWidth = upperLimit;
-        } else if (constraints.maxWidth < 60) {
-          textMaxWidth = (constraints.maxWidth - 36).clamp(0.0, upperLimit);
-        } else {
-          final lowerLimit = upperLimit < 24.0 ? upperLimit : 24.0;
-          textMaxWidth =
-              (constraints.maxWidth - 36).clamp(lowerLimit, upperLimit);
-        }
+        final lowerLimit = upperLimit < 20.0 ? upperLimit : 20.0;
+        final textMaxWidth = constraints.hasBoundedWidth
+            ? (constraints.maxWidth - 36).clamp(lowerLimit, upperLimit)
+            : upperLimit;
 
         return Container(
           key: const Key('appbar_workspace_dropdown'),
@@ -67,6 +61,8 @@ class WorkspaceDropdown extends ConsumerWidget {
                       constraints: BoxConstraints(maxWidth: textMaxWidth),
                       child: Text(
                         ws.name,
+                        maxLines: 1,
+                        softWrap: false,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -80,6 +76,8 @@ class WorkspaceDropdown extends ConsumerWidget {
                     constraints: BoxConstraints(maxWidth: menuMaxWidth),
                     child: Text(
                       ws.name,
+                      maxLines: 1,
+                      softWrap: false,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
