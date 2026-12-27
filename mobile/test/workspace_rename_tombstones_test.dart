@@ -53,6 +53,7 @@ class _StubWorkspacesApi extends ApiClient {
     String hostUrl, {
     String? authToken,
     bool includeTree = true,
+    bool federated = true,
   }) async {
     calls++;
     return await handler(hostUrl);

@@ -274,6 +274,44 @@ void main() {
       expect(tasks[0].title, equals('Feature Alignment'));
     });
 
+    test(
+        'getWorkspacesOrNull sends include_tree=true&federated=true by default and supports federated=false',
+        () async {
+      final recordedParams = <Map<String, String>>[];
+      final mockClient = MockClient((request) async {
+        expect(request.url.path, equals('/v1/workspaces'));
+        recordedParams.add(request.url.queryParameters);
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 'ws_1',
+              'name': 'Personal',
+              'projects': [
+                {'id': 'prj_1', 'workspace_id': 'ws_1', 'name': 'ackbar'}
+              ],
+            }
+          ]),
+          200,
+        );
+      });
+
+      final api = ApiClient(client: mockClient);
+      final workspaces = await api.getWorkspacesOrNull('http://127.0.0.1:7777');
+      expect(workspaces, isNotNull);
+      expect(workspaces!.length, equals(1));
+      expect(workspaces.first.id, equals('ws_1'));
+      expect(recordedParams.last['include_tree'], equals('true'));
+      expect(recordedParams.last['federated'], equals('true'));
+
+      await api.getWorkspacesOrNull(
+        'http://127.0.0.1:7777',
+        includeTree: false,
+        federated: false,
+      );
+      expect(recordedParams.last['include_tree'], equals('false'));
+      expect(recordedParams.last['federated'], equals('false'));
+    });
+
     test('mergeTaskPR posts to /v1/tasks/merge-pr', () async {
       final mockClient = MockClient((request) async {
         expect(request.url.path, equals('/v1/tasks/merge-pr'));

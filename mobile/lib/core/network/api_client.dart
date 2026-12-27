@@ -615,15 +615,19 @@ class ApiClient {
     String hostUrl, {
     String? authToken,
     bool includeTree = true,
+    bool federated = true,
   }) async {
     final clean = _cleanUrl(hostUrl);
     final uri = Uri.parse('$clean/v1/workspaces').replace(
-      queryParameters: {'include_tree': includeTree ? 'true' : 'false'},
+      queryParameters: {
+        'include_tree': includeTree ? 'true' : 'false',
+        'federated': federated ? 'true' : 'false',
+      },
     );
     try {
       final response = await _client
           .get(uri, headers: _headers(authToken))
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded is List) {
@@ -643,11 +647,13 @@ class ApiClient {
     String hostUrl, {
     String? authToken,
     bool includeTree = true,
+    bool federated = true,
   }) async {
     return await getWorkspacesOrNull(
           hostUrl,
           authToken: authToken,
           includeTree: includeTree,
+          federated: federated,
         ) ??
         const [];
   }

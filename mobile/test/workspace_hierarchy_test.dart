@@ -1,13 +1,23 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ackbar_mobile/core/models/host.dart';
 import 'package:ackbar_mobile/core/models/session.dart';
+import 'package:ackbar_mobile/core/models/tree_node.dart';
 import 'package:ackbar_mobile/core/models/work_task.dart';
 import 'package:ackbar_mobile/core/models/workspace.dart';
+import 'package:ackbar_mobile/core/network/api_client.dart';
+import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
 import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
+import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/core/widgets/workspace_dropdown.dart';
+import 'package:ackbar_mobile/features/fleet/presentation/fleet_screen.dart';
 
 void main() {
   test('Workspace.fromJson parses defaults, projects, and subprojects', () {
@@ -193,4 +203,247 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(activeWorkspaceStorageKey), 'ws_1');
   });
+
+  test(
+      'SSE onHostReconnected refreshes workspaces and nodes after initial transient failure',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    var failWorkspaces = true;
+    var failNodes = true;
+    var workspacesHits = 0;
+    var nodesHits = 0;
+    void Function(HostRecord)? reconnectedCallback;
+
+    final mockClient = MockClient((request) async {
+      switch (request.url.path) {
+        case '/v1/workspaces':
+          workspacesHits++;
+          if (failWorkspaces) {
+            return http.Response('temporary error', 503);
+          }
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'ws_mode',
+                'name': 'Modemobile',
+                'projects': [
+                  {
+                    'id': 'prj_ngl',
+                    'workspace_id': 'ws_mode',
+                    'name': 'ngl-app',
+                  }
+                ],
+              }
+            ]),
+            200,
+          );
+        case '/v1/nodes':
+          nodesHits++;
+          if (failNodes) {
+            return http.Response('temporary error', 503);
+          }
+          return http.Response(
+            jsonEncode([
+              {
+                'path': 'Modemobile/ngl-app',
+                'project_dir': '/work/ngl-app',
+                'created_at': '2026-11-01T10:00:00Z',
+                'updated_at': '2026-11-01T10:00:00Z',
+              }
+            ]),
+            200,
+          );
+        case '/v1/sessions':
+          return http.Response('[]', 200);
+        default:
+          return http.Response('{}', 200);
+      }
+    });
+
+    final host = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: DateTime.utc(2026, 11, 20),
+    );
+
+    final sse = _TestSSEClient(
+      onSubscribe: (cb) => reconnectedCallback = cb,
+    );
+    final api = ApiClient(client: mockClient);
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith((_) => _StaticHostsNotifier([host])),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    container.read(fleetSessionsProvider);
+    container.read(fleetNodesProvider);
+    container.read(workspacesProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(container.read(workspacesProvider), isEmpty);
+    expect(container.read(fleetNodesProvider), isEmpty);
+    expect(reconnectedCallback, isNotNull);
+
+    final initialWsHits = workspacesHits;
+    final initialNodesHits = nodesHits;
+    failWorkspaces = false;
+    failNodes = false;
+
+    reconnectedCallback!(host);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(workspacesHits, greaterThan(initialWsHits));
+    expect(nodesHits, greaterThan(initialNodesHits));
+    expect(container.read(workspacesProvider).map((w) => w.id), ['ws_mode']);
+    expect(
+      container.read(fleetNodesProvider).map((n) => n.path),
+      ['Modemobile/ngl-app'],
+    );
+  });
+
+  testWidgets(
+      'FleetScreen on 360x800 phone viewport renders WorkspaceDropdown and promoted project folders without overflow',
+      (tester) async {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final now = DateTime.utc(2026, 11, 20, 12, 0);
+    final host = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: now,
+    );
+    final workspacesJson = [
+      {
+        'id': 'ws_mode',
+        'name': 'Modemobile Engineering',
+        'projects': [
+          {'id': 'prj_ngl', 'workspace_id': 'ws_mode', 'name': 'ngl-app'},
+        ],
+      }
+    ];
+    final nodes = [
+      TreeNode(
+        path: 'Modemobile Engineering/ngl-app',
+        projectDir: '/work/ngl-app',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+    final sessions = [
+      Session(
+        id: 'sess-1',
+        agent: 'claude-code',
+        host: 'mac.local',
+        nativeId: 's1',
+        cwd: '/work/ngl-app',
+        nodePath: 'Modemobile Engineering/ngl-app',
+        workspaceId: 'ws_mode',
+        projectId: 'prj_ngl',
+        name: 'Build Fix',
+        state: SessionState.working,
+        startedAt: now,
+        lastEventAt: now,
+        managed: true,
+      ),
+    ];
+
+    final api = ApiClient(
+      client: MockClient((req) async {
+        switch (req.url.path) {
+          case '/v1/workspaces':
+            return http.Response(jsonEncode(workspacesJson), 200);
+          case '/v1/nodes':
+            return http.Response(
+              jsonEncode(nodes.map((n) => n.toJson()).toList()),
+              200,
+            );
+          case '/v1/sessions':
+            return http.Response(
+              jsonEncode(sessions.map((s) => s.toJson()).toList()),
+              200,
+            );
+          case '/v1/version':
+            return http.Response(jsonEncode({'version': '0.1.0'}), 200);
+          default:
+            return http.Response('[]', 200);
+        }
+      }),
+    );
+    final sse = _TestSSEClient();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith((_) => _StaticHostsNotifier([host])),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const FleetScreen(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+    expect(find.text('NGL-APP'), findsOneWidget);
+    expect(find.text('MODEMOBILE ENGINEERING'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _StaticHostsNotifier extends StateNotifier<List<HostRecord>>
+    implements HostsNotifier {
+  _StaticHostsNotifier(super.initial);
+
+  @override
+  Future<void> refreshHosts() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _TestSSEClient extends SSEClient {
+  final void Function(void Function(HostRecord)? onHostReconnected)?
+      onSubscribe;
+
+  _TestSSEClient({this.onSubscribe});
+
+  @override
+  Stream<Session> subscribeMultipleHosts(
+    List<HostRecord> hosts, {
+    bool includeOffline = false,
+    void Function(HostRecord host)? onHostReconnected,
+    bool? includeArchived,
+    bool? includeDone,
+  }) {
+    onSubscribe?.call(onHostReconnected);
+    return const Stream.empty();
+  }
 }

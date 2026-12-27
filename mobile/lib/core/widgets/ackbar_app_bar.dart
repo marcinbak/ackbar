@@ -66,54 +66,73 @@ class AckbarAppBar extends StatelessWidget implements PreferredSizeWidget {
                   onBackPressed ?? () => Navigator.of(context).maybePop(),
             )
           : null,
-      title: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Flexible(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('⚓', style: TextStyle(fontSize: 16)),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    title,
-                    style: AppTypography.appBarTitle.copyWith(
-                      color: AppColors.textPrimary,
-                      letterSpacing: 1.2,
+      title: LayoutBuilder(
+        builder: (context, constraints) {
+          final reservedForTitle = showVersion ? 110.0 : 48.0;
+          final trailingWidget = titleTrailing == null
+              ? null
+              : (constraints.hasBoundedWidth
+                  ? ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: (constraints.maxWidth - reservedForTitle)
+                            .clamp(0.0, constraints.maxWidth),
+                      ),
+                      child: titleTrailing!,
+                    )
+                  : titleTrailing!);
+
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('⚓', style: TextStyle(fontSize: 16)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        title,
+                        style: AppTypography.appBarTitle.copyWith(
+                          color: AppColors.textPrimary,
+                          letterSpacing: 1.2,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    overflow: TextOverflow.ellipsis,
+                  ],
+                ),
+              ),
+              if (showVersion) ...[
+                const SizedBox(width: 8),
+
+                // Version badge pill
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceHighlight,
+                    borderRadius: AppSpacing.roundedSm,
+                    border:
+                        Border.all(color: AppColors.outlineSubtle, width: 0.8),
+                  ),
+                  child: Text(
+                    version,
+                    style: AppTypography.codeXs.copyWith(
+                      color: AppColors.infoCyan,
+                      fontSize: 9.5,
+                    ),
                   ),
                 ),
               ],
-            ),
-          ),
-          if (showVersion) ...[
-            const SizedBox(width: 8),
-
-            // Version badge pill
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceHighlight,
-                borderRadius: AppSpacing.roundedSm,
-                border: Border.all(color: AppColors.outlineSubtle, width: 0.8),
-              ),
-              child: Text(
-                version,
-                style: AppTypography.codeXs.copyWith(
-                  color: AppColors.infoCyan,
-                  fontSize: 9.5,
-                ),
-              ),
-            ),
-          ],
-          if (titleTrailing != null) ...[
-            const SizedBox(width: 8),
-            titleTrailing!,
-          ],
-        ],
+              if (trailingWidget != null) ...[
+                const SizedBox(width: 8),
+                trailingWidget,
+              ],
+            ],
+          );
+        },
       ),
       actions: [
         if (actions != null) ...actions!,
