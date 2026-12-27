@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -416,11 +417,361 @@ void main() {
     expect(find.text('MODEMOBILE ENGINEERING'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'cold-start async host load + SSE reconnect recovers FleetScreen and promotes projects',
+      (tester) async {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final now = DateTime.utc(2026, 11, 20, 12, 0);
+    final host = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: now,
+    );
+    var failWorkspaces = true;
+    void Function(HostRecord)? reconnectedCallback;
+
+    final nodes = [
+      TreeNode(
+        path: 'Modemobile/ngl-app',
+        projectDir: '/work/ngl-app',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+    final sessions = [
+      Session(
+        id: 'sess-cold',
+        agent: 'claude-code',
+        host: 'mac.local',
+        nativeId: 's-cold',
+        cwd: '/work/ngl-app',
+        nodePath: 'Modemobile/ngl-app',
+        name: 'Cold Start Session',
+        state: SessionState.idle,
+        startedAt: now,
+        lastEventAt: now,
+        managed: true,
+      ),
+    ];
+
+    final api = ApiClient(
+      client: MockClient((req) async {
+        switch (req.url.path) {
+          case '/v1/workspaces':
+            if (failWorkspaces) {
+              return http.Response('unavailable', 503);
+            }
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'ws_mode',
+                  'name': 'Modemobile',
+                  'projects': [
+                    {
+                      'id': 'prj_ngl',
+                      'workspace_id': 'ws_mode',
+                      'name': 'ngl-app',
+                    },
+                  ],
+                },
+              ]),
+              200,
+            );
+          case '/v1/nodes':
+            return http.Response(
+              jsonEncode(nodes.map((n) => n.toJson()).toList()),
+              200,
+            );
+          case '/v1/sessions':
+            return http.Response(
+              jsonEncode(sessions.map((s) => s.toJson()).toList()),
+              200,
+            );
+          default:
+            return http.Response('[]', 200);
+        }
+      }),
+    );
+    final sse = _TestSSEClient(
+      onSubscribe: (cb) => reconnectedCallback = cb,
+    );
+    final hostsNotifier = _StaticHostsNotifier(const []);
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith((_) => hostsNotifier),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const FleetScreen(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    hostsNotifier.setHosts([host]);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsNothing);
+    expect(find.text('MODEMOBILE'), findsOneWidget);
+    expect(reconnectedCallback, isNotNull);
+
+    failWorkspaces = false;
+    reconnectedCallback!(host);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+    expect(find.text('NGL-APP'), findsOneWidget);
+    expect(find.text('MODEMOBILE'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('SSE workspacesUpdatedStream debounces and fetches federated=false',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final recordedFederated = <String?>[];
+    final host = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: DateTime.utc(2026, 11, 20),
+    );
+
+    final api = ApiClient(
+      client: MockClient((req) async {
+        if (req.url.path == '/v1/workspaces') {
+          recordedFederated.add(req.url.queryParameters['federated']);
+          return http.Response(
+            jsonEncode([
+              {'id': 'ws_1', 'name': 'Personal'},
+            ]),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      }),
+    );
+    final sse = _TestSSEClient();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith((_) => _StaticHostsNotifier([host])),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    container.read(workspacesProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(recordedFederated, ['true']);
+
+    sse.emitWorkspacesUpdated();
+    sse.emitWorkspacesUpdated();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+
+    expect(recordedFederated, ['true', 'false']);
+  });
+
+  test('concurrent refreshWorkspaces(coalesce: true) deduplicates in-flight',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    var workspaceCalls = 0;
+    final gate = Completer<void>();
+    final host = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: DateTime.utc(2026, 11, 20),
+    );
+
+    final api = ApiClient(
+      client: MockClient((req) async {
+        if (req.url.path == '/v1/workspaces') {
+          workspaceCalls++;
+          await gate.future;
+          return http.Response(
+            jsonEncode([
+              {'id': 'ws_1', 'name': 'Personal'},
+            ]),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      }),
+    );
+    final sse = _TestSSEClient();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith((_) => _StaticHostsNotifier(const [])),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    final notifier = container.read(workspacesProvider.notifier);
+    container.read(hostsListProvider.notifier).setHosts([host]);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(workspaceCalls, 1);
+
+    final coalescedA = notifier.refreshWorkspaces(coalesce: true);
+    final coalescedB = notifier.refreshWorkspaces(coalesce: true);
+    gate.complete();
+    await Future.wait([coalescedA, coalescedB]);
+
+    expect(workspaceCalls, 1);
+    expect(container.read(workspacesProvider).map((w) => w.id), ['ws_1']);
+  });
+
+  test(
+      'refreshWorkspaces skips offline hosts and preserves persisted activeWorkspaceId',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      activeWorkspaceStorageKey: 'ws_offline',
+    });
+    final requestedHosts = <String>[];
+    final onlineHost = HostRecord(
+      name: 'mac.local',
+      url: 'http://127.0.0.1:7777',
+      online: true,
+      createdAt: DateTime.utc(2026, 11, 20),
+    );
+    final offlineHost = HostRecord(
+      name: 'linux.local',
+      url: 'http://127.0.0.1:7778',
+      online: false,
+      createdAt: DateTime.utc(2026, 11, 20),
+    );
+
+    final api = ApiClient(
+      client: MockClient((req) async {
+        requestedHosts.add('${req.url.host}:${req.url.port}');
+        if (req.url.path == '/v1/workspaces') {
+          return http.Response(
+            jsonEncode([
+              {'id': 'ws_online', 'name': 'Online Workspace'},
+            ]),
+            200,
+          );
+        }
+        return http.Response('[]', 200);
+      }),
+    );
+    final sse = _TestSSEClient();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        sseClientProvider.overrideWithValue(sse),
+        hostsListProvider.overrideWith(
+          (_) => _StaticHostsNotifier([onlineHost, offlineHost]),
+        ),
+      ],
+    );
+    addTearDown(() {
+      container.dispose();
+      api.dispose();
+      sse.dispose();
+    });
+
+    container.read(workspacesProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(requestedHosts, ['127.0.0.1:7777']);
+    expect(container.read(workspacesProvider).map((w) => w.id), ['ws_online']);
+    expect(container.read(activeWorkspaceIdProvider), 'ws_offline');
+  });
+
+  testWidgets(
+      'WorkspaceDropdown truncates closed label in narrow parent while menu shows full readable width',
+      (tester) async {
+    const longName = 'Very Long Organization Workspace Name';
+    const workspaces = [
+      Workspace(id: 'ws_1', name: longName),
+      Workspace(id: 'ws_2', name: 'Personal'),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspacesProvider.overrideWith((ref) {
+            final notifier = WorkspacesNotifier(
+              ref.read(apiClientProvider),
+              ref,
+            );
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            notifier.state = workspaces;
+            return notifier;
+          }),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 90,
+              child: WorkspaceDropdown(maxWidth: 96),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('appbar_workspace_dropdown')));
+    await tester.pumpAndSettle();
+
+    final menuItemText = tester.widget<Text>(find.text(longName).last);
+    final menuConstrainedBox = tester.widget<ConstrainedBox>(
+      find
+          .ancestor(
+            of: find.text(longName).last,
+            matching: find.byType(ConstrainedBox),
+          )
+          .first,
+    );
+    expect(menuItemText.data, longName);
+    expect(menuConstrainedBox.constraints.maxWidth, 200.0);
+  });
 }
 
 class _StaticHostsNotifier extends StateNotifier<List<HostRecord>>
     implements HostsNotifier {
   _StaticHostsNotifier(super.initial);
+
+  @override
+  void setHosts(List<HostRecord> hosts) {
+    state = hosts;
+  }
 
   @override
   Future<void> refreshHosts() async {}
@@ -432,8 +783,15 @@ class _StaticHostsNotifier extends StateNotifier<List<HostRecord>>
 class _TestSSEClient extends SSEClient {
   final void Function(void Function(HostRecord)? onHostReconnected)?
       onSubscribe;
+  final StreamController<void> _workspacesCtrl =
+      StreamController<void>.broadcast();
 
   _TestSSEClient({this.onSubscribe});
+
+  @override
+  Stream<void> get workspacesUpdatedStream => _workspacesCtrl.stream;
+
+  void emitWorkspacesUpdated() => _workspacesCtrl.add(null);
 
   @override
   Stream<Session> subscribeMultipleHosts(
@@ -445,5 +803,11 @@ class _TestSSEClient extends SSEClient {
   }) {
     onSubscribe?.call(onHostReconnected);
     return const Stream.empty();
+  }
+
+  @override
+  void dispose() {
+    _workspacesCtrl.close();
+    super.dispose();
   }
 }

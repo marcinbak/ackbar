@@ -23,6 +23,7 @@ class WorkspaceDropdown extends ConsumerWidget {
           return const SizedBox.shrink();
         }
         final upperLimit = maxWidth < 0 ? 0.0 : maxWidth;
+        final menuMaxWidth = upperLimit < 200.0 ? 200.0 : upperLimit;
         final double textMaxWidth;
         if (!constraints.hasBoundedWidth) {
           textMaxWidth = upperLimit;
@@ -57,11 +58,26 @@ class WorkspaceDropdown extends ConsumerWidget {
                 color: AppColors.textPrimary,
                 fontWeight: FontWeight.w600,
               ),
+              selectedItemBuilder: (context) {
+                return workspaces.map((ws) {
+                  return Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    widthFactor: 1.0,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: textMaxWidth),
+                      child: Text(
+                        ws.name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  );
+                }).toList();
+              },
               items: workspaces.map((ws) {
                 return DropdownMenuItem<String>(
                   value: ws.id,
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: textMaxWidth),
+                    constraints: BoxConstraints(maxWidth: menuMaxWidth),
                     child: Text(
                       ws.name,
                       overflow: TextOverflow.ellipsis,

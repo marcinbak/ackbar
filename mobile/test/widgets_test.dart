@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ackbar_mobile/core/constants/app_version.dart';
+import 'package:ackbar_mobile/core/models/workspace.dart';
+import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
+import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_colors.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/core/widgets/ackbar_app_bar.dart';
@@ -11,6 +15,7 @@ import 'package:ackbar_mobile/core/widgets/segmented_filter_tabs.dart';
 import 'package:ackbar_mobile/core/widgets/status_badge.dart';
 import 'package:ackbar_mobile/core/widgets/terminal_accessory_bar.dart';
 import 'package:ackbar_mobile/core/widgets/token_gauge_bar.dart';
+import 'package:ackbar_mobile/core/widgets/workspace_dropdown.dart';
 
 Widget _wrapWithTheme(Widget child) {
   return MaterialApp(
@@ -486,6 +491,55 @@ void main() {
 
         expect(find.text('DAEMON HOSTS'), findsOneWidget);
         expect(find.text(AppVersion.displayVersion), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'renders HOSTS with showVersion and WorkspaceDropdown at 360px width without overflow',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(360, 800);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              workspacesProvider.overrideWith((ref) {
+                final notifier = WorkspacesNotifier(
+                  ref.read(apiClientProvider),
+                  ref,
+                );
+                // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+                notifier.state = const [
+                  Workspace(
+                    id: 'ws_long',
+                    name: 'Modemobile Engineering Long Name',
+                  ),
+                ];
+                return notifier;
+              }),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              home: const Scaffold(
+                appBar: AckbarAppBar(
+                  title: 'HOSTS',
+                  showVersion: true,
+                  titleTrailing: WorkspaceDropdown(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text(AppVersion.displayVersion), findsOneWidget);
+        expect(
+            find.byKey(const Key('appbar_workspace_dropdown')), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
   });

@@ -157,7 +157,7 @@ void main() {
             Workspace(id: 'ws_2', name: 'BetaRenamed'),
           ];
       sse.workspacesCtrl.add(null);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
       expect(container.read(activeWorkspaceProvider)?.name, 'BetaRenamed');
 
       // Clearing hosts resets loaded workspaces.
@@ -433,7 +433,7 @@ void main() {
       sse.workspacesCtrl.add(null);
       await Future<void>.delayed(Duration.zero);
       hostACompleter.complete(const [Workspace(id: 'ws_a', name: 'Alpha')]);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
 
       expect(hostACalls, 2);
       expect(hostBCalls, 2);

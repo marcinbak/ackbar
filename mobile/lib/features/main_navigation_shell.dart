@@ -65,7 +65,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     _lifecycleObserver!.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(workspacesProvider.notifier).refreshWorkspaces();
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true);
     });
     if (widget.initialRoute != null &&
         widget.initialRoute!.isNotEmpty &&

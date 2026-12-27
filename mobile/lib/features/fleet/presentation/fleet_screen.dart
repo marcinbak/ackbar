@@ -29,7 +29,7 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
       ref.read(hostsListProvider.notifier).refreshHosts();
       ref.read(fleetSessionsProvider.notifier).refreshSessions();
       ref.read(fleetNodesProvider.notifier).refreshNodes();
-      ref.read(workspacesProvider.notifier).refreshWorkspaces();
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true);
     });
   }
 

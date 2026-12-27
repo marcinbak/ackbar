@@ -23,7 +23,10 @@ class _FakeWorkspacesNotifier extends WorkspacesNotifier {
   }
 
   @override
-  Future<void> refreshWorkspaces() async {}
+  Future<void> refreshWorkspaces({
+    bool federated = true,
+    bool coalesce = false,
+  }) async {}
 }
 
 class _FakeActiveWorkspaceIdNotifier extends ActiveWorkspaceIdNotifier {
