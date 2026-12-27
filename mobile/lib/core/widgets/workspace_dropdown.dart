@@ -5,7 +5,9 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 
 class WorkspaceDropdown extends ConsumerWidget {
-  const WorkspaceDropdown({super.key});
+  final double maxWidth;
+
+  const WorkspaceDropdown({super.key, this.maxWidth = 120});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -15,50 +17,83 @@ class WorkspaceDropdown extends ConsumerWidget {
       return const SizedBox.shrink();
     }
 
-    return Container(
-      key: const Key('appbar_workspace_dropdown'),
-      height: 30,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceHighlight,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.outlineSubtle),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: active.id,
-          isDense: true,
-          dropdownColor: AppColors.surfaceHighlight,
-          icon: const Icon(
-            Icons.keyboard_arrow_down_rounded,
-            size: 16,
-            color: AppColors.textMuted,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.hasBoundedWidth && constraints.maxWidth < 56) {
+          return const SizedBox.shrink();
+        }
+        final upperLimit = maxWidth < 0 ? 0.0 : maxWidth;
+        final menuMaxWidth = upperLimit < 200.0 ? 200.0 : upperLimit;
+        final lowerLimit = upperLimit < 20.0 ? upperLimit : 20.0;
+        final textMaxWidth = constraints.hasBoundedWidth
+            ? (constraints.maxWidth - 36).clamp(lowerLimit, upperLimit)
+            : upperLimit;
+
+        return Container(
+          key: const Key('appbar_workspace_dropdown'),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceHighlight,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: AppColors.outlineSubtle),
           ),
-          style: AppTypography.codeXs.copyWith(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w600,
-          ),
-          items: workspaces.map((ws) {
-            return DropdownMenuItem<String>(
-              value: ws.id,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 120),
-                child: Text(
-                  ws.name,
-                  overflow: TextOverflow.ellipsis,
-                ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: active.id,
+              isDense: true,
+              dropdownColor: AppColors.surfaceHighlight,
+              icon: const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: AppColors.textMuted,
               ),
-            );
-          }).toList(),
-          onChanged: (nextId) {
-            if (nextId != null && nextId != active.id) {
-              ref
-                  .read(activeWorkspaceIdProvider.notifier)
-                  .setActiveWorkspaceId(nextId);
-            }
-          },
-        ),
-      ),
+              style: AppTypography.codeXs.copyWith(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+              selectedItemBuilder: (context) {
+                return workspaces.map((ws) {
+                  return Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    widthFactor: 1.0,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: textMaxWidth),
+                      child: Text(
+                        ws.name,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  );
+                }).toList();
+              },
+              items: workspaces.map((ws) {
+                return DropdownMenuItem<String>(
+                  value: ws.id,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: menuMaxWidth),
+                    child: Text(
+                      ws.name,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                );
+              }).toList(),
+              onChanged: (nextId) {
+                if (nextId != null && nextId != active.id) {
+                  ref
+                      .read(activeWorkspaceIdProvider.notifier)
+                      .setActiveWorkspaceId(nextId);
+                }
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 }

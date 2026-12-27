@@ -429,14 +429,17 @@ class FleetSessionsNotifier extends StateNotifier<List<Session>> {
     if (hosts.isNotEmpty) {
       final sse = _ref.read(sseClientProvider);
       final showDone = _ref.read(fleetShowDoneProvider);
-      _sseSub = sse
-          .subscribeMultipleHosts(
+      _sseSub = sse.subscribeMultipleHosts(
         hosts,
         includeArchived: false,
         includeDone: showDone,
-        onHostReconnected: (_) => refreshSessions(),
-      )
-          .listen((liveSess) {
+        onHostReconnected: (_) {
+          if (!mounted) return;
+          refreshSessions();
+          _ref.read(fleetNodesProvider.notifier).refreshNodes();
+          _ref.read(workspacesProvider.notifier).refreshWorkspaces();
+        },
+      ).listen((liveSess) {
         if (mounted) {
           _upsertSession(liveSess);
         }

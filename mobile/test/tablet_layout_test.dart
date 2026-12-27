@@ -15,6 +15,7 @@ import 'package:ackbar_mobile/core/network/api_client.dart';
 import 'package:ackbar_mobile/core/network/sse_client.dart';
 import 'package:ackbar_mobile/core/providers/fleet_providers.dart';
 import 'package:ackbar_mobile/core/providers/tablet_workspace_provider.dart';
+import 'package:ackbar_mobile/core/providers/workspace_providers.dart';
 import 'package:ackbar_mobile/core/theme/app_theme.dart';
 import 'package:ackbar_mobile/core/widgets/ackbar_bottom_nav.dart';
 import 'package:ackbar_mobile/core/widgets/ackbar_nav_rail.dart';
@@ -137,10 +138,12 @@ void main() {
   late ApiClient api;
   late _MockSSEClient sse;
   List<Session> mockSessions = [sessA, sessB];
+  List<Map<String, dynamic>> mockWorkspaces = const [];
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     mockSessions = [sessA, sessB];
+    mockWorkspaces = const [];
     api = ApiClient(
       client: MockClient((req) async {
         final body = switch (req.url.path) {
@@ -148,6 +151,7 @@ void main() {
             jsonEncode(mockSessions.map((s) => s.toJson()).toList()),
           '/v1/nodes' => jsonEncode(nodes.map((n) => n.toJson()).toList()),
           '/v1/tasks' => jsonEncode(tasks.map((t) => t.toJson()).toList()),
+          '/v1/workspaces' => jsonEncode(mockWorkspaces),
           '/v1/sessions/transcript' => jsonEncode({
               'session_id': 'sess-a',
               'native_id': 'sess-a',
@@ -397,6 +401,51 @@ void main() {
       await tester.tap(k('tablet_open_fleet_drawer_button'));
       await p(tester);
       expect(k('tablet_portrait_fleet_drawer'), findsOneWidget);
+    });
+
+    testWidgets(
+        'renders WorkspaceDropdown in landscape left pane and portrait AppBar without overflow',
+        (tester) async {
+      mockWorkspaces = [
+        {
+          'id': 'ws_long',
+          'name': 'Very Long Organization Workspace Name That Should Ellipsize',
+          'projects': [
+            {
+              'id': 'prj_ackbar',
+              'workspace_id': 'ws_long',
+              'name': 'ackbar',
+            },
+          ],
+        },
+      ];
+
+      _setViewport(tester, const Size(1280, 800));
+      final landscapeContainer = makeContainer();
+      landscapeContainer.read(workspacesProvider);
+
+      await tester.pumpWidget(
+        wrap(const TabletFleetWorkspace(), landscapeContainer),
+      );
+      await p(tester);
+
+      expect(k('tablet_fleet_left_pane'), findsOneWidget);
+      expect(k('tablet_toggle_fleet_pane'), findsOneWidget);
+      expect(k('appbar_workspace_dropdown'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      _setViewport(tester, const Size(720, 1024));
+      final portraitContainer = makeContainer();
+      portraitContainer.read(workspacesProvider);
+
+      await tester.pumpWidget(
+        wrap(const TabletFleetWorkspace(), portraitContainer),
+      );
+      await p(tester);
+
+      expect(k('appbar_workspace_dropdown'), findsOneWidget);
+      expect(find.text('FLEET CONTROL'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -11,6 +11,7 @@ import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/session_host_resolver.dart';
 import '../../../core/widgets/ackbar_app_bar.dart';
+import '../../../core/widgets/workspace_dropdown.dart';
 import '../../chat/presentation/chat_screen.dart';
 import '../../terminal/presentation/terminal_screen.dart';
 import 'fleet_empty_workspace.dart';
@@ -131,7 +132,13 @@ class _TabletFleetWorkspaceState extends ConsumerState<TabletFleetWorkspace> {
                     color: AppColors.textPrimary,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.0)),
-            const Spacer(),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: WorkspaceDropdown(maxWidth: 96),
+              ),
+            ),
             ..._fleetActions(showDone),
             if (showCollapse)
               IconButton(
@@ -259,7 +266,10 @@ class _TabletFleetWorkspaceState extends ConsumerState<TabletFleetWorkspace> {
       return Scaffold(
         backgroundColor: AppColors.background,
         appBar: AckbarAppBar(
-            title: 'FLEET CONTROL', actions: _fleetActions(showDone)),
+          title: 'FLEET CONTROL',
+          titleTrailing: const WorkspaceDropdown(),
+          actions: _fleetActions(showDone),
+        ),
         body: const FleetTreePane(),
       );
     }

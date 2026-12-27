@@ -54,10 +54,12 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
   final Ref _ref;
   ProviderSubscription<List<HostRecord>>? _hostsSub;
   StreamSubscription<void>? _sseWorkspacesSub;
+  Timer? _sseDebounce;
   int _refreshEpoch = 0;
   final Map<String, List<Workspace>> _workspacesByHost = {};
   Future<void>? _inFlightRefresh;
   bool _rerunRequested = false;
+  bool _pendingFederated = false;
 
   String _hostCacheKey(HostRecord host) => '${host.name}|${host.url.trim()}';
 
@@ -66,6 +68,8 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
       if (next.isEmpty) {
         _refreshEpoch++;
         _rerunRequested = false;
+        _pendingFederated = false;
+        _sseDebounce?.cancel();
         _workspacesByHost.clear();
         if (mounted) state = const [];
       } else if (didHostsConnectionChange(prev, next)) {
@@ -75,11 +79,14 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
     });
     _sseWorkspacesSub =
         _ref.read(sseClientProvider).workspacesUpdatedStream.listen((_) {
-      if (mounted) refreshWorkspaces();
+      _sseDebounce?.cancel();
+      _sseDebounce = Timer(const Duration(milliseconds: 200), () {
+        if (mounted) refreshWorkspaces(federated: false);
+      });
     });
     if (_ref.read(hostsListProvider).isNotEmpty) {
       Future.microtask(() {
-        if (mounted) refreshWorkspaces();
+        if (mounted) refreshWorkspaces(coalesce: true);
       });
     }
   }
@@ -88,17 +95,25 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
   void dispose() {
     _refreshEpoch++;
     _rerunRequested = false;
+    _pendingFederated = false;
+    _sseDebounce?.cancel();
     _hostsSub?.close();
     _sseWorkspacesSub?.cancel();
     super.dispose();
   }
 
-  Future<void> refreshWorkspaces() {
+  Future<void> refreshWorkspaces({
+    bool federated = true,
+    bool coalesce = false,
+  }) {
     if (_inFlightRefresh != null) {
-      _rerunRequested = true;
+      if (!coalesce) {
+        _rerunRequested = true;
+        _pendingFederated = _pendingFederated || federated;
+      }
       return _inFlightRefresh!;
     }
-    final future = _runRefreshLoop();
+    final future = _runRefreshLoop(initialFederated: federated);
     _inFlightRefresh = future;
     return future.whenComplete(() {
       if (identical(_inFlightRefresh, future)) {
@@ -107,14 +122,17 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
     });
   }
 
-  Future<void> _runRefreshLoop() async {
+  Future<void> _runRefreshLoop({required bool initialFederated}) async {
+    var nextFederated = initialFederated;
     do {
       _rerunRequested = false;
-      await _doRefreshWorkspaces();
+      _pendingFederated = false;
+      await _doRefreshWorkspaces(federated: nextFederated);
+      nextFederated = _pendingFederated;
     } while (_rerunRequested && mounted);
   }
 
-  Future<void> _doRefreshWorkspaces() async {
+  Future<void> _doRefreshWorkspaces({required bool federated}) async {
     final hosts = _ref.read(hostsListProvider);
     if (hosts.isEmpty) {
       _refreshEpoch++;
@@ -135,13 +153,14 @@ class WorkspacesNotifier extends StateNotifier<List<Workspace>> {
     await Future.wait([
       loadPrefsFuture,
       ...hosts.map((host) async {
-        if (host.url.isEmpty) {
+        if (!host.online || host.url.isEmpty) {
           allHostsSucceeded = false;
           return;
         }
         final list = await _api.getWorkspacesOrNull(
           host.url,
           authToken: host.authToken,
+          federated: federated,
         );
         if (list == null) {
           allHostsSucceeded = false;

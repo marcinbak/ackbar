@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/host.dart';
 import '../providers/fleet_providers.dart';
+import '../providers/workspace_providers.dart';
 
 /// Monitors global app lifecycle to trigger foreground resume sync and periodic health recovery.
 class AppLifecycleSyncObserver with WidgetsBindingObserver {
@@ -127,7 +128,10 @@ final appLifecycleSyncObserverProvider =
     refreshHosts: () => ref.read(hostsListProvider.notifier).refreshHosts(),
     refreshSessions: () =>
         ref.read(fleetSessionsProvider.notifier).refreshSessions(),
-    refreshNodes: () => ref.read(fleetNodesProvider.notifier).refreshNodes(),
+    refreshNodes: () => Future.wait([
+      ref.read(fleetNodesProvider.notifier).refreshNodes(),
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true),
+    ]),
     getHosts: () => ref.read(hostsListProvider),
   );
   observer.start();

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/responsive_breakpoints.dart';
 import '../../../core/navigation/session_navigator.dart';
 import '../../../core/providers/fleet_providers.dart';
+import '../../../core/providers/workspace_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/ackbar_app_bar.dart';
@@ -24,9 +25,11 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
   void initState() {
     super.initState();
     Future.microtask(() {
+      if (!mounted) return;
       ref.read(hostsListProvider.notifier).refreshHosts();
       ref.read(fleetSessionsProvider.notifier).refreshSessions();
       ref.read(fleetNodesProvider.notifier).refreshNodes();
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true);
     });
   }
 

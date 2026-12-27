@@ -57,7 +57,9 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
       refreshNodes: () async {
         await Future.wait([
           ref.read(fleetNodesProvider.notifier).refreshNodes(),
-          ref.read(workspacesProvider.notifier).refreshWorkspaces(),
+          ref
+              .read(workspacesProvider.notifier)
+              .refreshWorkspaces(coalesce: true),
         ]);
       },
       getHosts: () => ref.read(hostsListProvider),
@@ -65,7 +67,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell>
     _lifecycleObserver!.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(workspacesProvider.notifier).refreshWorkspaces();
+      ref.read(workspacesProvider.notifier).refreshWorkspaces(coalesce: true);
     });
     if (widget.initialRoute != null &&
         widget.initialRoute!.isNotEmpty &&
