@@ -89,7 +89,13 @@ func resolveDaemonTokenFromHome(homeDir string) string {
 }
 
 func newHookHTTPClient() *http.Client {
-	return &http.Client{Timeout: hookTimeout}
+	return &http.Client{
+		Timeout: hookTimeout,
+		// Do not follow redirects so Authorization headers and POST bodies cannot be forwarded to another path or port.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func sendHook(client *http.Client, baseURL, agentName, event, token string, body []byte) (int, error) {

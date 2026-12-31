@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -304,5 +305,35 @@ func TestHookHTTPClientTimeout(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Error sending hook payload:") {
 		t.Fatalf("stderr = %q, want timeout error", stderr.String())
+	}
+}
+
+func TestSendHookDoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	for _, statusCode := range []int{http.StatusMovedPermanently, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			targetHits.Store(0)
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+"/v1/shutdown", statusCode)
+			}))
+			defer redirector.Close()
+
+			status, err := sendHook(newHookHTTPClient(), redirector.URL, "antigravity", "PreToolUse", "secret-token", []byte(`{"tool":"x"}`))
+			if err != nil {
+				t.Fatalf("sendHook error: %v", err)
+			}
+			if status != statusCode {
+				t.Fatalf("status = %d, want %d", status, statusCode)
+			}
+			if got := targetHits.Load(); got != 0 {
+				t.Fatalf("redirect target received %d requests on HTTP %d, want 0", got, statusCode)
+			}
+		})
 	}
 }
