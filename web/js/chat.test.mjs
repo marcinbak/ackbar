@@ -7508,3 +7508,30 @@ test('linkifyChatFiles renders .webp preview cards for img and link elements and
   assert.equal(revertedCode.textContent, '/tmp/shot.webp');
   assert.equal(revertedCode.dataset.fileLinkified, 'reverted');
 });
+
+test('handleChatStreamEvent queue_update clears stale queue when queue_items is empty or omitted', () => {
+  const queueContainer = new MockElement('div');
+  queueContainer.style.display = 'flex';
+  const tabObj = {
+    id: 'tab-queue-clear',
+    chatMessagesEl: new MockElement('div'),
+    session: { id: 'claude-code:local:q-clear', agent: 'claude-code', state: 0 },
+    promptQueue: [{ id: 'q1', text: 'sent prompt' }],
+    isQueueExpanded: true,
+    isQueuePaused: true,
+    chatQueueContainer: queueContainer,
+    chatQueueList: new MockElement('div'),
+  };
+
+  handleChatStreamEvent(tabObj, { type: 'queue_update', queue_items: [], queue_paused: false });
+  assert.deepEqual(tabObj.promptQueue, []);
+  assert.equal(tabObj.isQueuePaused, false);
+  assert.equal(tabObj.isQueueExpanded, false);
+  assert.equal(queueContainer.style.display, 'none');
+
+  tabObj.promptQueue = [{ id: 'q2', text: 'legacy omitted' }];
+  queueContainer.style.display = 'flex';
+  handleChatStreamEvent(tabObj, { type: 'queue_update' });
+  assert.deepEqual(tabObj.promptQueue, []);
+  assert.equal(queueContainer.style.display, 'none');
+});
