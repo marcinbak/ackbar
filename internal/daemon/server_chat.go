@@ -424,13 +424,14 @@ func (s *Server) handlePromptQueue(w http.ResponseWriter, r *http.Request) {
 				sessID := sess.ID
 				if sess.State == StateIdle {
 					if sess.EngineType == EngineHeadless {
-						if !s.headless.IsRunning(sessID) && !s.headless.IsQueuePaused(sessID) {
+						if !s.headless.IsRunning(sessID) {
 							if claimed := s.headless.ClaimPromptByID(sessID, item.ID); claimed != nil {
 								go func(targetSess *Session, targetSessID string, qItem *PromptQueueItem) {
 									if err := s.headless.RunTurn(context.Background(), targetSess, qItem.Text); err != nil {
 										s.headless.AbortPromptDispatch(qItem.ID)
 										return
 									}
+									s.headless.SetQueuePaused(targetSessID, false)
 									s.headless.CommitPromptQueueItem(targetSessID, qItem.ID)
 								}(sess, sessID, claimed)
 							}

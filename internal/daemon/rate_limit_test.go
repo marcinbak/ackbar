@@ -466,6 +466,157 @@ func TestHandlePrompt_DelayAndScheduled(t *testing.T) {
 	}
 }
 
+func TestPromptQueueSendNowUnpause(t *testing.T) {
+	tmpDir := t.TempDir()
+	binDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	mockClaude := filepath.Join(binDir, "claude")
+	script := "#!/bin/sh\necho '{\"type\":\"result\",\"result\":\"ok\",\"is_error\":false}'\n"
+	if err := os.WriteFile(mockClaude, []byte(script), 0755); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	db, err := InitDB(filepath.Join(tmpDir, "send_now_unpause.sqlite"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	defer db.Close()
+
+	srv := NewServer(db)
+	defer srv.headless.ShutdownAllWorkers(time.Second)
+
+	sendNow := func(sessID, itemID string) int {
+		body, _ := json.Marshal(map[string]string{
+			"session_id": sessID,
+			"item_id":    itemID,
+			"action":     "send_now",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/prompt/queue", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.handlePromptQueue(w, req)
+		return w.Code
+	}
+
+	future := time.Now().Add(10 * time.Minute)
+
+	t.Run("idle paused headless session unpauses and dispatches", func(t *testing.T) {
+		sess := &Session{
+			ID:         "claude-code:local:send-now-idle-paused",
+			Agent:      "claude-code",
+			Host:       "local",
+			NativeID:   "send-now-idle-paused",
+			Cwd:        tmpDir,
+			EngineType: EngineHeadless,
+			State:      StateIdle,
+		}
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		item := srv.headless.EnqueueDelayedPrompt(sess.ID, "send me now", &future)
+		srv.headless.SetQueuePaused(sess.ID, true)
+		sub, unsub := srv.headless.Subscribe(sess.ID)
+		defer unsub()
+
+		if code := sendNow(sess.ID, item.ID); code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", code)
+		}
+
+		waitForWorkerCond(t, 4*time.Second, "send_now commit and unpause", func() bool {
+			q, paused := srv.headless.GetPromptQueue(sess.ID)
+			return len(q) == 0 && !paused
+		})
+		sawUnpausedEmpty := false
+		deadline := time.After(1 * time.Second)
+		for !sawUnpausedEmpty {
+			select {
+			case evt := <-sub:
+				if evt.Type == "queue_update" && len(evt.QueueItems) == 0 && !evt.QueuePaused {
+					sawUnpausedEmpty = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for unpaused empty queue_update event")
+			}
+		}
+		waitForWorkerCond(t, 4*time.Second, "turn finished", func() bool {
+			return !srv.headless.IsRunning(sess.ID)
+		})
+	})
+
+	t.Run("non-rate-limit blocked session stays paused", func(t *testing.T) {
+		sess := &Session{
+			ID:         "claude-code:local:send-now-blocked-q",
+			Agent:      "claude-code",
+			Host:       "local",
+			NativeID:   "send-now-blocked-q",
+			Cwd:        tmpDir,
+			EngineType: EngineHeadless,
+			State:      StateBlocked,
+			Blocked:    &Blocked{Kind: BlockQuestion, Question: "Pick one"},
+		}
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		item := srv.headless.EnqueueDelayedPrompt(sess.ID, "wait while blocked", &future)
+		srv.headless.SetQueuePaused(sess.ID, true)
+
+		if code := sendNow(sess.ID, item.ID); code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", code)
+		}
+
+		q, paused := srv.headless.GetPromptQueue(sess.ID)
+		if !paused {
+			t.Fatalf("expected queue to stay paused while blocked on question")
+		}
+		if len(q) != 1 || q[0].ID != item.ID {
+			t.Fatalf("expected item to remain queued, got %+v", q)
+		}
+	})
+
+	t.Run("failed RunTurn leaves queue paused without unpausing", func(t *testing.T) {
+		sess := &Session{
+			ID:         "unsupported:local:send-now-fail",
+			Agent:      "unsupported-agent",
+			Host:       "local",
+			NativeID:   "send-now-fail",
+			Cwd:        tmpDir,
+			EngineType: EngineHeadless,
+			State:      StateIdle,
+		}
+		if err := db.SaveSession(sess); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+		item := srv.headless.EnqueueDelayedPrompt(sess.ID, "will fail", &future)
+		srv.headless.SetQueuePaused(sess.ID, true)
+		sub, unsub := srv.headless.Subscribe(sess.ID)
+		defer unsub()
+
+		if code := sendNow(sess.ID, item.ID); code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", code)
+		}
+
+		waitForWorkerCond(t, 2*time.Second, "abort claim while staying paused", func() bool {
+			srv.headless.mu.RLock()
+			inflight := srv.headless.inflightDispatches[item.ID]
+			srv.headless.mu.RUnlock()
+			q, paused := srv.headless.GetPromptQueue(sess.ID)
+			return !inflight && len(q) == 1 && paused
+		})
+		for {
+			select {
+			case evt := <-sub:
+				if evt.Type == "queue_update" && !evt.QueuePaused {
+					t.Fatalf("unexpected unpaused queue_update on failed RunTurn: %+v", evt)
+				}
+			case <-time.After(100 * time.Millisecond):
+				return
+			}
+		}
+	})
+}
+
 func TestProcessDueScheduledPrompts(t *testing.T) {
 	dbFile := filepath.Join(t.TempDir(), "test_due_prompts.sqlite")
 	db, err := InitDB(dbFile)
