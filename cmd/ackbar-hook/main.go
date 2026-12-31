@@ -6,12 +6,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"ackbar/internal/agent"
 	"ackbar/internal/agents"
 	"ackbar/internal/version"
 )
+
+const hookTimeout = 5 * time.Second
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version" || os.Args[1] == "-v") {
@@ -52,41 +58,88 @@ func main() {
 		}
 	}
 
-	// Read stdin payload
 	body, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error reading stdin: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Construct request URL
-	url := fmt.Sprintf("http://127.0.0.1:%d/v1/hooks/%s", *portFlag, agentName)
-	if event != "" {
-		url += "?event=" + event
-	}
-
-	// Send POST request
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error sending hook payload: %v\n", err)
-		outputHookSuccess(reg, agentName, event)
-		os.Exit(0)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "Error: daemon returned status %d\n", resp.StatusCode)
-		outputHookSuccess(reg, agentName, event)
-		os.Exit(0)
-	}
-
-	outputHookSuccess(reg, agentName, event)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", *portFlag)
+	token := resolveDaemonToken()
+	os.Exit(runHook(newHookHTTPClient(), reg, baseURL, agentName, event, token, body, os.Stdout, os.Stderr))
 }
 
-func outputHookSuccess(reg *agent.Registry, agentName, event string) {
+func resolveDaemonToken() string {
+	home, _ := os.UserHomeDir()
+	return resolveDaemonTokenFromHome(home)
+}
+
+func resolveDaemonTokenFromHome(homeDir string) string {
+	if token := strings.TrimSpace(os.Getenv("ACKBAR_TOKEN")); token != "" {
+		return token
+	}
+	if homeDir == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(homeDir, ".config", "ackbar", "token"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func newHookHTTPClient() *http.Client {
+	return &http.Client{Timeout: hookTimeout}
+}
+
+func sendHook(client *http.Client, baseURL, agentName, event, token string, body []byte) (int, error) {
+	if client == nil {
+		client = newHookHTTPClient()
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/v1/hooks/" + url.PathEscape(agentName)
+	if event != "" {
+		endpoint += "?event=" + url.QueryEscape(event)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
+}
+
+func runHook(client *http.Client, reg *agent.Registry, baseURL, agentName, event, token string, body []byte, stdout, stderr io.Writer) int {
+	// Always ack and exit 0 so agent tool loops do not hang when ackbard is unreachable or rejects auth.
+	status, err := sendHook(client, baseURL, agentName, event, token, body)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error sending hook payload: %v\n", err)
+		writeHookSuccess(stdout, reg, agentName, event)
+		return 0
+	}
+	if status != http.StatusOK {
+		fmt.Fprintf(stderr, "Error: daemon returned status %d\n", status)
+		writeHookSuccess(stdout, reg, agentName, event)
+		return 0
+	}
+	writeHookSuccess(stdout, reg, agentName, event)
+	return 0
+}
+
+func writeHookSuccess(w io.Writer, reg *agent.Registry, agentName, event string) {
 	if h, ok := reg.AsHooks(agentName); ok {
-		fmt.Println(string(h.HookAckPayload(event)))
+		fmt.Fprintln(w, string(h.HookAckPayload(event)))
 		return
 	}
-	fmt.Println("{}")
+	fmt.Fprintln(w, "{}")
 }
