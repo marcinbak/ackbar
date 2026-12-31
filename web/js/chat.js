@@ -7388,9 +7388,7 @@ function handleChatStreamEvent(tabObj, evt) {
     }
 
     case 'queue_update':
-      if (Array.isArray(evt.queue_items)) {
-        tabObj.promptQueue = evt.queue_items;
-      }
+      tabObj.promptQueue = Array.isArray(evt.queue_items) ? evt.queue_items : [];
       tabObj.isQueuePaused = !!evt.queue_paused;
       renderChatQueue(tabObj);
       break;

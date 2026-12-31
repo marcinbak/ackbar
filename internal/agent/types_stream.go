@@ -1,6 +1,9 @@
 package agent
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type ProviderDTO struct {
 	Agent          string   `json:"agent"`
@@ -104,6 +107,24 @@ type ChatStreamEvent struct {
 	QueuePaused      bool               `json:"queue_paused,omitempty"`
 	Subagents        []*SubagentInfo    `json:"subagents,omitempty"`
 	Timestamp        time.Time          `json:"timestamp"`
+}
+
+func (e ChatStreamEvent) MarshalJSON() ([]byte, error) {
+	type alias ChatStreamEvent
+	if e.Type != "queue_update" {
+		return json.Marshal(alias(e))
+	}
+	items := e.QueueItems
+	if items == nil {
+		items = []*PromptQueueItem{}
+	}
+	return json.Marshal(struct {
+		alias
+		QueueItems []*PromptQueueItem `json:"queue_items"`
+	}{
+		alias:      alias(e),
+		QueueItems: items,
+	})
 }
 
 type PromptQueueItem struct {
