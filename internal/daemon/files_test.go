@@ -2490,8 +2490,8 @@ func TestFileContentCachingAndExistsVersions(t *testing.T) {
 		if rec1.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec1.Code, rec1.Body.String())
 		}
-		if got := rec1.Header().Get("Cache-Control"); got != "no-cache" {
-			t.Fatalf("expected Cache-Control: no-cache, got %q", got)
+		if got := rec1.Header().Get("Cache-Control"); got != "private, no-cache" {
+			t.Fatalf("expected Cache-Control: private, no-cache, got %q", got)
 		}
 		if got := rec1.Header().Get("ETag"); got != wantETag1 || strings.HasPrefix(got, "W/") {
 			t.Fatalf("expected strong ETag %q, got %q", wantETag1, got)
@@ -2579,8 +2579,8 @@ func TestFileContentCachingAndExistsVersions(t *testing.T) {
 		if sawINM != `"remote-v0"` || sawIMS != "Mon, 01 Jun 2026 12:00:00 GMT" {
 			t.Fatalf("conditional headers not forwarded: INM=%q IMS=%q", sawINM, sawIMS)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
-			t.Fatalf("expected default Cache-Control: no-cache, got %q", got)
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
+			t.Fatalf("expected default Cache-Control: private, no-cache, got %q", got)
 		}
 
 		upstreamCC = "private, max-age=5"

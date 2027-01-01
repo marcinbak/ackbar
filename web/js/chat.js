@@ -4660,7 +4660,7 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
     renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
   }
 
-  refreshChatImagePreviews(tabObj).catch(() => {});
+  refreshChatImagePreviews(tabObj, { allowSeed: !isTurnActive }).catch(() => {});
 }
 
 // Copy text to clipboard with modern API and textarea fallback
@@ -4979,6 +4979,7 @@ const CHAT_FILE_EXISTS_MAX_SESSIONS = 64;
 const CHAT_FILE_EXISTS_BATCH_SIZE = 100;
 const chatFileExistsCache = new Map();
 const chatMediaRevisionMap = new Map();
+let nextChatMediaRevision = 0;
 
 function getChatFileExistsSessionKey(session) {
   if (!session) return '__default__';
@@ -4993,7 +4994,7 @@ function getSessionMediaRevision(session) {
 function bumpSessionMediaRevision(session) {
   if (!session) return 0;
   const key = getChatFileExistsSessionKey(session);
-  const next = (chatMediaRevisionMap.get(key) || 0) + 1;
+  const next = ++nextChatMediaRevision;
   if (chatMediaRevisionMap.has(key)) {
     chatMediaRevisionMap.delete(key);
   } else if (chatMediaRevisionMap.size >= CHAT_FILE_EXISTS_MAX_SESSIONS) {
@@ -5010,6 +5011,7 @@ function clearSessionMediaRevision(session = null) {
     return;
   }
   chatMediaRevisionMap.clear();
+  nextChatMediaRevision = 0;
 }
 
 function getOrCreateFileExistsSessionMap(session) {
@@ -5101,6 +5103,7 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
   let existing;
   let versions;
   let uncached;
+  const unversionedPaths = new Set();
   if (bypassCache) {
     existing = new Map();
     versions = new Map();
@@ -5118,13 +5121,12 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
     uncached = cached.uncached;
   }
 
-  let hasVersions = versions.size > 0;
   if (uncached.length === 0) {
-    return { existing, versions, hasVersions };
+    return { existing, versions, unversionedPaths };
   }
   if (typeof fetch !== 'function') {
     for (const p of uncached) existing.set(p, false);
-    return { existing, versions, hasVersions };
+    return { existing, versions, unversionedPaths };
   }
 
   const token = getAuthToken();
@@ -5158,7 +5160,6 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
         continue;
       }
       const batchHasVersions = Boolean(data.versions && typeof data.versions === 'object');
-      if (batchHasVersions) hasVersions = true;
       const sessionMap = getOrCreateFileExistsSessionMap(session);
       const now = Date.now();
       for (const p of chunk) {
@@ -5167,6 +5168,8 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
         existing.set(p, exists);
         if (exists && version) {
           versions.set(p, version);
+        } else if (exists && !batchHasVersions) {
+          unversionedPaths.add(p);
         }
         setCachedFileExistsEntry(sessionMap, p, exists, now, version);
       }
@@ -5174,7 +5177,7 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
       for (const p of chunk) existing.set(p, false);
     }
   }
-  return { existing, versions, hasVersions };
+  return { existing, versions, unversionedPaths };
 }
 
 async function checkChatFilesExist(paths, session) {
@@ -5551,7 +5554,7 @@ function setPreviewImgSrc(img, newUrl) {
   }
 }
 
-async function refreshChatImagePreviews(tabObj) {
+async function refreshChatImagePreviews(tabObj, { allowSeed = true } = {}) {
   if (!tabObj || !tabObj.chatMessagesEl || !tabObj.session) return;
   if (typeof tabObj.chatMessagesEl.querySelectorAll !== 'function') return;
 
@@ -5588,7 +5591,7 @@ async function refreshChatImagePreviews(tabObj) {
   const seq = (tabObj._imageRefreshSeq || 0) + 1;
   tabObj._imageRefreshSeq = seq;
 
-  const { versions, hasVersions } = await fetchChatFilesStatus(uniquePaths, tabObj.session, { bypassCache: true });
+  const { versions, unversionedPaths } = await fetchChatFilesStatus(uniquePaths, tabObj.session, { bypassCache: true });
   if (tabObj._imageRefreshSeq !== seq) return;
 
   const currentRev = String(getSessionMediaRevision(tabObj.session));
@@ -5597,11 +5600,12 @@ async function refreshChatImagePreviews(tabObj) {
     if (!el || el.isConnected === false || (isCard && el._mediaErrorHandled)) return;
     const prevVersion = el.dataset.fileVersion || '';
     const nodeRev = el.dataset.mediaRev || '0';
-    if (hasVersions) {
+    if (versions.has(rawPath)) {
       const diskVersion = versions.get(rawPath);
-      if (!diskVersion) return;
       if (!prevVersion && nodeRev === currentRev) {
-        el.dataset.fileVersion = diskVersion;
+        if (allowSeed) {
+          el.dataset.fileVersion = diskVersion;
+        }
       } else if (prevVersion !== diskVersion) {
         const newUrl = getChatFileContentUrl(rawPath, tabObj.session, false, diskVersion);
         el.dataset.fileVersion = diskVersion;
@@ -5609,7 +5613,7 @@ async function refreshChatImagePreviews(tabObj) {
         if (isCard) el.dataset.lightboxUrl = newUrl;
         setPreviewImgSrc(img, newUrl);
       }
-    } else if (currentRev !== '0' && nodeRev !== currentRev) {
+    } else if (unversionedPaths.has(rawPath) && currentRev !== '0' && nodeRev !== currentRev) {
       const newUrl = getChatFileContentUrl(rawPath, tabObj.session, false, `r${currentRev}`);
       el.dataset.mediaRev = currentRev;
       if (isCard) el.dataset.lightboxUrl = newUrl;
@@ -7987,6 +7991,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       if (tabObj.session && tabObj.session.running_subagents > 0) {
@@ -8045,8 +8051,6 @@ function handleChatStreamEvent(tabObj, evt) {
         ensureActiveAssistantMessage(tabObj);
       }
 
-      clearChatFileExistsCache(tabObj.session);
-      bumpSessionMediaRevision(tabObj.session);
       const activeMsg = tabObj.activeTurnMsgEl;
       if (activeMsg) {
         const groupCard = activeMsg.querySelector('.chat-tool-group');
@@ -8116,6 +8120,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       stopActiveSpeech();
@@ -8127,8 +8133,6 @@ function handleChatStreamEvent(tabObj, evt) {
         ensureActiveAssistantMessage(tabObj);
       }
 
-      clearChatFileExistsCache(tabObj.session);
-      bumpSessionMediaRevision(tabObj.session);
       const activeMsg = tabObj.activeTurnMsgEl;
       if (activeMsg) {
         activeMsg.classList.remove('in-flight');
@@ -8160,6 +8164,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       stopActiveSpeech();
@@ -8177,8 +8183,6 @@ function handleChatStreamEvent(tabObj, evt) {
         }
       }
 
-      clearChatFileExistsCache(tabObj.session);
-      bumpSessionMediaRevision(tabObj.session);
       const activeMsg = ensureActiveAssistantMessage(tabObj);
       if (activeMsg) {
         const groupCard = activeMsg.querySelector('.chat-tool-group');

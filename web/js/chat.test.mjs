@@ -7561,7 +7561,7 @@ test('multi-iteration headless flow refreshes stale image preview cards, thumbna
 
   const session = { id: 'claude-code:local:img-refresh', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 0 };
   chat.clearChatFileExistsCache(session);
-  chat.clearSessionMediaRevision(session);
+  chat.clearSessionMediaRevision();
 
   const prevFetch = globalThis.fetch;
   const prevWindowOpen = globalThis.window.open;
@@ -7762,7 +7762,19 @@ test('multi-iteration headless flow refreshes stale image preview cards, thumbna
 
     showChatFileContextMenu(pill, '/workspace/att.png', session, 10, 20);
     clickMenuAction('browser');
-    assert.match(openedUrls[0], /[?&]v=\d+/);
+    assert.ok(openedUrls[0].match(/[?&]v=\d+/));
+
+    // Context-menu "View in Lightbox" inside the same chat container must override stale card lightboxUrl
+    card1.dataset.lightboxPath = '/workspace/att.png';
+    card1.dataset.lightboxUrl = '/v1/files/content?path=%2Fworkspace%2Fatt.png&v=stale-card-url';
+    container.appendChild(pill);
+    showChatFileContextMenu(pill, '/workspace/att.png', session, 10, 20);
+    clickMenuAction('lightbox');
+    const overrideLb = getMediaLightboxState();
+    assert.equal(overrideLb.isOpen, true);
+    assert.match(overrideLb.items[overrideLb.index].url, /[?&]v=\d+/);
+    assert.ok(!overrideLb.items[overrideLb.index].url.includes('stale-card-url'));
+    closeMediaLightbox();
 
     showChatFileContextMenu(pill, '/workspace/main.go', session, 10, 20);
     clickMenuAction('browser');
@@ -7771,9 +7783,146 @@ test('multi-iteration headless flow refreshes stale image preview cards, thumbna
     hideChatFileContextMenu();
   } finally {
     chat.clearChatFileExistsCache(session);
-    chat.clearSessionMediaRevision(session);
+    chat.clearSessionMediaRevision();
     globalThis.fetch = prevFetch;
     globalThis.window.open = prevWindowOpen;
+    globalThis.window.marked.parse = prevMarkedParse;
+  }
+});
+
+test('refreshChatImagePreviews ignores failed exists calls, defers active-turn seeding, keeps revisions monotonic, and flushes done with fresh state', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevMarkedParse = globalThis.window.marked.parse;
+
+  const session = { id: 'claude-code:local:img-review', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 1 };
+  chat.clearChatFileExistsCache();
+  chat.clearSessionMediaRevision();
+
+  // 1. Monotonic media revision across >64 sessions (LRU eviction must not reset to 1)
+  const firstRev = chat.bumpSessionMediaRevision({ id: 'lru-0', host: 'local', cwd: '/w' });
+  let lastRev = firstRev;
+  for (let i = 1; i <= 70; i++) {
+    lastRev = chat.bumpSessionMediaRevision({ id: `lru-${i}`, host: 'local', cwd: '/w' });
+  }
+  const evictedAgainRev = chat.bumpSessionMediaRevision({ id: 'lru-0', host: 'local', cwd: '/w' });
+  assert.ok(evictedAgainRev > lastRev && evictedAgainRev > 70, `Expected monotonic revision after LRU eviction, got ${evictedAgainRev}`);
+
+  chat.clearSessionMediaRevision();
+
+  globalThis.window.marked.parse = (md) => {
+    const codeMatch = String(md).match(/`([^`]+)`/);
+    if (codeMatch) {
+      return `<p><code>${codeMatch[1]}</code></p>`;
+    }
+    return prevMarkedParse(md);
+  };
+
+  let mode = 'http500';
+  let diskVersion = 'v-after-write';
+  let existsFetchCount = 0;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === '/v1/files/exists') {
+      existsFetchCount++;
+      if (mode === 'http500') {
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      if (mode === 'reject') {
+        throw new Error('offline');
+      }
+      if (mode === 'ok-version') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            existing: { 'assets/live.png': true },
+            versions: { 'assets/live.png': diskVersion }
+          })
+        };
+      }
+    }
+    if (u.includes('/v1/sessions')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (u.includes('/transcript')) {
+      return { ok: true, status: 200, json: async () => ({ messages: [], total: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-img-review',
+      session,
+      chatMessagesEl: container,
+      sending: true,
+      activeTurnBuffer: '',
+      activeTurnTools: [],
+      activeTurnChecklist: null,
+      promptQueue: []
+    };
+
+    const card = chat.createChatImagePreviewCard('assets/live.png', session, 'live');
+    container.appendChild(card);
+    const img = card.querySelector('img');
+    const origSrc = img.src;
+    assert.equal(card.dataset.fileVersion, '');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    // 2. Failed /v1/files/exists (HTTP 500 & rejected fetch) must NOT trigger older-daemon fallback or rewrite img.src
+    chat.bumpSessionMediaRevision(session);
+    mode = 'http500';
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.equal(img.src, origSrc, 'HTTP 500 must not rewrite img.src');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    mode = 'reject';
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.equal(img.src, origSrc, 'Rejected fetch must not rewrite img.src');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    // 3. finalizeTranscriptLoad during active turn must NOT silently seed fileVersion
+    chat.clearSessionMediaRevision();
+    mode = 'ok-version';
+    diskVersion = 'v-mid-turn';
+    chat.finalizeTranscriptLoad(tabObj, container, 1, [{ role: 'assistant', content: 'working' }], null, { active: true }, null, NaN, null, null, null, false, true, false, 0, {}, false);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(card.dataset.fileVersion, '', 'Active-turn finalizeTranscriptLoad must not latch fileVersion');
+    assert.equal(img.src, origSrc, 'Active-turn finalizeTranscriptLoad must not rewrite unseeded img.src');
+
+    // 4. done clears cache & bumps revision BEFORE flushActiveTurnStreamRender({ final: true })
+    // Seed a stale cache entry for assets/live.png first; done must bypass it and re-fetch on final flush.
+    mode = 'ok-version';
+    diskVersion = 'v-stale-cache';
+    await chat.checkChatFilesExist(['assets/live.png'], session);
+    const countBeforeDone = existsFetchCount;
+
+    diskVersion = 'v-after-done';
+    const turnMsg = new MockElement('div');
+    turnMsg.className = 'chat-msg assistant-msg in-flight';
+    turnMsg.innerHTML = '<div class="chat-msg-body"></div>';
+    container.appendChild(turnMsg);
+    tabObj.sending = true;
+    tabObj.activeTurnMsgEl = turnMsg;
+    tabObj.activeTurnBuffer = '`assets/live.png`';
+
+    handleChatStreamEvent(tabObj, { type: 'done', text: '`assets/live.png`' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.ok(existsFetchCount > countBeforeDone, 'done must clear exists cache before final stream flush');
+    assert.equal(card.dataset.fileVersion, 'v-after-done', 'Previously unseeded active-turn card must refresh on done');
+    assert.ok(img.src.includes('v=v-after-done'), `Expected img.src to update to v-after-done, got ${img.src}`);
+    const newCard = turnMsg.querySelector('.chat-file-preview-card');
+    assert.ok(newCard, 'Expected inline code preview card rendered during final flush');
+    assert.equal(newCard.dataset.fileVersion, 'v-after-done');
+    assert.ok(newCard.querySelector('img').src.includes('v=v-after-done'));
+  } finally {
+    chat.clearChatFileExistsCache();
+    chat.clearSessionMediaRevision();
+    globalThis.fetch = prevFetch;
     globalThis.window.marked.parse = prevMarkedParse;
   }
 });

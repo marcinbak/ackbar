@@ -228,7 +228,7 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if w.Header().Get("Cache-Control") == "" {
-				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("Cache-Control", "private, no-cache")
 			}
 			cleanReqPath, _, _ := splitFilePathAndLine(stripFileScheme(reqPath))
 			reqExt := strings.ToLower(filepath.Ext(cleanReqPath))
@@ -260,12 +260,19 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fi, err := os.Stat(filePath)
+	f, err := os.Open(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "File not found", http.StatusNotFound)
 			return
 		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -291,9 +298,9 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("ETag", formatFileETag(fi))
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "private, no-cache")
 
-	http.ServeFile(w, r, filePath)
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 // handleFileOpen handles requests to launch a file in an application (e.g. Preview, VS Code, Browser),

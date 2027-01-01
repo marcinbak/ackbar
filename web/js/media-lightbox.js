@@ -63,6 +63,9 @@ export function collectMediaItemsFromScope(anchorEl, fallbackItem = null) {
     );
     if (matchIdx !== -1) {
       startIndex = matchIdx;
+      if (fallbackItem.preferFallbackUrl) {
+        items[matchIdx].url = fallbackItem.url;
+      }
     } else {
       startIndex = items.length;
       items.push({

@@ -176,6 +176,7 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
         openMediaLightboxFromElement(pill, {
           kind: isVideo ? 'video' : 'image',
           url: contentUrl,
+          preferFallbackUrl: true,
           filePath: baseFilePath,
           filename,
           caption: '',
