@@ -145,6 +145,14 @@ func defaultOpenFileLocally(filePath string, app string) error {
 	return cmd.Start()
 }
 
+func formatFileVersion(fi os.FileInfo) string {
+	return fmt.Sprintf("%x-%x", fi.ModTime().UnixNano(), fi.Size())
+}
+
+func formatFileETag(fi os.FileInfo) string {
+	return fmt.Sprintf("%q", formatFileVersion(fi))
+}
+
 // handleFileContent serves the raw contents of a file with appropriate MIME headers,
 // proxying to remote host daemons when the session resides on another host.
 func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +209,12 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 			} else if s.configuredToken != "" {
 				fwdReq.Header.Set("Authorization", "Bearer "+s.configuredToken)
 			}
+			if inm := r.Header.Get("If-None-Match"); inm != "" {
+				fwdReq.Header.Set("If-None-Match", inm)
+			}
+			if ims := r.Header.Get("If-Modified-Since"); ims != "" {
+				fwdReq.Header.Set("If-Modified-Since", ims)
+			}
 			resp, err := http.DefaultClient.Do(fwdReq)
 			if err != nil {
 				http.Error(w, fmt.Sprintf("Failed to fetch file from remote host: %v", err), http.StatusBadGateway)
@@ -212,6 +226,9 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 				for _, v := range vv {
 					w.Header().Add(k, v)
 				}
+			}
+			if w.Header().Get("Cache-Control") == "" {
+				w.Header().Set("Cache-Control", "private, no-cache")
 			}
 			cleanReqPath, _, _ := splitFilePathAndLine(stripFileScheme(reqPath))
 			reqExt := strings.ToLower(filepath.Ext(cleanReqPath))
@@ -243,12 +260,19 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fi, err := os.Stat(filePath)
+	f, err := os.Open(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "File not found", http.StatusNotFound)
 			return
 		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -273,8 +297,10 @@ func (s *Server) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(filePath)))
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", formatFileETag(fi))
+	w.Header().Set("Cache-Control", "private, no-cache")
 
-	http.ServeFile(w, r, filePath)
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
 }
 
 // handleFileOpen handles requests to launch a file in an application (e.g. Preview, VS Code, Browser),
@@ -569,6 +595,11 @@ type fileExistsRequest struct {
 	Paths     []string `json:"paths"`
 }
 
+type fileExistsResponse struct {
+	Existing map[string]bool   `json:"existing"`
+	Versions map[string]string `json:"versions,omitempty"`
+}
+
 func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -594,8 +625,8 @@ func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.Paths) == 0 {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]map[string]bool{
-			"existing": {},
+		_ = json.NewEncoder(w).Encode(fileExistsResponse{
+			Existing: map[string]bool{},
 		})
 		return
 	}
@@ -676,13 +707,14 @@ func (s *Server) handleFileExists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing := s.resolveExistingFilesBatch(r.Context(), effectiveSess, origCwd, req.Paths)
+	existing, versions := s.resolveExistingFilesWithVersionsBatch(r.Context(), effectiveSess, origCwd, req.Paths)
 	if r.Context().Err() != nil {
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]map[string]bool{
-		"existing": existing,
+	_ = json.NewEncoder(w).Encode(fileExistsResponse{
+		Existing: existing,
+		Versions: versions,
 	})
 }

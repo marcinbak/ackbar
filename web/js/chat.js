@@ -4659,6 +4659,8 @@ function finalizeTranscriptLoad(tabObj, container, total, coalesced, inFlightPro
   if (tabObj.session && tabObj.session.blocked && (tabObj.session.state === 2 || tabObj.session.state === 'blocked')) {
     renderInteractiveBlockCard(tabObj, tabObj.session.blocked);
   }
+
+  refreshChatImagePreviews(tabObj, { allowSeed: !isTurnActive }).catch(() => {});
 }
 
 // Copy text to clipboard with modern API and textarea fallback
@@ -4853,7 +4855,7 @@ function parseLineRange(filePath) {
 }
 
 // Construct URL to stream/view file content through the daemon
-function getChatFileContentUrl(filePath, session, download = false) {
+function getChatFileContentUrl(filePath, session, download = false, version = '') {
   const { baseFilePath } = parseLineRange(filePath);
   let url = `/v1/files/content?path=${encodeURIComponent(baseFilePath)}`;
   if (session) {
@@ -4862,6 +4864,7 @@ function getChatFileContentUrl(filePath, session, download = false) {
     if (session.cwd) url += `&cwd=${encodeURIComponent(session.cwd)}`;
   }
   if (download) url += '&download=1';
+  if (version) url += `&v=${encodeURIComponent(version)}`;
   const token = getAuthToken();
   if (token) url += `&token=${encodeURIComponent(token)}`;
   return url;
@@ -4975,10 +4978,42 @@ const CHAT_FILE_EXISTS_MAX_PER_SESSION = 500;
 const CHAT_FILE_EXISTS_MAX_SESSIONS = 64;
 const CHAT_FILE_EXISTS_BATCH_SIZE = 100;
 const chatFileExistsCache = new Map();
+const chatMediaRevisionMap = new Map();
+let nextChatMediaRevision = 0;
+let chatFileExistsEpoch = 0;
 
 function getChatFileExistsSessionKey(session) {
   if (!session) return '__default__';
   return `${session.id || ''}\0${session.host || ''}\0${session.cwd || ''}`;
+}
+
+function getSessionMediaRevision(session) {
+  if (!session) return 0;
+  return chatMediaRevisionMap.get(getChatFileExistsSessionKey(session)) || 0;
+}
+
+function bumpSessionMediaRevision(session) {
+  if (!session) return 0;
+  chatFileExistsEpoch++;
+  const key = getChatFileExistsSessionKey(session);
+  const next = ++nextChatMediaRevision;
+  if (chatMediaRevisionMap.has(key)) {
+    chatMediaRevisionMap.delete(key);
+  } else if (chatMediaRevisionMap.size >= CHAT_FILE_EXISTS_MAX_SESSIONS) {
+    const oldestKey = chatMediaRevisionMap.keys().next().value;
+    if (oldestKey !== undefined) chatMediaRevisionMap.delete(oldestKey);
+  }
+  chatMediaRevisionMap.set(key, next);
+  return next;
+}
+
+function clearSessionMediaRevision(session = null) {
+  if (session) {
+    chatMediaRevisionMap.delete(getChatFileExistsSessionKey(session));
+    return;
+  }
+  chatMediaRevisionMap.clear();
+  nextChatMediaRevision = 0;
 }
 
 function getOrCreateFileExistsSessionMap(session) {
@@ -5007,20 +5042,33 @@ function getCachedFileExistsEntry(sessionMap, rawPath, now) {
   }
   sessionMap.delete(rawPath);
   sessionMap.set(rawPath, entry);
-  return entry.exists;
+  return entry;
 }
 
-function setCachedFileExistsEntry(sessionMap, rawPath, exists, now) {
+function getCachedFileVersion(rawPath, session) {
+  if (!rawPath) return '';
+  const sessionMap = chatFileExistsCache.get(getChatFileExistsSessionKey(session));
+  if (!sessionMap) return '';
+  const entry = getCachedFileExistsEntry(sessionMap, rawPath, Date.now());
+  return (entry && entry.exists && entry.version) ? entry.version : '';
+}
+
+function setCachedFileExistsEntry(sessionMap, rawPath, exists, now, version = '') {
   if (sessionMap.has(rawPath)) {
     sessionMap.delete(rawPath);
   } else if (sessionMap.size >= CHAT_FILE_EXISTS_MAX_PER_SESSION) {
     const oldestKey = sessionMap.keys().next().value;
     if (oldestKey !== undefined) sessionMap.delete(oldestKey);
   }
-  sessionMap.set(rawPath, { exists: Boolean(exists), expiresAt: now + CHAT_FILE_EXISTS_TTL_MS });
+  sessionMap.set(rawPath, {
+    exists: Boolean(exists),
+    version: typeof version === 'string' ? version : '',
+    expiresAt: now + CHAT_FILE_EXISTS_TTL_MS
+  });
 }
 
 function clearChatFileExistsCache(session = null) {
+  chatFileExistsEpoch++;
   if (session) {
     chatFileExistsCache.delete(getChatFileExistsSessionKey(session));
     return;
@@ -5030,6 +5078,7 @@ function clearChatFileExistsCache(session = null) {
 
 function readChatFileExistsCache(paths, session) {
   const results = new Map();
+  const versions = new Map();
   const uncached = [];
   const seen = new Set();
   const sessionMap = chatFileExistsCache.get(getChatFileExistsSessionKey(session)) || null;
@@ -5041,23 +5090,46 @@ function readChatFileExistsCache(paths, session) {
     if (sessionMap) {
       const cached = getCachedFileExistsEntry(sessionMap, p, now);
       if (cached !== undefined) {
-        results.set(p, cached);
+        results.set(p, cached.exists);
+        if (cached.exists && cached.version) {
+          versions.set(p, cached.version);
+        }
         continue;
       }
     }
     uncached.push(p);
   }
-  return { results, uncached };
+  return { results, versions, uncached };
 }
 
-async function checkChatFilesExist(paths, session) {
-  const { results, uncached } = readChatFileExistsCache(paths, session);
+async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}) {
+  let existing;
+  let versions;
+  let uncached;
+  const unversionedPaths = new Set();
+  if (bypassCache) {
+    existing = new Map();
+    versions = new Map();
+    uncached = [];
+    const seen = new Set();
+    for (const p of paths || []) {
+      if (typeof p !== 'string' || !p || seen.has(p)) continue;
+      seen.add(p);
+      uncached.push(p);
+    }
+  } else {
+    const cached = readChatFileExistsCache(paths, session);
+    existing = cached.results;
+    versions = cached.versions;
+    uncached = cached.uncached;
+  }
+
   if (uncached.length === 0) {
-    return results;
+    return { existing, versions, unversionedPaths };
   }
   if (typeof fetch !== 'function') {
-    for (const p of uncached) results.set(p, false);
-    return results;
+    for (const p of uncached) existing.set(p, false);
+    return { existing, versions, unversionedPaths };
   }
 
   const token = getAuthToken();
@@ -5069,6 +5141,7 @@ async function checkChatFilesExist(paths, session) {
     host: (session && session.host) ? session.host : '',
     cwd: (session && session.cwd) ? session.cwd : ''
   };
+  const startEpoch = chatFileExistsEpoch;
 
   for (let i = 0; i < uncached.length; i += CHAT_FILE_EXISTS_BATCH_SIZE) {
     const chunk = uncached.slice(i, i + CHAT_FILE_EXISTS_BATCH_SIZE);
@@ -5082,26 +5155,41 @@ async function checkChatFilesExist(paths, session) {
         })
       });
       if (!res || !res.ok) {
-        for (const p of chunk) results.set(p, false);
+        for (const p of chunk) existing.set(p, false);
         continue;
       }
       const data = await res.json();
       if (!data || typeof data !== 'object' || !data.existing || typeof data.existing !== 'object') {
-        for (const p of chunk) results.set(p, false);
+        for (const p of chunk) existing.set(p, false);
         continue;
       }
-      const sessionMap = getOrCreateFileExistsSessionMap(session);
+      const batchHasVersions = Boolean(data.versions && typeof data.versions === 'object');
+      const canCache = chatFileExistsEpoch === startEpoch;
+      const sessionMap = canCache ? getOrCreateFileExistsSessionMap(session) : null;
       const now = Date.now();
       for (const p of chunk) {
         const exists = Object.prototype.hasOwnProperty.call(data.existing, p) && data.existing[p] === true;
-        results.set(p, exists);
-        setCachedFileExistsEntry(sessionMap, p, exists, now);
+        const version = (batchHasVersions && typeof data.versions[p] === 'string') ? data.versions[p] : '';
+        existing.set(p, exists);
+        if (exists && version) {
+          versions.set(p, version);
+        } else if (exists && !batchHasVersions) {
+          unversionedPaths.add(p);
+        }
+        if (canCache) {
+          setCachedFileExistsEntry(sessionMap, p, exists, now, version);
+        }
       }
     } catch (_) {
-      for (const p of chunk) results.set(p, false);
+      for (const p of chunk) existing.set(p, false);
     }
   }
-  return results;
+  return { existing, versions, unversionedPaths };
+}
+
+async function checkChatFilesExist(paths, session) {
+  const { existing } = await fetchChatFilesStatus(paths, session);
+  return existing;
 }
 
 // Authentic Application SVG Icons for File Context Menu
@@ -5257,6 +5345,8 @@ function handleChatPreviewMediaError(card, fallbackText = '') {
     delete card.dataset.lightboxFilename;
     delete card.dataset.lightboxCaption;
     delete card.dataset.lightboxMime;
+    delete card.dataset.fileVersion;
+    delete card.dataset.mediaRev;
   }
   delete card._lightboxSession;
 
@@ -5385,10 +5475,13 @@ function createChatMediaPreviewCard(filePath, session, caption = '') {
 }
 
 // Build an inline image preview card
-function createChatImagePreviewCard(filePath, session, caption = '') {
+function createChatImagePreviewCard(filePath, session, caption = '', fileVersion = '') {
   const { baseFilePath: cleanPath } = parseLineRange(filePath);
   const filename = cleanPath.split('/').pop();
-  const contentUrl = getChatFileContentUrl(cleanPath, session);
+  const knownVersion = fileVersion || getCachedFileVersion(cleanPath, session) || '';
+  const mediaRev = getSessionMediaRevision(session);
+  const urlVersion = knownVersion || (mediaRev > 0 ? `r${mediaRev}` : '');
+  const contentUrl = getChatFileContentUrl(cleanPath, session, false, urlVersion);
 
   const cleanCaption = (caption || '').trim();
   const hasCaption = cleanCaption && cleanCaption !== filename;
@@ -5403,6 +5496,8 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
   card.dataset.lightboxPath = cleanPath;
   card.dataset.lightboxFilename = filename;
   card.dataset.lightboxCaption = cleanCaption;
+  card.dataset.fileVersion = knownVersion;
+  card.dataset.mediaRev = String(mediaRev);
   card._lightboxSession = session || null;
   card.innerHTML = `
     <div class="chat-file-preview-header">
@@ -5427,7 +5522,7 @@ function createChatImagePreviewCard(filePath, session, caption = '') {
       e.stopPropagation();
       openMediaLightboxFromElement(card, {
         kind: 'image',
-        url: contentUrl,
+        url: card.dataset.lightboxUrl || contentUrl,
         filePath: cleanPath,
         filename,
         caption: cleanCaption,
@@ -5457,7 +5552,91 @@ function isBareChatFilename(filePath) {
     !trimmed.toLowerCase().startsWith('file://');
 }
 
-function applyInlineCodeLinkification(candidates, existsMap, session, checkConnected) {
+function setPreviewImgSrc(img, newUrl) {
+  if (!img) return;
+  if (typeof img.setAttribute === 'function') {
+    img.setAttribute('src', newUrl);
+  } else {
+    img.src = newUrl;
+  }
+}
+
+async function refreshChatImagePreviews(tabObj, { allowSeed = true } = {}) {
+  if (!tabObj || !tabObj.chatMessagesEl || !tabObj.session) return;
+  if (typeof tabObj.chatMessagesEl.querySelectorAll !== 'function') return;
+
+  const cards = Array.from(tabObj.chatMessagesEl.querySelectorAll('.chat-file-preview-card'))
+    .filter(card => !card._mediaErrorHandled && card.isConnected !== false && card.dataset && card.dataset.lightboxKind === 'image' && card.dataset.lightboxPath);
+  const chips = Array.from(tabObj.chatMessagesEl.querySelectorAll('.chat-attachment-chip'))
+    .map(chip => ({ chip, img: chip.querySelector('img.chat-attachment-thumb') }))
+    .filter(({ chip, img }) => {
+      if (!img || chip.isConnected === false || !chip.dataset || !chip.dataset.path) return false;
+      const src = img.src || (typeof img.getAttribute === 'function' ? img.getAttribute('src') : '') || '';
+      return !(src.startsWith('data:') || src.startsWith('blob:'));
+    });
+
+  if (cards.length === 0 && chips.length === 0) return;
+
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const card of cards) {
+    const p = card.dataset.lightboxPath;
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      uniquePaths.push(p);
+    }
+  }
+  for (const { chip } of chips) {
+    const p = chip.dataset.path;
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      uniquePaths.push(p);
+    }
+  }
+  if (uniquePaths.length === 0) return;
+
+  const seq = (tabObj._imageRefreshSeq || 0) + 1;
+  tabObj._imageRefreshSeq = seq;
+
+  const { versions, unversionedPaths } = await fetchChatFilesStatus(uniquePaths, tabObj.session, { bypassCache: true });
+  if (tabObj._imageRefreshSeq !== seq) return;
+
+  const currentRev = String(getSessionMediaRevision(tabObj.session));
+
+  const applyRefresh = (el, img, rawPath, isCard) => {
+    if (!el || el.isConnected === false || (isCard && el._mediaErrorHandled)) return;
+    const prevVersion = el.dataset.fileVersion || '';
+    const nodeRev = el.dataset.mediaRev || '0';
+    if (versions.has(rawPath)) {
+      const diskVersion = versions.get(rawPath);
+      if (!prevVersion && nodeRev === currentRev) {
+        if (allowSeed) {
+          el.dataset.fileVersion = diskVersion;
+        }
+      } else if (prevVersion !== diskVersion) {
+        const newUrl = getChatFileContentUrl(rawPath, tabObj.session, false, diskVersion);
+        el.dataset.fileVersion = diskVersion;
+        el.dataset.mediaRev = currentRev;
+        if (isCard) el.dataset.lightboxUrl = newUrl;
+        setPreviewImgSrc(img, newUrl);
+      }
+    } else if (unversionedPaths.has(rawPath) && currentRev !== '0' && nodeRev !== currentRev) {
+      const newUrl = getChatFileContentUrl(rawPath, tabObj.session, false, `r${currentRev}`);
+      el.dataset.mediaRev = currentRev;
+      if (isCard) el.dataset.lightboxUrl = newUrl;
+      setPreviewImgSrc(img, newUrl);
+    }
+  };
+
+  for (const card of cards) {
+    applyRefresh(card, card.querySelector('img'), card.dataset.lightboxPath, true);
+  }
+  for (const { chip, img } of chips) {
+    applyRefresh(chip, img, chip.dataset.path, false);
+  }
+}
+
+function applyInlineCodeLinkification(candidates, existsMap, session, checkConnected, versionsMap = null) {
   for (const { code, text } of candidates) {
     const stillAttached = Boolean(code.parentNode) && (!checkConnected || code.isConnected !== false);
     const exists = existsMap.get(text) === true;
@@ -5480,7 +5659,10 @@ function applyInlineCodeLinkification(candidates, existsMap, session, checkConne
     const { baseFilePath } = parseLineRange(text);
     const ext = baseFilePath.split('?')[0].split('.').pop().toLowerCase();
     if (CHAT_IMAGE_EXTS.has(ext)) {
-      const preview = createChatImagePreviewCard(text, session);
+      const version = versionsMap
+        ? (versionsMap.get(text) || getCachedFileVersion(text, session) || '')
+        : '';
+      const preview = createChatImagePreviewCard(text, session, '', version);
       preview._associatedPill = pill;
       preview._originalText = text;
       code.parentNode.replaceChild(pill, code);
@@ -5593,12 +5775,13 @@ function linkifyChatFiles(containerEl, session) {
   let pendingLinkifyPromise = null;
   if (codeCandidates.length > 0) {
     const candidatePaths = codeCandidates.map(c => c.text);
-    const { results, uncached } = readChatFileExistsCache(candidatePaths, session);
+    const { results, versions, uncached } = readChatFileExistsCache(candidatePaths, session);
     if (uncached.length === 0) {
-      applyInlineCodeLinkification(codeCandidates, results, session, false);
+      applyInlineCodeLinkification(codeCandidates, results, session, false, versions);
     } else {
-      pendingLinkifyPromise = checkChatFilesExist(candidatePaths, session).then(resolvedMap => {
-        applyInlineCodeLinkification(codeCandidates, resolvedMap, session, true);
+      const startRev = getSessionMediaRevision(session);
+      pendingLinkifyPromise = fetchChatFilesStatus(candidatePaths, session).then(({ existing: resolvedMap, versions: resolvedVersions }) => {
+        applyInlineCodeLinkification(codeCandidates, resolvedMap, session, true, getSessionMediaRevision(session) === startRev ? resolvedVersions : null);
       });
     }
   }
@@ -6016,11 +6199,16 @@ function createChatMessageElement(tabObj, msg) {
         const fname = filePath.split('/').pop();
         const ext = fname.split('.').pop().toLowerCase();
         const isImg = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'svg'].includes(ext);
+        const knownVersion = isImg ? (getCachedFileVersion(filePath, tabObj.session) || '') : '';
+        const mediaRev = isImg ? getSessionMediaRevision(tabObj.session) : 0;
+        const urlVersion = knownVersion || (mediaRev > 0 ? `r${mediaRev}` : '');
         attachments.push({
           filename: fname,
           path: filePath,
           isImage: isImg,
-          previewUrl: isImg ? getChatFileContentUrl(filePath, tabObj.session) : null
+          previewUrl: isImg ? getChatFileContentUrl(filePath, tabObj.session, false, urlVersion) : null,
+          fileVersion: knownVersion,
+          mediaRev
         });
       }
       displayContent = displayContent.replace(/\[Attached file:\s*"[^"]+"\](?:\s*Please inspect the attached file\.)?/g, '').trim();
@@ -6035,8 +6223,11 @@ function createChatMessageElement(tabObj, msg) {
         } else {
           thumb = `<span class="chat-attachment-icon">${getAttachmentIcon(att.filename, att.type)}</span>`;
         }
+        const versionAttrs = att.isImage
+          ? ` data-file-version="${escapeHtml(att.fileVersion || '')}" data-media-rev="${escapeHtml(String(att.mediaRev ?? 0))}"`
+          : '';
         return `
-          <div class="chat-attachment-chip" data-path="${escapeHtml(att.path || '')}" title="Click to open or preview">
+          <div class="chat-attachment-chip" data-path="${escapeHtml(att.path || '')}"${versionAttrs} title="Click to open or preview">
             ${thumb}
             <div class="chat-attachment-info">
               <span class="chat-attachment-name" title="${escapeHtml(att.filename)}">${escapeHtml(att.filename)}</span>
@@ -7810,6 +8001,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       if (tabObj.session && tabObj.session.running_subagents > 0) {
@@ -7842,6 +8035,7 @@ function handleChatStreamEvent(tabObj, evt) {
         if ((lastDomText && assistantTextsOverlap(lastDomText, evt.text)) ||
             (tabObj.lastCompletedTurn && assistantTextsOverlap(tabObj.lastCompletedTurn.assistantText || '', evt.text))) {
           setChatSending(tabObj, false);
+          refreshChatImagePreviews(tabObj).catch(() => {});
           break;
         }
       }
@@ -7902,6 +8096,7 @@ function handleChatStreamEvent(tabObj, evt) {
           handleReadChatMessage(tabObj, activeMsg, false);
         }
       }
+      refreshChatImagePreviews(tabObj).catch(() => {});
       const prevCompleted = tabObj.lastCompletedTurn;
       const userMsgs = tabObj.chatMessagesEl.querySelectorAll('.chat-msg.user-msg');
       const lastUserEl = userMsgs.length > 0 ? userMsgs[userMsgs.length - 1] : null;
@@ -7936,6 +8131,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       stopActiveSpeech();
@@ -7960,6 +8157,7 @@ function handleChatStreamEvent(tabObj, evt) {
         attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer, tabObj);
         linkifyChatFiles(activeMsg, tabObj.session);
       }
+      refreshChatImagePreviews(tabObj).catch(() => {});
       tabObj.inFlightPrompt = null;
       setChatSending(tabObj, false);
       if (tabObj.promptQueue && tabObj.promptQueue.length > 0) {
@@ -7977,6 +8175,8 @@ function handleChatStreamEvent(tabObj, evt) {
         clearTimeout(tabObj._idleReconcileTimer);
         tabObj._idleReconcileTimer = null;
       }
+      clearChatFileExistsCache(tabObj.session);
+      bumpSessionMediaRevision(tabObj.session);
       flushActiveTurnThinkingRender(tabObj);
       flushActiveTurnStreamRender(tabObj, { final: true });
       stopActiveSpeech();
@@ -8039,6 +8239,7 @@ function handleChatStreamEvent(tabObj, evt) {
         attachChatMessageListeners(activeMsg, tabObj.activeTurnBuffer, tabObj);
         linkifyChatFiles(activeMsg, tabObj.session);
       }
+      refreshChatImagePreviews(tabObj).catch(() => {});
       tabObj.inFlightPrompt = null;
       setChatSending(tabObj, false);
       if (tabObj.promptQueue && tabObj.promptQueue.length > 0) {
@@ -8402,6 +8603,9 @@ export {
   isChatFilePath,
   checkChatFilesExist,
   clearChatFileExistsCache,
+  bumpSessionMediaRevision,
+  clearSessionMediaRevision,
+  refreshChatImagePreviews,
   parseLineRange,
   CHAT_VIDEO_EXTS,
   CHAT_AUDIO_EXTS,

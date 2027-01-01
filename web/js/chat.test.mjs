@@ -311,10 +311,27 @@ class MockElement {
     return null;
   }
 
+  contains(target) {
+    let cur = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
   hasAttribute(name) {
+    if (name.startsWith('data-')) {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+      if (Object.prototype.hasOwnProperty.call(this.dataset, camel)) return true;
+    }
     return Boolean(this.dataset[name] || this[name]);
   }
   getAttribute(name) {
+    if (name.startsWith('data-')) {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+      if (Object.prototype.hasOwnProperty.call(this.dataset, camel)) return this.dataset[camel];
+    }
     return this.dataset[name] || this[name] || null;
   }
   setAttribute(name, val) {
@@ -448,7 +465,7 @@ function parseHtmlFragment(html, parent) {
     if (titleMatch) {
       el.title = titleMatch[1];
     }
-    const dataMatches = attrs.matchAll(/data-([a-zA-Z0-9-]+)=["']([^"']+)["']/g);
+    const dataMatches = attrs.matchAll(/data-([a-zA-Z0-9-]+)=["']([^"']*)["']/g);
     for (const dm of dataMatches) {
       const camelKey = dm[1].replace(/-([a-z])/g, (_, l) => l.toUpperCase());
       el.dataset[camelKey] = dm[2];
@@ -474,6 +491,7 @@ function parseHtmlFragment(html, parent) {
       else if (attrName === 'value' && attrVal !== undefined) el.value = attrVal;
       else if (attrName === 'accept' && attrVal !== undefined) el.accept = attrVal;
       else if (attrName === 'placeholder' && attrVal !== undefined) el.placeholder = attrVal;
+      else if (attrName === 'src' && attrVal !== undefined) el.src = attrVal.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
       else if (attrName === 'checked') el.checked = attrVal !== 'false';
       else if (attrName === 'disabled') el.disabled = attrVal !== 'false';
       else if (attrName === 'readonly') el.readOnly = attrVal !== 'false';
@@ -7534,4 +7552,520 @@ test('handleChatStreamEvent queue_update clears stale queue when queue_items is 
   handleChatStreamEvent(tabObj, { type: 'queue_update' });
   assert.deepEqual(tabObj.promptQueue, []);
   assert.equal(queueContainer.style.display, 'none');
+});
+
+test('getChatFileContentUrl preserves URL without version and appends encoded version when provided', () => {
+  const session = { id: 'sess-ver', host: 'local', cwd: '/workspace' };
+  const base = chat.getChatFileContentUrl('assets/shot.png', session);
+  assert.equal(base, '/v1/files/content?path=assets%2Fshot.png&session_id=sess-ver&host=local&cwd=%2Fworkspace');
+  assert.equal(chat.getChatFileContentUrl('assets/shot.png', session, false, ''), base);
+  const versioned = chat.getChatFileContentUrl('assets/shot.png', session, false, 'abc-123/4');
+  assert.equal(versioned, `${base}&v=abc-123%2F4`);
+});
+
+test('multi-iteration headless flow refreshes stale image preview cards, thumbnails, and lightbox URL', async () => {
+  const { showChatFileContextMenu, hideChatFileContextMenu } = await import('./context-menu.js');
+  const { getMediaLightboxState, closeMediaLightbox } = await import('./media-lightbox.js');
+
+  const session = { id: 'claude-code:local:img-refresh', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 0 };
+  chat.clearChatFileExistsCache(session);
+  chat.clearSessionMediaRevision();
+
+  const prevFetch = globalThis.fetch;
+  const prevWindowOpen = globalThis.window.open;
+  const prevMarkedParse = globalThis.window.marked.parse;
+  let diskVersion = 'ver-1';
+  let omitVersions = false;
+  let pendingFetchResolvers = [];
+  let holdNextExistsFetch = false;
+
+  globalThis.window.marked.parse = (md) => {
+    const imgMatch = String(md).match(/!\[([^\]]*)\]\(([^)]+)\)/);
+    if (imgMatch) {
+      return `<p><img src="${imgMatch[2]}" alt="${imgMatch[1]}"></p>`;
+    }
+    return prevMarkedParse(md);
+  };
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === '/v1/files/exists') {
+      const makeResp = (ver, omit) => ({
+        ok: true,
+        status: 200,
+        json: async () => (omit
+          ? { existing: { 'assets/shot.png': true, '/workspace/att.png': true } }
+          : {
+              existing: { 'assets/shot.png': true, '/workspace/att.png': true },
+              versions: { 'assets/shot.png': ver, '/workspace/att.png': ver }
+            })
+      });
+      if (holdNextExistsFetch) {
+        holdNextExistsFetch = false;
+        const capturedVer = diskVersion;
+        const capturedOmit = omitVersions;
+        return new Promise((resolve) => {
+          pendingFetchResolvers.push(() => resolve(makeResp(capturedVer, capturedOmit)));
+        });
+      }
+      return makeResp(diskVersion, omitVersions);
+    }
+    if (u.includes('/v1/sessions')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (u.includes('/transcript')) {
+      return { ok: true, status: 200, json: async () => ({ messages: [], total: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-img-refresh',
+      session,
+      chatMessagesEl: container,
+      sending: true,
+      activeTurnBuffer: '',
+      activeTurnTools: [],
+      activeTurnChecklist: null,
+      promptQueue: []
+    };
+
+    // User message with image attachment thumbnail
+    const userMsg = chat.createChatMessageElement(tabObj, {
+      role: 'user',
+      content: '[Attached file: "/workspace/att.png"] Check this'
+    });
+    container.appendChild(userMsg);
+    const attChip = userMsg.querySelector('.chat-attachment-chip');
+    const attThumb = userMsg.querySelector('img.chat-attachment-thumb');
+    assert.ok(attChip && attThumb, 'Expected image attachment chip and thumbnail');
+    assert.equal(attChip.dataset.fileVersion, '');
+    assert.equal(attChip.dataset.mediaRev, '0');
+
+    // Turn 1 completes with inline markdown image
+    const turn1Msg = new MockElement('div');
+    turn1Msg.className = 'chat-msg assistant-msg in-flight';
+    turn1Msg.innerHTML = '<div class="chat-msg-body"></div>';
+    container.appendChild(turn1Msg);
+    tabObj.activeTurnMsgEl = turn1Msg;
+    tabObj.activeTurnBuffer = '![shot](assets/shot.png)';
+
+    handleChatStreamEvent(tabObj, { type: 'done', text: '![shot](assets/shot.png)' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const card1 = turn1Msg.querySelector('.chat-file-preview-card');
+    const img1 = card1.querySelector('img');
+    assert.ok(card1 && img1, 'Expected Turn 1 image preview card');
+    assert.equal(card1.dataset.fileVersion, 'ver-1');
+    assert.ok(img1.src.includes('v=r1'), `Expected Turn 1 new card img src to use bumped rev r1 without duplicate fetch, got ${img1.src}`);
+    assert.ok(card1.dataset.lightboxUrl.includes('v=r1'));
+    assert.equal(attChip.dataset.fileVersion, 'ver-1');
+    assert.ok(attThumb.src.includes('v=ver-1'));
+
+    // Unchanged version across turn must NOT rewrite img.src
+    let img1SrcWrites = 0;
+    const origSetAttr = img1.setAttribute.bind(img1);
+    img1.setAttribute = (name, val) => {
+      if (name === 'src') img1SrcWrites++;
+      return origSetAttr(name, val);
+    };
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.equal(img1SrcWrites, 0, 'Unchanged disk version must not rewrite img.src');
+
+    // Turn 2 overwrites shot.png and att.png and renders a new preview card for the same path
+    diskVersion = 'ver-2';
+    const turn2Msg = new MockElement('div');
+    turn2Msg.className = 'chat-msg assistant-msg in-flight';
+    turn2Msg.innerHTML = '<div class="chat-msg-body"></div>';
+    container.appendChild(turn2Msg);
+    tabObj.sending = true;
+    tabObj.activeTurnMsgEl = turn2Msg;
+    tabObj.activeTurnBuffer = '![shot](assets/shot.png)';
+
+    handleChatStreamEvent(tabObj, { type: 'done', text: '![shot](assets/shot.png)' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const card2 = turn2Msg.querySelector('.chat-file-preview-card');
+    const img2 = card2.querySelector('img');
+    assert.ok(card2 && img2, 'Expected Turn 2 image preview card');
+    assert.ok(img2.src.includes('v=r2'), `Expected Turn 2 new card to use bumped media rev URL, got ${img2.src}`);
+    assert.notEqual(img2.src, chat.getChatFileContentUrl('assets/shot.png', session, false, 'ver-1'));
+    assert.equal(card2.dataset.fileVersion, 'ver-2', 'Turn 2 card should seed authoritative disk version');
+
+    assert.equal(card1.dataset.fileVersion, 'ver-2');
+    assert.ok(img1.src.includes('v=ver-2'), `Expected Turn 1 card to refresh to ver-2, got ${img1.src}`);
+    assert.ok(card1.dataset.lightboxUrl.includes('v=ver-2'));
+    assert.equal(img1SrcWrites, 1, 'Changed version must rewrite img.src exactly once');
+    assert.equal(attChip.dataset.fileVersion, 'ver-2');
+    assert.ok(attThumb.src.includes('v=ver-2'));
+
+    // Clicking Turn 1 card opens lightbox with refreshed URL (not stale closure)
+    img1.click();
+    const lbState = getMediaLightboxState();
+    assert.equal(lbState.isOpen, true);
+    assert.ok(lbState.items[lbState.index].url.includes('v=ver-2'), `Expected lightbox URL to contain ver-2, got ${lbState.items[lbState.index].url}`);
+    closeMediaLightbox();
+
+    // Overlapping refresh discards stale out-of-order response
+    holdNextExistsFetch = true;
+    diskVersion = 'ver-stale';
+    const staleRefresh = chat.refreshChatImagePreviews(tabObj);
+    diskVersion = 'ver-3';
+    await chat.refreshChatImagePreviews(tabObj);
+    for (const resolve of pendingFetchResolvers) resolve();
+    pendingFetchResolvers = [];
+    await staleRefresh;
+    assert.equal(card1.dataset.fileVersion, 'ver-3', 'Stale overlapping refresh must be discarded');
+    assert.ok(img1.src.includes('v=ver-3'));
+
+    // turn_cancelled and error events also bump revision and refresh cards
+    diskVersion = 'ver-4';
+    tabObj.sending = true;
+    tabObj.activeTurnMsgEl = null;
+    tabObj.activeTurnBuffer = '';
+    handleChatStreamEvent(tabObj, { type: 'turn_cancelled' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(card1.dataset.fileVersion, 'ver-4');
+    assert.ok(img1.src.includes('v=ver-4'));
+
+    diskVersion = 'ver-5';
+    tabObj.sending = true;
+    tabObj.activeTurnMsgEl = null;
+    tabObj.activeTurnBuffer = '';
+    handleChatStreamEvent(tabObj, { type: 'error', text: 'boom' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(card1.dataset.fileVersion, 'ver-5');
+    assert.ok(img1.src.includes('v=ver-5'));
+
+    // Older-daemon fallback (response omits versions) refreshes on bumped media revision
+    omitVersions = true;
+    const rev = chat.bumpSessionMediaRevision(session);
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.ok(img1.src.includes(`v=r${rev}`), `Expected fallback refresh URL with v=r${rev}, got ${img1.src}`);
+    assert.ok(card1.dataset.lightboxUrl.includes(`v=r${rev}`));
+    assert.ok(attThumb.src.includes(`v=r${rev}`));
+
+    // Context menu image actions include cache-busting &v= token; non-media omits it
+    const openedUrls = [];
+    globalThis.window.open = (u) => openedUrls.push(String(u));
+    const pill = new MockElement('span');
+    pill.getBoundingClientRect = () => ({ left: 10, bottom: 20, top: 10, right: 100 });
+
+    const clickMenuAction = (action) => {
+      const item = menuEl.querySelectorAll('.context-menu-item').find((el) => el.dataset.action === action);
+      assert.ok(item, `Expected context menu item for ${action}`);
+      item.click();
+    };
+
+    showChatFileContextMenu(pill, '/workspace/att.png', session, 10, 20);
+    const menuEl = document.body.querySelector('#chatFileContextMenu');
+    clickMenuAction('lightbox');
+    const menuLb = getMediaLightboxState();
+    assert.equal(menuLb.isOpen, true);
+    assert.match(menuLb.items[menuLb.index].url, /[?&]v=\d+/);
+    closeMediaLightbox();
+
+    showChatFileContextMenu(pill, '/workspace/att.png', session, 10, 20);
+    clickMenuAction('browser');
+    assert.ok(openedUrls[0].match(/[?&]v=\d+/));
+
+    // Context-menu "View in Lightbox" inside the same chat container must override stale card lightboxUrl
+    card1.dataset.lightboxPath = '/workspace/att.png';
+    card1.dataset.lightboxUrl = '/v1/files/content?path=%2Fworkspace%2Fatt.png&v=stale-card-url';
+    container.appendChild(pill);
+    showChatFileContextMenu(pill, '/workspace/att.png', session, 10, 20);
+    clickMenuAction('lightbox');
+    const overrideLb = getMediaLightboxState();
+    assert.equal(overrideLb.isOpen, true);
+    assert.match(overrideLb.items[overrideLb.index].url, /[?&]v=\d+/);
+    assert.ok(!overrideLb.items[overrideLb.index].url.includes('stale-card-url'));
+    closeMediaLightbox();
+
+    showChatFileContextMenu(pill, '/workspace/main.go', session, 10, 20);
+    clickMenuAction('browser');
+    assert.ok(!/[?&]v=/.test(openedUrls[1]), `Expected non-media browser URL to omit v=, got ${openedUrls[1]}`);
+
+    hideChatFileContextMenu();
+  } finally {
+    chat.clearChatFileExistsCache(session);
+    chat.clearSessionMediaRevision();
+    globalThis.fetch = prevFetch;
+    globalThis.window.open = prevWindowOpen;
+    globalThis.window.marked.parse = prevMarkedParse;
+  }
+});
+
+test('refreshChatImagePreviews ignores failed exists calls, defers active-turn seeding, keeps revisions monotonic, and flushes done with fresh state', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevMarkedParse = globalThis.window.marked.parse;
+
+  const session = { id: 'claude-code:local:img-review', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 1 };
+  chat.clearChatFileExistsCache();
+  chat.clearSessionMediaRevision();
+
+  // 1. Monotonic media revision across >64 sessions (LRU eviction must not reset to 1)
+  const firstRev = chat.bumpSessionMediaRevision({ id: 'lru-0', host: 'local', cwd: '/w' });
+  let lastRev = firstRev;
+  for (let i = 1; i <= 70; i++) {
+    lastRev = chat.bumpSessionMediaRevision({ id: `lru-${i}`, host: 'local', cwd: '/w' });
+  }
+  const evictedAgainRev = chat.bumpSessionMediaRevision({ id: 'lru-0', host: 'local', cwd: '/w' });
+  assert.ok(evictedAgainRev > lastRev && evictedAgainRev > 70, `Expected monotonic revision after LRU eviction, got ${evictedAgainRev}`);
+
+  chat.clearSessionMediaRevision();
+
+  globalThis.window.marked.parse = (md) => {
+    const codeMatch = String(md).match(/`([^`]+)`/);
+    if (codeMatch) {
+      return `<p><code>${codeMatch[1]}</code></p>`;
+    }
+    return prevMarkedParse(md);
+  };
+
+  let mode = 'http500';
+  let diskVersion = 'v-after-write';
+  let existsFetchCount = 0;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === '/v1/files/exists') {
+      existsFetchCount++;
+      if (mode === 'http500') {
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      if (mode === 'reject') {
+        throw new Error('offline');
+      }
+      if (mode === 'ok-version') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            existing: { 'assets/live.png': true },
+            versions: { 'assets/live.png': diskVersion }
+          })
+        };
+      }
+    }
+    if (u.includes('/v1/sessions')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (u.includes('/transcript')) {
+      return { ok: true, status: 200, json: async () => ({ messages: [], total: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    const container = new MockElement('div');
+    container.className = 'chat-messages-container';
+    const tabObj = {
+      id: 'tab-img-review',
+      session,
+      chatMessagesEl: container,
+      sending: true,
+      activeTurnBuffer: '',
+      activeTurnTools: [],
+      activeTurnChecklist: null,
+      promptQueue: []
+    };
+
+    const card = chat.createChatImagePreviewCard('assets/live.png', session, 'live');
+    container.appendChild(card);
+    const img = card.querySelector('img');
+    const origSrc = img.src;
+    assert.equal(card.dataset.fileVersion, '');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    // 2. Failed /v1/files/exists (HTTP 500 & rejected fetch) must NOT trigger older-daemon fallback or rewrite img.src
+    chat.bumpSessionMediaRevision(session);
+    mode = 'http500';
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.equal(img.src, origSrc, 'HTTP 500 must not rewrite img.src');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    mode = 'reject';
+    await chat.refreshChatImagePreviews(tabObj);
+    assert.equal(img.src, origSrc, 'Rejected fetch must not rewrite img.src');
+    assert.equal(card.dataset.mediaRev, '0');
+
+    // 3. finalizeTranscriptLoad during active turn must NOT silently seed fileVersion
+    chat.clearSessionMediaRevision();
+    mode = 'ok-version';
+    diskVersion = 'v-mid-turn';
+    chat.finalizeTranscriptLoad(tabObj, container, 1, [{ role: 'assistant', content: 'working' }], null, { active: true }, null, NaN, null, null, null, false, true, false, 0, {}, false);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(card.dataset.fileVersion, '', 'Active-turn finalizeTranscriptLoad must not latch fileVersion');
+    assert.equal(img.src, origSrc, 'Active-turn finalizeTranscriptLoad must not rewrite unseeded img.src');
+
+    // 4. done clears cache & bumps revision BEFORE flushActiveTurnStreamRender({ final: true })
+    // Seed a stale cache entry for assets/live.png first; done must bypass it and re-fetch on final flush.
+    mode = 'ok-version';
+    diskVersion = 'v-stale-cache';
+    await chat.checkChatFilesExist(['assets/live.png'], session);
+    const countBeforeDone = existsFetchCount;
+
+    diskVersion = 'v-after-done';
+    const turnMsg = new MockElement('div');
+    turnMsg.className = 'chat-msg assistant-msg in-flight';
+    turnMsg.innerHTML = '<div class="chat-msg-body"></div>';
+    container.appendChild(turnMsg);
+    tabObj.sending = true;
+    tabObj.activeTurnMsgEl = turnMsg;
+    tabObj.activeTurnBuffer = '`assets/live.png`';
+
+    handleChatStreamEvent(tabObj, { type: 'done', text: '`assets/live.png`' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.ok(existsFetchCount > countBeforeDone, 'done must clear exists cache before final stream flush');
+    assert.equal(card.dataset.fileVersion, 'v-after-done', 'Previously unseeded active-turn card must refresh on done');
+    assert.ok(img.src.includes('v=v-after-done'), `Expected img.src to update to v-after-done, got ${img.src}`);
+    const newCard = turnMsg.querySelector('.chat-file-preview-card');
+    assert.ok(newCard, 'Expected inline code preview card rendered during final flush');
+    assert.equal(newCard.dataset.fileVersion, 'v-after-done');
+    assert.ok(newCard.querySelector('img').src.includes('v=v-after-done'));
+  } finally {
+    chat.clearChatFileExistsCache();
+    chat.clearSessionMediaRevision();
+    globalThis.fetch = prevFetch;
+    globalThis.window.marked.parse = prevMarkedParse;
+  }
+});
+
+test('in-flight file exists cache guard, linkify stale version guard, overlap-dedup refresh, and multi-card lightbox override', async () => {
+  const { showChatFileContextMenu, hideChatFileContextMenu } = await import('./context-menu.js');
+  const { getMediaLightboxState, closeMediaLightbox } = await import('./media-lightbox.js');
+
+  const prevFetch = globalThis.fetch;
+  const session = { id: 'claude-code:local:img-rereview', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 0 };
+  chat.clearChatFileExistsCache();
+  chat.clearSessionMediaRevision();
+
+  let resolveSlowFetch = null;
+  let nextResponseVersion = 'v1';
+  let returnSlowOnce = true;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === '/v1/files/exists') {
+      if (returnSlowOnce) {
+        returnSlowOnce = false;
+        return new Promise((resolve) => {
+          resolveSlowFetch = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              existing: { 'assets/race.png': true },
+              versions: { 'assets/race.png': 'v1-stale' }
+            })
+          });
+        });
+      }
+      const ver = nextResponseVersion;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          existing: { 'assets/race.png': true },
+          versions: { 'assets/race.png': ver }
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    // 1. Late pre-done fetchChatFilesStatus must not overwrite post-done v2 in cache;
+    //    and in-flight linkifyChatFiles settling after revision bump must not stamp v1-stale.
+    const linkContainer = new MockElement('div');
+    const p = new MockElement('p');
+    const code = new MockElement('code');
+    code.textContent = 'assets/race.png';
+    p.appendChild(code);
+    linkContainer.appendChild(p);
+
+    const linkifyPromise = chat.linkifyChatFiles(linkContainer, session);
+    assert.ok(resolveSlowFetch, 'Expected in-flight /v1/files/exists request');
+
+    chat.clearChatFileExistsCache(session);
+    const bumpedRev = chat.bumpSessionMediaRevision(session);
+    nextResponseVersion = 'v2-fresh';
+    await chat.checkChatFilesExist(['assets/race.png'], session);
+
+    resolveSlowFetch();
+    await linkifyPromise;
+
+    const racedCard = linkContainer.querySelector('.chat-file-preview-card');
+    assert.ok(racedCard, 'Expected preview card created after linkify resolved');
+    assert.notEqual(racedCard.dataset.fileVersion, 'v1-stale', 'Post-bump linkify must not stamp stale v1-stale');
+    assert.equal(racedCard.dataset.mediaRev, String(bumpedRev));
+
+    // Cache must still hold v2-fresh (not overwritten by late v1-stale response)
+    const afterRaceCard = chat.createChatImagePreviewCard('assets/race.png', session, 'cached');
+    assert.equal(afterRaceCard.dataset.fileVersion, 'v2-fresh', 'Late pre-done response must not overwrite post-done v2 in cache');
+
+    // 2. !hasTurnContext overlap-dedup done still calls refreshChatImagePreviews
+    const chatEl = new MockElement('div');
+    chatEl.className = 'chat-messages-container';
+    const assistantMsg = new MockElement('div');
+    assistantMsg.className = 'chat-msg assistant-msg';
+    assistantMsg.dataset.rawContent = 'Updated image ready';
+    const existingCard1 = chat.createChatImagePreviewCard('assets/race.png', session, 'first');
+    const existingCard2 = chat.createChatImagePreviewCard('assets/race.png', session, 'second');
+    assistantMsg.appendChild(existingCard1);
+    assistantMsg.appendChild(existingCard2);
+    chatEl.appendChild(assistantMsg);
+
+    const tabObj = {
+      id: 'tab-rereview',
+      session,
+      chatMessagesEl: chatEl,
+      sending: false,
+      inFlightPrompt: null,
+      activeTurnMsgEl: null,
+      activeTurnBuffer: '',
+      activeTurnTools: [],
+      activeTurnChecklist: null,
+      promptQueue: []
+    };
+
+    nextResponseVersion = 'v3-overlap';
+    handleChatStreamEvent(tabObj, { type: 'done', text: 'Updated image ready' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(existingCard1.dataset.fileVersion, 'v3-overlap', 'Overlap-dedup done must still refresh mounted cards');
+    assert.ok(existingCard1.querySelector('img').src.includes('v=v3-overlap'));
+
+    // 3. Context-menu preferFallbackUrl updates ALL lightbox items sharing the same filePath
+    existingCard1.dataset.lightboxUrl = '/v1/files/content?path=assets%2Frace.png&v=stale-1';
+    existingCard2.dataset.lightboxUrl = '/v1/files/content?path=assets%2Frace.png&v=stale-2';
+    const otherCard = chat.createChatImagePreviewCard('assets/other.png', session, 'other');
+    otherCard.dataset.lightboxUrl = '/v1/files/content?path=assets%2Fother.png&v=keep-other';
+    chatEl.appendChild(otherCard);
+
+    const pill = new MockElement('span');
+    pill.getBoundingClientRect = () => ({ left: 10, bottom: 20, top: 10, right: 100 });
+    chatEl.appendChild(pill);
+
+    showChatFileContextMenu(pill, 'assets/race.png', session, 10, 20);
+    const menuEl = document.body.querySelector('#chatFileContextMenu');
+    const lbItem = menuEl.querySelectorAll('.context-menu-item').find((el) => el.dataset.action === 'lightbox');
+    assert.ok(lbItem);
+    lbItem.click();
+
+    const lbState = getMediaLightboxState();
+    assert.equal(lbState.isOpen, true);
+    assert.equal(lbState.items.length, 3);
+    assert.match(lbState.items[0].url, /[?&]v=\d+/);
+    assert.equal(lbState.items[1].url, lbState.items[0].url, 'All lightbox items sharing filePath must receive the fresh URL');
+    assert.equal(lbState.items[2].url, '/v1/files/content?path=assets%2Fother.png&v=keep-other');
+    closeMediaLightbox();
+    hideChatFileContextMenu();
+  } finally {
+    chat.clearChatFileExistsCache();
+    chat.clearSessionMediaRevision();
+    globalThis.fetch = prevFetch;
+  }
 });
