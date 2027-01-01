@@ -183,6 +183,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
   * **OAuth Authentication (`.card-auth`, `web/js/chat-auth.js`):** Renders interactive cards with **`[Sign in]`**, remote callback paste, **`[↻ Retry]`**, **`[🏎️ Authenticate in Terminal]`**, and **`[Dismiss]`**.
 * **Markdown Image Cards, Captions & Interactive Carousels (`chat.js`, `utils.js`):**
   * **Inline Image Cards & Captions (`.chat-file-preview-card`, `.chat-file-preview-caption`):** Rewrites Markdown images (`![alt](...)`) and file links (`[img.png](file:///...)`) into interactive preview cards supporting PNG, JPEG, GIF, WebP, AVIF, and SVG.
+  * **Image Preview Refresh (`refreshChatImagePreviews`):** Updates inline image cards and attachment thumbnails in-place when disk `versions` change on turn end.
   * **Interactive Carousels (`.chat-carousel`):** Preprocesses 3- and 4-backtick ````carousel blocks and unfenced `<!-- slide -->` separators into tabbed / step carousels featuring slide counters (`1 / N`), `‹ Prev` / `Next ›` navigation controls, and a `Grid` / `Slide` view switcher for side-by-side multi-column comparison.
   * **Path Resolution & Fallbacks:** Resolves active, nested, and pruned worktrees, session transcript paths, Claude `dev-workflow-runs`/`plans`, Antigravity brain/scratch/subagent/profile directories, and cross-OS home paths (`/Users/<user>` ↔ `/home/<user>`) across `/v1/files/content`, `/v1/files/open`, and `/v1/documents/content`.
 * **LaTeX Math & GitHub-Flavored Markdown Alerts (`utils.js`, `style.css`):**
@@ -195,7 +196,7 @@ It is embedded directly into the `ackbard` Go binary and served on `http://127.0
   * **Line-Range File Pills (`#L123`, `:123`):** Resolves file paths with line-range anchors (`#L75-L176`, `:75:10`, `:75`) into interactive badges (`file.go:75-176`), displaying custom symbol labels when available. Left-clicking opens `.md` / `.markdown` files directly in the built-in Right Inspector Pane Markdown Viewer (or code files in VS Code at the exact target line via URL scheme and CLI), with a dropdown menu (`▾`) for alternate actions (`View in Markdown Viewer`, `Open in VS Code`, `Copy Path`).
   * **Subagent Conversation Links (`conversation://<id>`):** Converts subagent conversation URIs into interactive `.chat-subagent-pill` buttons that switch straight to the child worker session tab.
   * **Local Video & Audio Preview Cards:** Detects `.mp4`, `.webm`, `.mp3`, and `.wav` media files in chat and renders playable preview cards.
-  * **Inline-Code Existence Check (`linkifyChatFiles`):** Batch-verifies inline `<code>` paths via `POST /v1/files/exists` (30s per-session cache); bare filenames render pill-only.
+  * **Inline-Code Existence Check (`linkifyChatFiles`):** Verifies `<code>` paths via `POST /v1/files/exists` (30s session cache, cleared on turn end); bare names stay pill-only.
   * **Media Preview Error Fallback (`handleChatPreviewMediaError`):** Broken `<img>`, `<video>`, `<audio>`, or `<source>` elements remove cards, strip `data-lightbox-media`, and restore `<code>`.
 
 ### 📊 11. Mermaid Flowchart & Architecture Diagram Rendering (`mermaid.js`)

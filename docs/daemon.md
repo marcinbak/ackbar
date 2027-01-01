@@ -149,9 +149,9 @@ The `ackbard` daemon is the central backend running on every monitored machine (
 | `GET` | `/v1/sessions/voice-bridge/status` | Returns current voice bridge connection status and active state. |
 | `POST` | `/v1/update` | Upgrades local and remote hosts (deduplicated per `(goos, goarch)`), defers local restart during active turns, and streams SSE (`?stream=true` / `Accept: text/event-stream`). |
 | `POST` | `/v1/shutdown` | Gracefully shuts down daemon (supports `?drain=true` to defer restart until active headless turns complete). |
-| `GET` | `/v1/files/content` | Streams file content (`path`, `session_id`, `cwd`, `download`); applies sandbox CSP to `SVG`/`HTML`/`HTM`/`XML` and attachment disposition to uploaded `HTML`/`HTM`/`XML` ([`files.go`](../internal/daemon/files.go)). |
+| `GET` | `/v1/files/content` | Streams file content (`path`, `session_id`, `cwd`, `download`, optional `v`) with `Cache-Control: private, no-cache`, strong `ETag`, conditional proxy forwarding (`If-None-Match`, `If-Modified-Since`), sandbox CSP on `SVG`/`HTML`/`HTM`/`XML`, and attachment disposition on uploaded `HTML`/`HTM`/`XML` ([`files.go`](../internal/daemon/files.go)). |
 | `POST` | `/v1/files/open` | Launches local or staged remote file in default application or VS Code (supports `path`, `session_id`, `cwd`, `app`). |
-| `POST` | `/v1/files/exists` | Batch-checks up to 100 candidate paths (`paths`, `session_id`, `host`, `cwd`); proxies remote hosts (`X-Ackbar-Proxied: 1`) and omits missing or sensitive entries ([`files.go`](../internal/daemon/files.go)). |
+| `POST` | `/v1/files/exists` | Batch-checks up to 100 candidate paths (`paths`, `session_id`, `host`, `cwd`), returning `existing` and `versions` (`<mtimeNanoHex>-<sizeHex>`, `omitempty`); proxies remote hosts (`X-Ackbar-Proxied: 1`) and omits missing or sensitive entries ([`files.go`](../internal/daemon/files.go)). |
 
 ### PTY Terminal Sizing (`/v1/sessions/pty`)
 
