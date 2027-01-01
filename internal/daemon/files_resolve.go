@@ -624,7 +624,25 @@ func (s *Server) resolveFilePathWithOrigCwd(sess *Session, reqPath, origCwd stri
 }
 
 func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, origCwd string, rawPaths []string) map[string]bool {
+	existing, _ := s.resolveExistingFilesWithVersionsBatch(ctx, sess, origCwd, rawPaths)
+	return existing
+}
+
+func (s *Server) resolveExistingFilesWithVersionsBatch(ctx context.Context, sess *Session, origCwd string, rawPaths []string) (map[string]bool, map[string]string) {
 	existing := make(map[string]bool)
+	versions := make(map[string]string)
+	recordExisting := func(rawPath, resolvedPath string) {
+		existing[rawPath] = true
+		if resolvedPath == "" {
+			return
+		}
+		if _, ok := versions[rawPath]; ok {
+			return
+		}
+		if fi, err := os.Stat(resolvedPath); err == nil && !fi.IsDir() {
+			versions[rawPath] = formatFileVersion(fi)
+		}
+	}
 	homeDir, _ := os.UserHomeDir()
 
 	type pendingRelItem struct {
@@ -638,7 +656,7 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 
 	for _, rawPath := range rawPaths {
 		if ctx != nil && ctx.Err() != nil {
-			return existing
+			return existing, versions
 		}
 		if strings.TrimSpace(rawPath) == "" {
 			continue
@@ -657,7 +675,7 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 		}
 		resolved, _, rel, isSafeRel := resolveDirectFileAndRel(sess, rawReq, normReq, cleanPath, origCwd, homeDir)
 		if resolved != "" {
-			existing[rawPath] = true
+			recordExisting(rawPath, resolved)
 			continue
 		}
 		brainRel := extractBrainRelPath(cleanPath)
@@ -674,7 +692,7 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 	}
 
 	if len(pending) == 0 || (ctx != nil && ctx.Err() != nil) {
-		return existing
+		return existing, versions
 	}
 
 	var accCfgDir string
@@ -695,11 +713,11 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 		if len(wtDirs) > 0 {
 			for rel, rawList := range relRawMap {
 				if ctx != nil && ctx.Err() != nil {
-					return existing
+					return existing, versions
 				}
-				if findFileInWorktreeDirs(wtDirs, rel, sess, origCwd, homeDir) != "" {
+				if wtMatch := findFileInWorktreeDirs(wtDirs, rel, sess, origCwd, homeDir); wtMatch != "" {
 					for _, rawPath := range rawList {
-						existing[rawPath] = true
+						recordExisting(rawPath, wtMatch)
 					}
 					delete(relRawMap, rel)
 				}
@@ -738,9 +756,9 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 	}
 
 	markResolved := func(found map[string]string, lookup map[string][]string, isBrainPhase bool) {
-		for rel := range found {
+		for rel, resolvedPath := range found {
 			for _, rawPath := range lookup[rel] {
-				existing[rawPath] = true
+				recordExisting(rawPath, resolvedPath)
 			}
 			if !isBrainPhase || relRawMap[rel] != nil {
 				delete(relRawMap, rel)
@@ -794,5 +812,5 @@ func (s *Server) resolveExistingFilesBatch(ctx context.Context, sess *Session, o
 		runAntigravity()
 	}
 
-	return existing
+	return existing, versions
 }

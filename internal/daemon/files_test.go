@@ -2442,3 +2442,216 @@ func TestHandleFileExists(t *testing.T) {
 		}
 	})
 }
+
+func TestFileContentCachingAndExistsVersions(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := InitDB(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	workDir := filepath.Join(tmpDir, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{
+		ID:    "claude-code:local:cache-test",
+		Agent: "claude-code",
+		Host:  "local",
+		Cwd:   workDir,
+	}
+	if err := db.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(db)
+
+	imgPath := filepath.Join(workDir, "shot.png")
+	if err := os.WriteFile(imgPath, []byte("png-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseSec := time.Date(2026, 6, 1, 12, 0, 0, 100_000_000, time.UTC)
+	if err := os.Chtimes(imgPath, baseSec, baseSec); err != nil {
+		t.Fatal(err)
+	}
+	fi1, err := os.Stat(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantETag1 := formatFileETag(fi1)
+	wantVer1 := formatFileVersion(fi1)
+
+	t.Run("local_etag_no_cache_and_same_second_overwrite", func(t *testing.T) {
+		target := "/v1/files/content?path=shot.png&session_id=" + url.QueryEscape(sess.ID)
+
+		req1 := httptest.NewRequest(http.MethodGet, target, nil)
+		rec1 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+		}
+		if got := rec1.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("expected Cache-Control: no-cache, got %q", got)
+		}
+		if got := rec1.Header().Get("ETag"); got != wantETag1 || strings.HasPrefix(got, "W/") {
+			t.Fatalf("expected strong ETag %q, got %q", wantETag1, got)
+		}
+		if got := rec1.Body.String(); got != "png-v1" {
+			t.Fatalf("unexpected body %q", got)
+		}
+		lastMod := rec1.Header().Get("Last-Modified")
+
+		req304 := httptest.NewRequest(http.MethodGet, target, nil)
+		req304.Header.Set("If-None-Match", wantETag1)
+		rec304 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("expected 304 Not Modified for matching ETag, got %d", rec304.Code)
+		}
+
+		// Overwrite in the same Unix second with different bytes and nanosecond mtime.
+		if err := os.WriteFile(imgPath, []byte("png-v2"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sameSecLater := baseSec.Add(250 * time.Millisecond)
+		if err := os.Chtimes(imgPath, sameSecLater, sameSecLater); err != nil {
+			t.Fatal(err)
+		}
+		fi2, err := os.Stat(imgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantETag2 := formatFileETag(fi2)
+		if wantETag2 == wantETag1 {
+			t.Fatalf("expected ETag to change on same-second overwrite")
+		}
+
+		req2 := httptest.NewRequest(http.MethodGet, target, nil)
+		req2.Header.Set("If-None-Match", wantETag1)
+		if lastMod != "" {
+			req2.Header.Set("If-Modified-Since", lastMod)
+		}
+		rec2 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK on same-second overwrite, got %d", rec2.Code)
+		}
+		if got := rec2.Header().Get("ETag"); got != wantETag2 {
+			t.Fatalf("expected ETag %q, got %q", wantETag2, got)
+		}
+		if got := rec2.Body.String(); got != "png-v2" {
+			t.Fatalf("expected updated body png-v2, got %q", got)
+		}
+	})
+
+	t.Run("remote_proxy_forwards_conditional_headers_and_defaults_cache_control", func(t *testing.T) {
+		var sawINM, sawIMS string
+		var upstreamCC string
+		var return304 bool
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sawINM = r.Header.Get("If-None-Match")
+			sawIMS = r.Header.Get("If-Modified-Since")
+			if upstreamCC != "" {
+				w.Header().Set("Cache-Control", upstreamCC)
+			}
+			w.Header().Set("ETag", `"remote-v1"`)
+			if return304 {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("remote-bytes"))
+		}))
+		defer remote.Close()
+
+		if err := db.SaveHost(&HostRecord{Name: "remote-cache", URL: remote.URL}); err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=shot.png&host=remote-cache", nil)
+		req.Header.Set("If-None-Match", `"remote-v0"`)
+		req.Header.Set("If-Modified-Since", "Mon, 01 Jun 2026 12:00:00 GMT")
+		rec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 from proxy, got %d", rec.Code)
+		}
+		if sawINM != `"remote-v0"` || sawIMS != "Mon, 01 Jun 2026 12:00:00 GMT" {
+			t.Fatalf("conditional headers not forwarded: INM=%q IMS=%q", sawINM, sawIMS)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("expected default Cache-Control: no-cache, got %q", got)
+		}
+
+		upstreamCC = "private, max-age=5"
+		return304 = true
+		req304 := httptest.NewRequest(http.MethodGet, "/v1/files/content?path=shot.png&host=remote-cache", nil)
+		req304.Header.Set("If-None-Match", `"remote-v1"`)
+		rec304 := httptest.NewRecorder()
+		server.Mux().ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("expected 304 from proxy, got %d", rec304.Code)
+		}
+		if got := rec304.Header().Get("Cache-Control"); got != "private, max-age=5" {
+			t.Fatalf("expected upstream Cache-Control preserved, got %q", got)
+		}
+	})
+
+	t.Run("exists_returns_versions_and_preserves_empty_json", func(t *testing.T) {
+		emptyReq := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(`{"paths":[]}`))
+		emptyReq.Header.Set("Content-Type", "application/json")
+		emptyRec := httptest.NewRecorder()
+		server.Mux().ServeHTTP(emptyRec, emptyReq)
+		if emptyRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for empty paths, got %d", emptyRec.Code)
+		}
+		if got := strings.TrimSpace(emptyRec.Body.String()); got != `{"existing":{}}` {
+			t.Fatalf("expected exact empty JSON, got %q", got)
+		}
+
+		// Reset file to baseSec to verify version matches fi1 then changes after overwrite.
+		if err := os.WriteFile(imgPath, []byte("png-v1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(imgPath, baseSec, baseSec); err != nil {
+			t.Fatal(err)
+		}
+		checkExists := func() (map[string]bool, map[string]string) {
+			payload, _ := json.Marshal(fileExistsRequest{
+				SessionID: sess.ID,
+				Paths:     []string{"shot.png", "missing.png"},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/files/exists", strings.NewReader(string(payload)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			server.Mux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 from /v1/files/exists, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var out fileExistsResponse
+			if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+			return out.Existing, out.Versions
+		}
+
+		existing1, versions1 := checkExists()
+		if !existing1["shot.png"] || existing1["missing.png"] {
+			t.Fatalf("unexpected existing map: %v", existing1)
+		}
+		if versions1["shot.png"] != wantVer1 || versions1["missing.png"] != "" {
+			t.Fatalf("expected version %q for shot.png and none for missing.png, got %v", wantVer1, versions1)
+		}
+
+		if err := os.WriteFile(imgPath, []byte("png-v2-longer"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(imgPath, baseSec.Add(500*time.Millisecond), baseSec.Add(500*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, versions2 := checkExists()
+		if versions2["shot.png"] == "" || versions2["shot.png"] == versions1["shot.png"] {
+			t.Fatalf("expected version to change after overwrite: v1=%q v2=%q", versions1["shot.png"], versions2["shot.png"])
+		}
+	})
+}

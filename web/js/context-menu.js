@@ -87,7 +87,7 @@ function showChatFileContextMenu(pill, cleanPath, session, clickX, clickY) {
   const isHtml = (ext === 'html' || ext === 'htm');
   const isPdf = (ext === 'pdf');
   const filename = baseFilePath.split('/').pop();
-  const contentUrl = getChatFileContentUrl(baseFilePath, session);
+  const contentUrl = getChatFileContentUrl(baseFilePath, session, false, isLightboxMedia ? String(Date.now()) : '');
 
   let icon = '📄';
   if (isImg) icon = '🖼️';
