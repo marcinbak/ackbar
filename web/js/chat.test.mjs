@@ -321,9 +321,17 @@ class MockElement {
   }
 
   hasAttribute(name) {
+    if (name.startsWith('data-')) {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+      if (Object.prototype.hasOwnProperty.call(this.dataset, camel)) return true;
+    }
     return Boolean(this.dataset[name] || this[name]);
   }
   getAttribute(name) {
+    if (name.startsWith('data-')) {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+      if (Object.prototype.hasOwnProperty.call(this.dataset, camel)) return this.dataset[camel];
+    }
     return this.dataset[name] || this[name] || null;
   }
   setAttribute(name, val) {
@@ -7924,5 +7932,140 @@ test('refreshChatImagePreviews ignores failed exists calls, defers active-turn s
     chat.clearSessionMediaRevision();
     globalThis.fetch = prevFetch;
     globalThis.window.marked.parse = prevMarkedParse;
+  }
+});
+
+test('in-flight file exists cache guard, linkify stale version guard, overlap-dedup refresh, and multi-card lightbox override', async () => {
+  const { showChatFileContextMenu, hideChatFileContextMenu } = await import('./context-menu.js');
+  const { getMediaLightboxState, closeMediaLightbox } = await import('./media-lightbox.js');
+
+  const prevFetch = globalThis.fetch;
+  const session = { id: 'claude-code:local:img-rereview', agent: 'claude-code', host: 'local', cwd: '/workspace', state: 0 };
+  chat.clearChatFileExistsCache();
+  chat.clearSessionMediaRevision();
+
+  let resolveSlowFetch = null;
+  let nextResponseVersion = 'v1';
+  let returnSlowOnce = true;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u === '/v1/files/exists') {
+      if (returnSlowOnce) {
+        returnSlowOnce = false;
+        return new Promise((resolve) => {
+          resolveSlowFetch = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              existing: { 'assets/race.png': true },
+              versions: { 'assets/race.png': 'v1-stale' }
+            })
+          });
+        });
+      }
+      const ver = nextResponseVersion;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          existing: { 'assets/race.png': true },
+          versions: { 'assets/race.png': ver }
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  try {
+    // 1. Late pre-done fetchChatFilesStatus must not overwrite post-done v2 in cache;
+    //    and in-flight linkifyChatFiles settling after revision bump must not stamp v1-stale.
+    const linkContainer = new MockElement('div');
+    const p = new MockElement('p');
+    const code = new MockElement('code');
+    code.textContent = 'assets/race.png';
+    p.appendChild(code);
+    linkContainer.appendChild(p);
+
+    const linkifyPromise = chat.linkifyChatFiles(linkContainer, session);
+    assert.ok(resolveSlowFetch, 'Expected in-flight /v1/files/exists request');
+
+    chat.clearChatFileExistsCache(session);
+    const bumpedRev = chat.bumpSessionMediaRevision(session);
+    nextResponseVersion = 'v2-fresh';
+    await chat.checkChatFilesExist(['assets/race.png'], session);
+
+    resolveSlowFetch();
+    await linkifyPromise;
+
+    const racedCard = linkContainer.querySelector('.chat-file-preview-card');
+    assert.ok(racedCard, 'Expected preview card created after linkify resolved');
+    assert.notEqual(racedCard.dataset.fileVersion, 'v1-stale', 'Post-bump linkify must not stamp stale v1-stale');
+    assert.equal(racedCard.dataset.mediaRev, String(bumpedRev));
+
+    // Cache must still hold v2-fresh (not overwritten by late v1-stale response)
+    const afterRaceCard = chat.createChatImagePreviewCard('assets/race.png', session, 'cached');
+    assert.equal(afterRaceCard.dataset.fileVersion, 'v2-fresh', 'Late pre-done response must not overwrite post-done v2 in cache');
+
+    // 2. !hasTurnContext overlap-dedup done still calls refreshChatImagePreviews
+    const chatEl = new MockElement('div');
+    chatEl.className = 'chat-messages-container';
+    const assistantMsg = new MockElement('div');
+    assistantMsg.className = 'chat-msg assistant-msg';
+    assistantMsg.dataset.rawContent = 'Updated image ready';
+    const existingCard1 = chat.createChatImagePreviewCard('assets/race.png', session, 'first');
+    const existingCard2 = chat.createChatImagePreviewCard('assets/race.png', session, 'second');
+    assistantMsg.appendChild(existingCard1);
+    assistantMsg.appendChild(existingCard2);
+    chatEl.appendChild(assistantMsg);
+
+    const tabObj = {
+      id: 'tab-rereview',
+      session,
+      chatMessagesEl: chatEl,
+      sending: false,
+      inFlightPrompt: null,
+      activeTurnMsgEl: null,
+      activeTurnBuffer: '',
+      activeTurnTools: [],
+      activeTurnChecklist: null,
+      promptQueue: []
+    };
+
+    nextResponseVersion = 'v3-overlap';
+    handleChatStreamEvent(tabObj, { type: 'done', text: 'Updated image ready' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(existingCard1.dataset.fileVersion, 'v3-overlap', 'Overlap-dedup done must still refresh mounted cards');
+    assert.ok(existingCard1.querySelector('img').src.includes('v=v3-overlap'));
+
+    // 3. Context-menu preferFallbackUrl updates ALL lightbox items sharing the same filePath
+    existingCard1.dataset.lightboxUrl = '/v1/files/content?path=assets%2Frace.png&v=stale-1';
+    existingCard2.dataset.lightboxUrl = '/v1/files/content?path=assets%2Frace.png&v=stale-2';
+    const otherCard = chat.createChatImagePreviewCard('assets/other.png', session, 'other');
+    otherCard.dataset.lightboxUrl = '/v1/files/content?path=assets%2Fother.png&v=keep-other';
+    chatEl.appendChild(otherCard);
+
+    const pill = new MockElement('span');
+    pill.getBoundingClientRect = () => ({ left: 10, bottom: 20, top: 10, right: 100 });
+    chatEl.appendChild(pill);
+
+    showChatFileContextMenu(pill, 'assets/race.png', session, 10, 20);
+    const menuEl = document.body.querySelector('#chatFileContextMenu');
+    const lbItem = menuEl.querySelectorAll('.context-menu-item').find((el) => el.dataset.action === 'lightbox');
+    assert.ok(lbItem);
+    lbItem.click();
+
+    const lbState = getMediaLightboxState();
+    assert.equal(lbState.isOpen, true);
+    assert.equal(lbState.items.length, 3);
+    assert.match(lbState.items[0].url, /[?&]v=\d+/);
+    assert.equal(lbState.items[1].url, lbState.items[0].url, 'All lightbox items sharing filePath must receive the fresh URL');
+    assert.equal(lbState.items[2].url, '/v1/files/content?path=assets%2Fother.png&v=keep-other');
+    closeMediaLightbox();
+    hideChatFileContextMenu();
+  } finally {
+    chat.clearChatFileExistsCache();
+    chat.clearSessionMediaRevision();
+    globalThis.fetch = prevFetch;
   }
 });

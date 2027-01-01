@@ -4980,6 +4980,7 @@ const CHAT_FILE_EXISTS_BATCH_SIZE = 100;
 const chatFileExistsCache = new Map();
 const chatMediaRevisionMap = new Map();
 let nextChatMediaRevision = 0;
+let chatFileExistsEpoch = 0;
 
 function getChatFileExistsSessionKey(session) {
   if (!session) return '__default__';
@@ -4993,6 +4994,7 @@ function getSessionMediaRevision(session) {
 
 function bumpSessionMediaRevision(session) {
   if (!session) return 0;
+  chatFileExistsEpoch++;
   const key = getChatFileExistsSessionKey(session);
   const next = ++nextChatMediaRevision;
   if (chatMediaRevisionMap.has(key)) {
@@ -5066,6 +5068,7 @@ function setCachedFileExistsEntry(sessionMap, rawPath, exists, now, version = ''
 }
 
 function clearChatFileExistsCache(session = null) {
+  chatFileExistsEpoch++;
   if (session) {
     chatFileExistsCache.delete(getChatFileExistsSessionKey(session));
     return;
@@ -5138,6 +5141,7 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
     host: (session && session.host) ? session.host : '',
     cwd: (session && session.cwd) ? session.cwd : ''
   };
+  const startEpoch = chatFileExistsEpoch;
 
   for (let i = 0; i < uncached.length; i += CHAT_FILE_EXISTS_BATCH_SIZE) {
     const chunk = uncached.slice(i, i + CHAT_FILE_EXISTS_BATCH_SIZE);
@@ -5160,7 +5164,8 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
         continue;
       }
       const batchHasVersions = Boolean(data.versions && typeof data.versions === 'object');
-      const sessionMap = getOrCreateFileExistsSessionMap(session);
+      const canCache = chatFileExistsEpoch === startEpoch;
+      const sessionMap = canCache ? getOrCreateFileExistsSessionMap(session) : null;
       const now = Date.now();
       for (const p of chunk) {
         const exists = Object.prototype.hasOwnProperty.call(data.existing, p) && data.existing[p] === true;
@@ -5171,7 +5176,9 @@ async function fetchChatFilesStatus(paths, session, { bypassCache = false } = {}
         } else if (exists && !batchHasVersions) {
           unversionedPaths.add(p);
         }
-        setCachedFileExistsEntry(sessionMap, p, exists, now, version);
+        if (canCache) {
+          setCachedFileExistsEntry(sessionMap, p, exists, now, version);
+        }
       }
     } catch (_) {
       for (const p of chunk) existing.set(p, false);
@@ -5652,7 +5659,9 @@ function applyInlineCodeLinkification(candidates, existsMap, session, checkConne
     const { baseFilePath } = parseLineRange(text);
     const ext = baseFilePath.split('?')[0].split('.').pop().toLowerCase();
     if (CHAT_IMAGE_EXTS.has(ext)) {
-      const version = (versionsMap && versionsMap.get(text)) || getCachedFileVersion(text, session) || '';
+      const version = versionsMap
+        ? (versionsMap.get(text) || getCachedFileVersion(text, session) || '')
+        : '';
       const preview = createChatImagePreviewCard(text, session, '', version);
       preview._associatedPill = pill;
       preview._originalText = text;
@@ -5770,8 +5779,9 @@ function linkifyChatFiles(containerEl, session) {
     if (uncached.length === 0) {
       applyInlineCodeLinkification(codeCandidates, results, session, false, versions);
     } else {
+      const startRev = getSessionMediaRevision(session);
       pendingLinkifyPromise = fetchChatFilesStatus(candidatePaths, session).then(({ existing: resolvedMap, versions: resolvedVersions }) => {
-        applyInlineCodeLinkification(codeCandidates, resolvedMap, session, true, resolvedVersions);
+        applyInlineCodeLinkification(codeCandidates, resolvedMap, session, true, getSessionMediaRevision(session) === startRev ? resolvedVersions : null);
       });
     }
   }
@@ -8025,6 +8035,7 @@ function handleChatStreamEvent(tabObj, evt) {
         if ((lastDomText && assistantTextsOverlap(lastDomText, evt.text)) ||
             (tabObj.lastCompletedTurn && assistantTextsOverlap(tabObj.lastCompletedTurn.assistantText || '', evt.text))) {
           setChatSending(tabObj, false);
+          refreshChatImagePreviews(tabObj).catch(() => {});
           break;
         }
       }
